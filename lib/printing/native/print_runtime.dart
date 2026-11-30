@@ -325,6 +325,10 @@ class NativePrintRuntime {
         return snapshot();
       case 'listPrinters':
         return devices.list(first == true);
+      case 'listPrinterDrivers':
+        return devices.listDrivers();
+      case 'checkPickupCardPaper':
+        return devices.checkPickupCardPaper(first as String);
       case 'printerPreferences':
         return devices.preferences(first as String);
       case 'printPickupCardPdf':

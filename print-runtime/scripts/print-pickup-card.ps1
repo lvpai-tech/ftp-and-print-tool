@@ -1,10 +1,26 @@
 # Bundled Windows PowerShell adapter for WinRT PDF rendering and the selected driver.
+param([switch]$CheckPaper)
+
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -ne 5) { throw 'Windows PowerShell 5 is required for WinRT' }
-if (-not (Test-Path -LiteralPath $env:LVPAI_PICKUP_PDF -PathType Leaf)) { exit 22 }
+if (-not $CheckPaper -and (-not $env:LVPAI_PICKUP_PDF -or -not (Test-Path -LiteralPath $env:LVPAI_PICKUP_PDF -PathType Leaf))) { exit 22 }
+
+Add-Type -AssemblyName System.Drawing
+$width = 54 / 25.4 * 100
+$height = 90 / 25.4 * 100
+$settings = [System.Drawing.Printing.PrinterSettings]::new()
+$settings.PrinterName = $env:LVPAI_PICKUP_PRINTER
+if (-not $settings.IsValid) {
+    if ($CheckPaper) { exit 23 }
+    exit 21
+}
+$paper = $settings.PaperSizes | Where-Object {
+    [Math]::Abs($_.Width - $width) -le 2 -and [Math]::Abs($_.Height - $height) -le 2
+} | Select-Object -First 1
+if ($null -eq $paper) { exit 21 }
+if ($CheckPaper) { exit 0 }
 
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
-Add-Type -AssemblyName System.Drawing
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
 $null = [Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType = WindowsRuntime]
 $null = [Windows.Data.Pdf.PdfPageRenderOptions, Windows.Data.Pdf, ContentType = WindowsRuntime]
@@ -47,16 +63,6 @@ function Read-PdfPageBitmap($Page, [uint32]$Width, [uint32]$Height) {
         $output.Dispose()
     }
 }
-
-$width = 54 / 25.4 * 100
-$height = 90 / 25.4 * 100
-$settings = [System.Drawing.Printing.PrinterSettings]::new()
-$settings.PrinterName = $env:LVPAI_PICKUP_PRINTER
-if (-not $settings.IsValid) { exit 21 }
-$paper = $settings.PaperSizes | Where-Object {
-    [Math]::Abs($_.Width - $width) -le 2 -and [Math]::Abs($_.Height - $height) -le 2
-} | Select-Object -First 1
-if ($null -eq $paper) { exit 21 }
 
 try {
     $file = Wait-PdfOperation ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:LVPAI_PICKUP_PDF)) ([Windows.Storage.StorageFile])

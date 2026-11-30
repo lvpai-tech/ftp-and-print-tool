@@ -136,8 +136,8 @@ begin
     RaiseException('无法打开官方下载页。请在浏览器访问：' + #13#10 +
       '{#Zenpert4T530DriverPage}');
 
-  if MsgBox('请在浏览器下载驱动，连接 Zenpert 4T530 并完成厂商安装向导。' +
-      #13#10 + '完成后点击「确定」检查，也可以取消并稍后安装。',
+  if MsgBox('请在浏览器下载驱动，连接 Zenpert 4T530 并完成厂商安装向导。' + #13#10 +
+      '完成后点击「确定」检查，也可以取消并稍后安装。',
       mbInformation, MB_OKCANCEL) <> IDOK then
   begin
     Log('Zenpert 4T530 driver setup deferred by user.');

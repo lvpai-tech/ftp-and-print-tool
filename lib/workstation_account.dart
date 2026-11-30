@@ -195,6 +195,13 @@ class WorkstationAccount {
   Future<String?> pendingPickupExport(String userId, String scenicId) =>
       _withStorage(() => _storage.read(key: '$_key:cards:$userId:$scenicId'));
 
+  Future<String?> preferredPickupPrinter() =>
+      _withStorage(() => _storage.read(key: '$_key:pickup-printer'));
+
+  Future<void> rememberPickupPrinter(String printer) => _withStorage(
+    () => _storage.write(key: '$_key:pickup-printer', value: printer),
+  );
+
   Future<void> rememberPickupExport(
     String userId,
     String scenicId,

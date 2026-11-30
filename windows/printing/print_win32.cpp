@@ -97,6 +97,20 @@ void ListPrinters() {
   std::cout << "]\n";
 }
 
+void ListPrinterDrivers() {
+  DWORD count = 0;
+  const auto buffer = ReadSpooler("EnumPrinterDriversW", [&](BYTE* data, DWORD size, DWORD* needed) {
+    return EnumPrinterDriversW(nullptr, nullptr, 1, data, size, needed, &count);
+  });
+  const auto* drivers = reinterpret_cast<const DRIVER_INFO_1W*>(buffer.data());
+  std::cout << '[';
+  for (DWORD i = 0; i < count; ++i) {
+    if (i) std::cout << ',';
+    std::cout << Json(drivers[i].pName);
+  }
+  std::cout << "]\n";
+}
+
 std::wstring Flags(DWORD value, std::initializer_list<std::pair<DWORD, const wchar_t*>> names) {
   std::wstring result;
   for (const auto& [flag, name] : names) {
@@ -416,6 +430,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc < 2) throw std::runtime_error("Missing print operation");
     const std::wstring operation(argv[1]);
     if (operation == L"list" && argc == 2) ListPrinters();
+    else if (operation == L"drivers" && argc == 2) ListPrinterDrivers();
     else if (operation == L"status" && argc == 3) PrinterStatus(argv[2]);
     else if (operation == L"capabilities" && argc == 3) PrintCapabilities(argv[2]);
     else if (operation == L"cancel" && argc == 5) Cancel(argv[2], static_cast<DWORD>(Number(argv[3], 1, MAXDWORD)), argv[4]);

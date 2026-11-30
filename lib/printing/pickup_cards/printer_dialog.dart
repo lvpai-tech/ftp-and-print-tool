@@ -1,0 +1,245 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../ui/app_dialogs.dart';
+import '../../ui/dropdown_field.dart';
+import '../../ui/workstation_form_dialog.dart';
+import '../print_bridge.dart';
+
+class PickupPrinterDialog extends StatefulWidget {
+  const PickupPrinterDialog({
+    super.key,
+    required this.bridge,
+    this.printer,
+    this.fileName,
+  });
+
+  final PrintBridge bridge;
+  final String? printer;
+  final String? fileName;
+
+  @override
+  State<PickupPrinterDialog> createState() => _PickupPrinterDialogState();
+}
+
+class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
+  static const _zenpertDriver = 'zenpert 4t530';
+  static final _driverPage = Uri.https(
+    'www.bartendersoftware.com',
+    '/cn/resources/printer-drivers/zenpert/zenpert-4t530',
+  );
+  static final _printerSettings = Uri.parse('ms-settings:printers');
+
+  late String? _choice = widget.printer;
+  List<String> _queues = const [];
+  List<String> _zenpertQueues = const [];
+  Future<({bool available, String? error})>? _paperCheck;
+  bool? _driverInstalled;
+  bool _loading = false;
+  String? _readError, _launchError;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+  }
+
+  Future<void> _refresh() async {
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      _readError = _launchError = null;
+    });
+    final queues = <String>{};
+    final zenpertQueues = <String>{};
+    bool? installed;
+    String? readError;
+    try {
+      final result = await widget.bridge.call('listPrinters', [
+        if (Platform.isWindows) true,
+      ]) as List;
+      if (Platform.isWindows) {
+        for (final row in result.cast<Map>()) {
+          final name = row['Name'] as String;
+          queues.add(name);
+          if ((row['DriverName'] as String).toLowerCase() == _zenpertDriver) {
+            zenpertQueues.add(name);
+          }
+        }
+        installed =
+            zenpertQueues.isNotEmpty ||
+            (await widget.bridge.call('listPrinterDrivers') as List)
+                .cast<String>()
+                .any((name) => name.toLowerCase() == _zenpertDriver);
+      } else {
+        queues.addAll(result.cast<String>());
+      }
+    } catch (error) {
+      readError = appErrorMessage(error);
+    }
+    if (!mounted) return;
+    setState(() {
+      _queues = queues.toList();
+      _zenpertQueues = zenpertQueues.toList();
+      _driverInstalled = installed;
+      _readError = readError;
+      _loading = false;
+      _paperCheck = _checkPaper(queues.contains(_choice) ? _choice : null);
+    });
+  }
+
+  Future<({bool available, String? error})>? _checkPaper(String? printer) =>
+      Platform.isWindows && printer != null ? _readPaper(printer) : null;
+
+  Future<({bool available, String? error})> _readPaper(String printer) async {
+    try {
+      final supported =
+          await widget.bridge.call('checkPickupCardPaper', [printer]) as bool;
+      return (available: supported, error: null);
+    } catch (error) {
+      return (available: false, error: appErrorMessage(error));
+    }
+  }
+
+  Future<void> _open(Uri uri, String failure) => _launch(() async {
+    if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+      throw StateError(failure);
+    }
+  });
+
+  Future<void> _launch(Future<void> Function() action) async {
+    setState(() => _launchError = null);
+    try {
+      await action();
+    } catch (error) {
+      if (mounted) setState(() => _launchError = appErrorMessage(error));
+    }
+  }
+
+  String? get _status {
+    if (_loading) return null;
+    if (_zenpertQueues.isNotEmpty) {
+      return 'Zenpert 4T530 队列：${_zenpertQueues.join('、')}';
+    }
+    if (_driverInstalled == true) {
+      return 'Zenpert 4T530 驱动已安装。请连接打印机，在 Windows 添加队列后刷新。';
+    }
+    if (_driverInstalled == false) {
+      return '未检测到 Zenpert 4T530 驱动。使用该机型时，请下载并安装驱动。';
+    }
+    if (_queues.isEmpty && _readError == null) {
+      return '请先在系统打印设置中添加取片卡打印机。';
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      FutureBuilder<({bool available, String? error})>(
+        future: _paperCheck,
+        builder: _buildDialog,
+      );
+
+  Widget _buildDialog(
+    BuildContext context,
+    AsyncSnapshot<({bool available, String? error})> paper,
+  ) {
+    final file = widget.fileName;
+    final choice = _queues.contains(_choice) ? _choice : null;
+    final error = _launchError ?? _readError;
+    final checkingPaper = paper.connectionState == ConnectionState.waiting;
+    final paperResult = checkingPaper ? null : paper.data;
+    final canConfirm =
+        !_loading &&
+        choice != null &&
+        (!Platform.isWindows || paperResult?.available == true);
+    return WorkstationFormDialog(
+      title: file == null ? '配置取片卡打印机' : '确认打印取片卡',
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 12,
+        children: [
+          if (file != null) Text(file),
+          const Text('请选择标签打印机。请装入 54 × 90 mm 卡纸，按原尺寸每页打印一张。'),
+          if (_loading) const LinearProgressIndicator(),
+          if (_status case final status?) Text(status),
+          if (error != null)
+            Text(
+              error,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          if (_queues.isNotEmpty)
+            DropdownField<String>(
+              label: '取片卡打印机',
+              placeholder: '请选择系统打印队列',
+              options: _queues,
+              value: choice,
+              labelFor: (name) => name,
+              searchHint: '搜索打印机名称',
+              onChanged: _loading
+                  ? null
+                  : (name) => setState(() {
+                      _choice = name;
+                      _launchError = null;
+                      _paperCheck = _checkPaper(name);
+                    }),
+            ),
+          if (!_loading && choice != null && Platform.isWindows)
+            if (checkingPaper)
+              const Text('正在检查 54 × 90 mm 纸型…')
+            else if (paperResult case final result?)
+              Text(
+                result.error ??
+                    (result.available
+                        ? '已检测到 54 × 90 mm 纸型。'
+                        : '当前队列缺少 54 × 90 mm 纸型。请在打印首选项里添加该尺寸，再返回刷新。'),
+              ),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              if (Platform.isWindows && _driverInstalled != true && !_loading)
+                TextButton(
+                  onPressed: () => _open(_driverPage, '无法打开 Zenpert 官方驱动页。'),
+                  child: const Text('下载 Zenpert 驱动'),
+                ),
+              if (Platform.isWindows)
+                TextButton(
+                  onPressed: () =>
+                      _open(_printerSettings, '请在 Windows 设置中打开「打印机和扫描仪」。'),
+                  child: const Text('打开系统打印设置'),
+                ),
+              if (!_loading &&
+                  choice != null &&
+                  paperResult?.available == false)
+                TextButton(
+                  onPressed: () => _launch(() async {
+                    await widget.bridge.call('printerPreferences', [choice]);
+                  }),
+                  child: const Text('打开打印首选项'),
+                ),
+              TextButton.icon(
+                onPressed: _loading ? null : _refresh,
+                icon: const Icon(Icons.refresh),
+                label: const Text('刷新检测'),
+              ),
+            ],
+          ),
+        ],
+      ),
+      actions: [
+        OutlinedButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: canConfirm ? () => Navigator.pop(context, choice) : null,
+          child: Text(file == null ? '保存打印机' : '送打此卷'),
+        ),
+      ],
+    );
+  }
+}

@@ -200,6 +200,11 @@ class NativePrintDevices {
     throw StateError('当前平台不支持桌面打印');
   }
 
+  Future<List<String>> listDrivers() async {
+    if (!Platform.isWindows) throw StateError('当前平台不支持读取 Windows 打印驱动');
+    return (await _windows(['drivers']) as List).cast<String>();
+  }
+
   Future<PrintJson> preferences(String printer) async {
     if (!Platform.isWindows) throw StateError('请在系统打印设置中调整打印机偏好');
     if (!(await list(false)).contains(printer)) throw StateError('打印机未安装');
@@ -355,6 +360,38 @@ class NativePrintDevices {
     }
   }
 
+  Future<ProcessResult> _runWindowsPickup(String printer, [String? filename]) =>
+      _run(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          p.join(root, 'scripts', 'print-pickup-card.ps1'),
+          if (filename == null) '-CheckPaper',
+        ],
+        environment: {
+          'LVPAI_PICKUP_PRINTER': printer,
+          'LVPAI_PICKUP_PDF': filename ?? '',
+        },
+        timeout: filename == null
+            ? const Duration(seconds: 20)
+            : const Duration(minutes: 15),
+      );
+
+  Future<bool> checkPickupCardPaper(String printer) async {
+    if (!Platform.isWindows) throw StateError('当前平台不支持读取 Windows 纸型');
+    if (printer.isEmpty) throw StateError('请选择取片卡打印机');
+    final result = await _runWindowsPickup(printer);
+    return switch (result.exitCode) {
+      0 => true,
+      21 => false,
+      _ => throw StateError('无法读取所选打印机的纸型，请检查系统队列后刷新'),
+    };
+  }
+
   Future<PrintJson> pickup(String printer, String filename) async {
     if (!p.isAbsolute(filename) ||
         p.extension(filename).toLowerCase() != '.pdf') {
@@ -373,22 +410,7 @@ class NativePrintDevices {
     }
     const unknown = '送打结果无法确认，请核对系统队列和已出卡片后再决定是否补打';
     if (Platform.isWindows) {
-      final result = await _run(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-File',
-          p.join(root, 'scripts', 'print-pickup-card.ps1'),
-        ],
-        environment: {
-          'LVPAI_PICKUP_PRINTER': printer,
-          'LVPAI_PICKUP_PDF': filename,
-        },
-        timeout: const Duration(minutes: 15),
-      );
+      final result = await _runWindowsPickup(printer, filename);
       if (result.exitCode == 21) throw StateError('所选打印机未提供 54 × 90 mm 纸型');
       if (result.exitCode == 22) {
         throw StateError('无法读取取片卡 PDF，或页面尺寸不是 54 × 90 mm');

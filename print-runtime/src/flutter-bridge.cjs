@@ -109,6 +109,15 @@ async function serve({ input = process.stdin, send, configPath, root }) {
   async function dispatch(method, args, requestId) {
     if (method === 'snapshot') return snapshot();
     if (method === 'listPrinters') return listPrinters({ includeDrivers: args[0] === true });
+    if (method === 'listPrinterDrivers') {
+      if (process.platform !== 'win32') throw new Error('当前平台不支持读取 Windows 打印驱动');
+      return callWindowsPrinter(['drivers']);
+    }
+    if (method === 'checkPickupCardPaper') {
+      if (process.platform !== 'win32') throw new Error('当前平台不支持读取 Windows 纸型');
+      if (typeof args[0] !== 'string' || !args[0]) throw new Error('请选择取片卡打印机');
+      return require('./pickup-card-print').checkPickupCardPaper(root, args[0]);
+    }
     if (method === 'initialize') {
       if (initialized) return snapshot();
       if (args[1]) {

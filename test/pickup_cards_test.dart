@@ -12,6 +12,7 @@ class _PickupAccount extends WorkstationAccount {
   _PickupAccount() : super(Uri.parse('https://test.invalid'));
 
   String? pending;
+  String? printer;
   final requests = <Map<String, Object>>[];
   bool ready = false;
 
@@ -30,6 +31,13 @@ class _PickupAccount extends WorkstationAccount {
   @override
   Future<String?> pendingPickupExport(String userId, String scenicId) async =>
       pending;
+
+  @override
+  Future<String?> preferredPickupPrinter() async => printer;
+
+  @override
+  Future<void> rememberPickupPrinter(String printer) async =>
+      this.printer = printer;
 
   @override
   Future<void> rememberPickupExport(
@@ -72,10 +80,32 @@ class _PickupBridge extends PrintBridge {
     connected = true;
   }
 
+  List<String> drivers = [];
+  bool paperAvailable = true;
+  String? preferencesPrinter;
+  Map<String, String> queues = {
+    '卡纸打印机 A': 'Other Label Driver',
+    '卡纸打印机 B': 'Other Label Driver',
+  };
+
   @override
   Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
+    if (method == 'listPrinterDrivers') return drivers;
+    if (method == 'checkPickupCardPaper') {
+      expect(queues.containsKey(args.single), isTrue);
+      return paperAvailable;
+    }
+    if (method == 'printerPreferences') {
+      preferencesPrinter = args.single as String;
+      return null;
+    }
     expect(method, 'listPrinters');
-    return ['卡纸打印机 A', '卡纸打印机 B'];
+    if (!Platform.isWindows) return queues.keys.toList();
+    expect(args, [true]);
+    return [
+      for (final entry in queues.entries)
+        {'Name': entry.key, 'DriverName': entry.value},
+    ];
   }
 }
 
@@ -106,6 +136,88 @@ void main() {
       expect(selected, WorkModule.pickupCards);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('取片卡打印机在 ${width.toInt()} px 检测驱动、添加队列并记住选择', (tester) async {
+      await tester.binding.setSurfaceSize(Size(width, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final account = _PickupAccount();
+      final bridge = _PickupBridge()..queues = {};
+      const scenic = (id: '42', name: '测试景区', code: 'TEST');
+      final session = WorkstationSession(bridge, account: account)
+        ..identity = const WorkstationIdentity('7', '测试人员', 'operator', [
+          scenic,
+        ])
+        ..scenic = scenic;
+      addTearDown(session.dispose);
+      addTearDown(bridge.dispose);
+      Widget page(Key key) => MaterialApp(
+        home: Scaffold(
+          body: PickupCardsPage(key: key, session: session, visible: true),
+        ),
+      );
+      Future<void> tapInDialog(String label) async {
+        await tester.tap(find.text(label));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+
+      await tester.pumpWidget(page(const ValueKey('original')));
+      await tester.pumpAndSettle();
+      await tapInDialog('配置取片卡打印机');
+      expect(find.textContaining('未检测到 Zenpert 4T530 驱动'), findsOneWidget);
+      expect(find.text('下载 Zenpert 驱动'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '保存打印机'))
+            .onPressed,
+        isNull,
+      );
+
+      bridge.drivers = ['Zenpert 4T530'];
+      await tapInDialog('刷新检测');
+      expect(find.textContaining('驱动已安装'), findsOneWidget);
+      expect(find.text('打开系统打印设置'), findsOneWidget);
+
+      bridge.queues = {'柜台标签机': 'Zenpert 4T530', '照片机': 'EPSON L8050 Series'};
+      await tapInDialog('刷新检测');
+      expect(find.text('Zenpert 4T530 队列：柜台标签机'), findsOneWidget);
+      await tapInDialog('请选择系统打印队列');
+      bridge.paperAvailable = false;
+      await tapInDialog('柜台标签机');
+      expect(find.textContaining('当前队列缺少 54 × 90 mm 纸型'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '保存打印机'))
+            .onPressed,
+        isNull,
+      );
+      await tapInDialog('打开打印首选项');
+      expect(bridge.preferencesPrinter, '柜台标签机');
+      bridge.paperAvailable = true;
+      await tapInDialog('刷新检测');
+      expect(find.text('已检测到 54 × 90 mm 纸型。'), findsOneWidget);
+      await tester.tap(find.text('保存打印机'));
+      await tester.pumpAndSettle();
+      expect(account.printer, '柜台标签机');
+
+      account.ready = true;
+      await tester.pumpWidget(page(const ValueKey('reopened')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('下载或打印'));
+      await tapInDialog('下载或打印');
+      await tapInDialog('选择打印机');
+      expect(find.text('柜台标签机'), findsOneWidget);
+      bridge.queues.remove('柜台标签机');
+      await tapInDialog('刷新检测');
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '送打此卷'))
+            .onPressed,
+        isNull,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    }, skip: !Platform.isWindows);
   }
 
   testWidgets('取片卡保留原请求号，PDF 就绪后可选专用打印队列', (tester) async {

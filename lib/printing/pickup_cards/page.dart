@@ -6,10 +6,10 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as path;
 
-import '../../ui/dropdown_field.dart';
 import '../../ui/workstation_form_dialog.dart';
 import '../../workstation_session.dart';
 import 'api.dart';
+import 'printer_dialog.dart';
 
 class PickupCardsPage extends StatefulWidget {
   const PickupCardsPage({
@@ -251,57 +251,40 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
     if (mounted) setState(() => _message = '已保存到 ${target.path}');
   }
 
-  Future<void> _print(PickupExport batch, PickupFile file) async {
+  Future<String?> _choosePrinter({String? fileName}) async {
     final session = widget.session;
     final bridge = session.printBridge;
     if (!bridge.connected) await session.startPrinting();
-    if (!mounted) return;
+    if (!mounted || !widget.visible) return null;
     if (!bridge.connected) throw StateError(bridge.error ?? '请先启动打印服务');
-    final printers = (await bridge.call('listPrinters') as List)
-        .cast<String>()
-        .toSet()
-        .toList();
-    if (!mounted) return;
-    if (printers.isEmpty) throw StateError('请先在系统设置中添加取片卡打印机');
-    String? choice = printers.contains(_printer) ? _printer : null;
-    final printer = await showDialog<String>(
+    final preferred =
+        _printer ?? await session.account!.preferredPickupPrinter();
+    if (!mounted || !widget.visible) return null;
+    return showDialog<String>(
       context: context,
-      builder: (dialog) {
-        return StatefulBuilder(
-          builder: (context, setChoice) => WorkstationFormDialog(
-            title: '确认打印取片卡',
-            content: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 12,
-              children: [
-                Text('${file.name}\n请装入 54 × 90 mm 卡纸。每页一张，按原尺寸打印。'),
-                DropdownField<String>(
-                  label: '取片卡打印机',
-                  placeholder: '请选择系统打印队列',
-                  options: printers,
-                  value: choice,
-                  labelFor: (name) => name,
-                  searchHint: '搜索打印机名称',
-                  onChanged: (name) => setChoice(() => choice = name),
-                ),
-              ],
-            ),
-            actions: [
-              OutlinedButton(
-                onPressed: () => Navigator.pop(dialog),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: choice == null
-                    ? null
-                    : () => Navigator.pop(dialog, choice),
-                child: const Text('送打此卷'),
-              ),
-            ],
-          ),
-        );
-      },
+      builder: (_) => PickupPrinterDialog(
+        bridge: bridge,
+        printer: preferred,
+        fileName: fileName,
+      ),
     );
+  }
+
+  Future<void> _configurePrinter() => _perform(() async {
+    final printer = await _choosePrinter();
+    if (printer == null || !mounted) return;
+    await widget.session.account!.rememberPickupPrinter(printer);
+    if (!mounted) return;
+    setState(() {
+      _printer = printer;
+      _message = '已保存取片卡打印机「$printer」。';
+    });
+  });
+
+  Future<void> _print(PickupExport batch, PickupFile file) async {
+    final session = widget.session;
+    final bridge = session.printBridge;
+    final printer = await _choosePrinter(fileName: file.name);
     if (printer == null || !mounted) return;
     _printer = printer;
     final temporary = await Directory.systemTemp.createTemp('lvpai-pickup-');
@@ -430,6 +413,15 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
                     ),
                   ),
                 ),
+                if (_supportsPrinting)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: OutlinedButton.icon(
+                      onPressed: _busy ? null : _configurePrinter,
+                      icon: const Icon(Icons.print_outlined),
+                      label: const Text('配置取片卡打印机'),
+                    ),
+                  ),
                 if (_busy || _refreshing) const LinearProgressIndicator(),
                 if (_error case final error?)
                   Text(error, style: TextStyle(color: theme.colorScheme.error)),

@@ -9,6 +9,24 @@ const { CUPS_SOCKET, parseCupsJobId } = require('./mac-printer');
 const execute = promisify(execFile);
 const unknown = '送打结果无法确认，请核对系统队列和已出卡片后再决定是否补打';
 
+function runWindowsPickup(root, printer, file) {
+  return execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+    path.join(root, 'scripts', 'print-pickup-card.ps1'), ...(file ? [] : ['-CheckPaper'])], {
+    env: { ...process.env, LVPAI_PICKUP_PRINTER: printer, LVPAI_PICKUP_PDF: file ?? '' },
+    windowsHide: true, timeout: file ? 15 * 60_000 : 20_000,
+  });
+}
+
+async function checkPickupCardPaper(root, printer) {
+  try {
+    await runWindowsPickup(root, printer);
+    return true;
+  } catch (error) {
+    if (error.code === 21) return false;
+    throw new Error('无法读取所选打印机的纸型，请检查系统队列后刷新');
+  }
+}
+
 async function printPickupCardPdf(root, printer, file) {
   const source = await open(file);
   try {
@@ -20,11 +38,7 @@ async function printPickupCardPdf(root, printer, file) {
   }
   if (process.platform === 'win32') {
     try {
-      await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-        path.join(root, 'scripts', 'print-pickup-card.ps1')], {
-        env: { ...process.env, LVPAI_PICKUP_PRINTER: printer, LVPAI_PICKUP_PDF: file },
-        windowsHide: true, timeout: 15 * 60_000,
-      });
+      await runWindowsPickup(root, printer, file);
       return { submitted: true };
     } catch (error) {
       if (error.code === 21) throw new Error('所选打印机未提供 54 × 90 mm 纸型，请在驱动中添加卡纸规格后重试');
@@ -54,4 +68,4 @@ async function printPickupCardPdf(root, printer, file) {
   throw new Error('当前平台仅支持下载取片卡文件');
 }
 
-module.exports = { printPickupCardPdf };
+module.exports = { checkPickupCardPaper, printPickupCardPdf };
