@@ -1,6 +1,9 @@
 import 'dart:io';
 import 'dart:convert';
 
+// The platform interface lets the test exercise the real save-picker call.
+// ignore: depend_on_referenced_packages
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lvpai_ftp_client/printing/pickup_cards/layout.dart';
 import 'package:lvpai_ftp_client/printing/pickup_cards/layout_dialog.dart';
@@ -20,6 +23,9 @@ class _PickupAccount extends WorkstationAccount {
   Map<String, Object>? paper;
   final requests = <Map<String, Object>>[];
   bool ready = false;
+  List<Map<String, Object>> files = const [
+    {'partNo': 1, 'fileName': 'QR-TEST-001.pdf', 'sizeBytes': 100},
+  ];
 
   static const batch = {
     'batchNo': 'QR-TEST-001',
@@ -92,12 +98,23 @@ class _PickupAccount extends WorkstationAccount {
       };
     }
     expect(suffix, '/QR-TEST-001/PDF');
-    return {
-      ...response,
-      'files': [
-        {'partNo': 1, 'fileName': 'QR-TEST-001.pdf', 'sizeBytes': 100},
-      ],
-    };
+    return {...response, 'files': files};
+  }
+}
+
+class _PickupSavePicker extends FileSelectorPlatform {
+  final requests = <(String?, String)>[];
+
+  @override
+  Future<FileSaveLocation?> getSaveLocation({
+    List<XTypeGroup>? acceptedTypeGroups,
+    SaveDialogOptions options = const SaveDialogOptions(),
+  }) async {
+    requests.add((
+      options.suggestedName,
+      acceptedTypeGroups!.single.extensions!.single,
+    ));
+    return null;
   }
 }
 
@@ -145,10 +162,22 @@ class _PickupBridge extends PrintBridge {
 }
 
 void main() {
+  late _PickupSavePicker savePicker;
+  setUp(() {
+    final original = FileSelectorPlatform.instance;
+    savePicker = _PickupSavePicker();
+    FileSelectorPlatform.instance = savePicker;
+    addTearDown(() => FileSelectorPlatform.instance = original);
+  });
+
   for (final width in [375.0, 1280.0]) {
-    testWidgets('排版画布在 ${width.toInt()} px 使用草稿试打和保存', (tester) async {
+    testWidgets('排版画布在 ${width.toInt()} px 居中、试打和保存草稿', (tester) async {
       await tester.binding.setSurfaceSize(Size(width, 700));
       addTearDown(() => tester.binding.setSurfaceSize(null));
+      final initial = PickupLayout.standard
+          .adjust(PickupElement.sun, x: 23.2, y: 43)
+          .adjust(PickupElement.barcode, x: 8, y: 84)
+          .adjust(PickupElement.number, x: 19, y: 103);
       PickupLayout? sample;
       PickupLayout? saved;
       await tester.pumpWidget(
@@ -159,8 +188,7 @@ void main() {
                 onPressed: () => showDialog<PickupLayout>(
                   context: context,
                   builder: (_) => PickupLayoutDialog(
-                    initial: PickupLayout.standard,
-                    codesOnly: true,
+                    initial: initial,
                     scenicCode: 'TEST',
                     onSave: (draft) async {
                       saved = draft;
@@ -179,10 +207,41 @@ void main() {
       );
       await tester.tap(find.text('打开'));
       await tester.pumpAndSettle();
+      expect(
+        tester.widget<Image>(find.byType(Image)).image,
+        const AssetImage('assets/printing/wechat-mini-program-demo-code.png'),
+      );
+      await tester.enterText(find.widgetWithText(TextField, '纸张宽度'), '84');
       await tester.enterText(find.widgetWithText(TextField, '纸张长度'), '125.5');
+      final center = find.text('左右居中');
+      for (final item in PickupElement.values) {
+        final tile = find.widgetWithText(ListTile, item.label);
+        await tester.ensureVisible(tile);
+        await tester.tap(tile);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(center);
+        await tester.tap(center);
+        await tester.pumpAndSettle();
+      }
       await tester.tap(find.text('试打一张'));
       await tester.pumpAndSettle();
+      expect(sample!.paper.width, 84);
       expect(sample!.paper.height, 125.5);
+      for (final item in PickupElement.values) {
+        final placement = sample![item];
+        final extent = PickupLayout.extent(item, placement);
+        expect(placement.x + extent.width / 2, closeTo(42, 1e-9));
+        expect(placement.y, initial[item].y);
+        expect(placement.width, initial[item].width);
+        expect(placement.height, initial[item].height);
+      }
+      expect(
+        tester
+            .widget<TextField>(find.widgetWithText(TextField, '左边距 X'))
+            .controller!
+            .text,
+        '27.9',
+      );
       expect(saved, isNull);
       expect(find.text('受控试打'), findsOneWidget);
 
@@ -206,6 +265,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(saved![PickupElement.barcode].height, 15);
       expect(saved!.paper.height, 125.5);
+      for (final item in PickupElement.values) {
+        expect(saved![item].x, sample![item].x);
+      }
       expect(tester.takeException(), isNull);
     });
 
@@ -262,7 +324,17 @@ void main() {
 
       await tester.pumpWidget(page(const ValueKey('original')));
       await tester.pumpAndSettle();
-      await tapInDialog('配置取片卡打印机');
+      expect(find.text('生成 Excel'), findsNothing);
+      final generate = tester.getTopLeft(find.text('生成取片卡'));
+      final settings = tester.getTopLeft(find.text('打印配置'));
+      if (width < 768) {
+        expect(settings.dx, generate.dx);
+        expect(settings.dy, greaterThan(generate.dy));
+      } else {
+        expect(settings.dx, greaterThan(generate.dx));
+        expect(settings.dy, lessThan(generate.dy + 36));
+      }
+      await tapInDialog('配置打印机');
       expect(find.textContaining('未检测到 Zenpert 4T530 驱动'), findsOneWidget);
       expect(find.text('下载 Zenpert 驱动'), findsOneWidget);
       expect(
@@ -294,22 +366,29 @@ void main() {
       await tester.tap(find.text('保存打印机'));
       await tester.pumpAndSettle();
       expect(account.printer, '柜台标签机');
+      expect(find.text('柜台标签机'), findsOneWidget);
       expect(bridge.registrations.single, ['柜台标签机', 80, 120]);
       expect(find.textContaining('未接受 80 × 120 mm'), findsOneWidget);
 
       account.ready = true;
       await tester.pumpWidget(page(const ValueKey('reopened')));
       await tester.pumpAndSettle();
+      expect(find.text('柜台标签机'), findsOneWidget);
+      expect(find.text('已生成'), findsOneWidget);
       await tester.scrollUntilVisible(
-        find.text('下载或打印'),
+        find.text('下载'),
         140,
         scrollable: find.byType(Scrollable).first,
       );
       await tester.pump();
-      await tapInDialog('下载或打印');
+      await tapInDialog('下载');
+      expect(savePicker.requests.single, ('QR-TEST-001.pdf', 'pdf'));
+      expect(find.text('选择下载文件'), findsNothing);
       bridge.paperAvailable = false;
-      await tapInDialog('选择打印机');
-      expect(find.text('柜台标签机'), findsOneWidget);
+      await tapInDialog('打印');
+      expect(find.text('确认打印取片卡'), findsOneWidget);
+      expect(find.text('选择打印分卷'), findsNothing);
+      expect(find.text('柜台标签机').hitTestable(), findsOneWidget);
       expect(bridge.paperArguments, ['柜台标签机', 54, 90]);
       await tapInDialog('打开打印首选项');
       expect(bridge.preferencesPrinter, '柜台标签机');
@@ -372,7 +451,12 @@ void main() {
   }, skip: !Platform.isWindows);
 
   testWidgets('待确认时可编辑排版，PDF 重试和送打仍用原请求纸型', (tester) async {
-    final account = _PickupAccount();
+    final account = _PickupAccount()
+      ..files = const [
+        {'partNo': 0, 'fileName': 'QR-TEST-001.zip', 'sizeBytes': 200},
+        {'partNo': 1, 'fileName': 'QR-TEST-001-1.pdf', 'sizeBytes': 100},
+        {'partNo': 2, 'fileName': 'QR-TEST-001-2.pdf', 'sizeBytes': 100},
+      ];
     final bridge = _PickupBridge();
     const scenic = (id: '42', name: '测试景区', code: 'TEST');
     final session = WorkstationSession(bridge, account: account)
@@ -386,6 +470,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.byType(CheckboxListTile), findsNothing);
     await tester.tap(find.text('排版设置'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -395,15 +480,16 @@ void main() {
     await tester.tap(find.text('应用排版'));
     await tester.pumpAndSettle();
     expect(jsonDecode(account.layout!)['widthMm'], 91.5);
-    expect(find.textContaining('尺寸 91.5 × 120 mm'), findsOneWidget);
+    expect(find.text('91.5 × 120 mm'), findsOneWidget);
     await tester.tap(find.text('生成 PDF'));
     await tester.pumpAndSettle();
     expect(account.pending, isNotNull);
+    expect((account.requests.single['export'] as Map)['codesOnly'], isTrue);
     expect(find.text('提交结果待确认'), findsOneWidget);
     final originalPending = account.pending;
     expect(
       tester
-          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '排版设置'))
+          .widget<TextButton>(find.widgetWithText(TextButton, '排版设置'))
           .onPressed,
       isNotNull,
     );
@@ -415,7 +501,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(jsonDecode(account.layout!)['widthMm'], 88);
     expect(account.pending, originalPending);
-    expect(find.textContaining('尺寸 88 × 120 mm'), findsOneWidget);
+    expect(find.text('88 × 120 mm'), findsOneWidget);
     expect(find.textContaining('将沿用本次提交的 91.5 × 120 mm 排版'), findsOneWidget);
     await tester.tap(find.text('核对并重试生成 PDF'));
     await tester.pumpAndSettle();
@@ -423,19 +509,34 @@ void main() {
     expect(account.requests.last, account.requests.first);
     expect((account.requests.last['layout'] as Map)['widthMm'], 91.5);
 
+    Future<void> tapInDialog(String label) async {
+      await tester.tap(find.text(label));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+    }
+
+    await tester.scrollUntilVisible(
+      find.text('下载'),
+      140,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    await tapInDialog('下载');
+    expect(find.text('选择下载文件'), findsOneWidget);
+    expect(find.text('QR-TEST-001-1.pdf'), findsOneWidget);
+    expect(find.text('QR-TEST-001-2.pdf'), findsOneWidget);
+    await tester.tap(find.text('QR-TEST-001.zip'));
+    await tester.pumpAndSettle();
+    expect(savePicker.requests.single, ('QR-TEST-001.zip', 'zip'));
+
     if (Platform.isWindows || Platform.isMacOS) {
-      await tester.scrollUntilVisible(
-        find.text('下载或打印'),
-        140,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.pump();
-      await tester.tap(find.text('下载或打印'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.text('选择打印机'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      await tapInDialog('打印');
+      expect(find.text('选择打印分卷'), findsOneWidget);
+      expect(find.text('QR-TEST-001.zip'), findsNothing);
+      await tapInDialog('QR-TEST-001-2.pdf');
+      expect(find.text('确认打印取片卡'), findsOneWidget);
+      expect(find.text('QR-TEST-001-2.pdf'), findsOneWidget);
       expect(
         tester
             .widget<FilledButton>(find.widgetWithText(FilledButton, '送打此卷'))

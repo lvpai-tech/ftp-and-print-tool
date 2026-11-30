@@ -172,11 +172,11 @@ class PickupCardsApi {
     return batch;
   }
 
-  Future<Uint8List> sample(PickupLayout layout, bool codesOnly) async {
+  Future<Uint8List> sample(PickupLayout layout) async {
     final response = await account.requestPickupCards(
       scenicId,
       '/layout/preview',
-      body: {'layout': layout.fields, 'codesOnly': codesOnly},
+      body: {'layout': layout.fields, 'codesOnly': true},
       post: true,
     );
     final paper = PickupPaper.fromJson(

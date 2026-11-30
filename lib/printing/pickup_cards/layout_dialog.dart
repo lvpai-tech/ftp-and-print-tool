@@ -10,14 +10,12 @@ class PickupLayoutDialog extends StatefulWidget {
   const PickupLayoutDialog({
     super.key,
     required this.initial,
-    required this.codesOnly,
     required this.scenicCode,
     required this.onSave,
     required this.onTest,
   });
 
   final PickupLayout initial;
-  final bool codesOnly;
   final String scenicCode;
   final Future<void> Function(PickupLayout) onSave;
   final Future<String?> Function(PickupLayout) onTest;
@@ -52,6 +50,13 @@ class _PickupLayoutDialogState extends State<PickupLayoutDialog> {
     if (element == _selection) return;
     _finishField();
     setState(() => _selection = element);
+  }
+
+  void _centerHorizontally() {
+    _finishField();
+    final element = _selection;
+    final width = PickupLayout.extent(element, _draft[element]).width;
+    _update(_draft.adjust(element, x: (_draft.paper.width - width) / 2));
   }
 
   void _drag(PickupElement element, Offset delta, {required bool resize}) {
@@ -214,6 +219,14 @@ class _PickupLayoutDialogState extends State<PickupLayoutDialog> {
           ),
         },
         if (element == PickupElement.sun) const Text('保持正方形'),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: _busy ? null : _centerHorizontally,
+            icon: const Icon(Icons.align_horizontal_center),
+            label: const Text('左右居中'),
+          ),
+        ),
       ]),
     );
   }
@@ -231,13 +244,12 @@ class _PickupLayoutDialogState extends State<PickupLayoutDialog> {
         child: _PickupCardCanvas(
           layout: _draft,
           selection: _selection,
-          codesOnly: widget.codesOnly,
           sampleNumber: '${widget.scenicCode.toUpperCase()}-000000',
           onSelect: _select,
           onDrag: _drag,
         ),
       ),
-      const Text('示意图。拖动元素调整位置，拖右下角调整大小。'),
+      const Text('太阳码使用微信小程序示例码。拖动元素调整位置，拖右下角调整大小。'),
       if (_elementsOverlap)
         Text(
           '卡面元素有重叠，请检查码位。',
@@ -422,7 +434,6 @@ class _PickupCardCanvas extends StatelessWidget {
   const _PickupCardCanvas({
     required this.layout,
     required this.selection,
-    required this.codesOnly,
     required this.sampleNumber,
     required this.onSelect,
     required this.onDrag,
@@ -430,7 +441,6 @@ class _PickupCardCanvas extends StatelessWidget {
 
   final PickupLayout layout;
   final PickupElement selection;
-  final bool codesOnly;
   final String sampleNumber;
   final ValueChanged<PickupElement> onSelect;
   final void Function(PickupElement, Offset, {required bool resize}) onDrag;
@@ -470,31 +480,6 @@ class _PickupCardCanvas extends StatelessWidget {
             ),
             child: Stack(
               children: [
-                if (!codesOnly)
-                  Positioned(
-                    top: 4 * scale,
-                    left: 4 * scale,
-                    right: 4 * scale,
-                    height: 11 * scale,
-                    child: IgnorePointer(
-                      child: Row(
-                        children: [
-                          Image.asset(
-                            'assets/branding/zhenji-brand.png',
-                            width: math.min(25, paper.width * .4) * scale,
-                          ),
-                          const Spacer(),
-                          Text(
-                            '取片卡',
-                            style: TextStyle(
-                              color: Colors.black,
-                              fontSize: 3.5 * scale,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
                 Positioned.fill(
                   child: IgnorePointer(
                     child: Padding(
@@ -523,8 +508,9 @@ class _PickupCardCanvas extends StatelessWidget {
     final color = Theme.of(context).colorScheme.primary;
     final selected = element == selection;
     final mark = switch (element) {
-      PickupElement.sun => const SizedBox.expand(
-        child: CustomPaint(painter: _SunSample()),
+      PickupElement.sun => Image.asset(
+        'assets/printing/wechat-mini-program-demo-code.png',
+        fit: BoxFit.contain,
       ),
       PickupElement.barcode => const SizedBox.expand(
         child: CustomPaint(painter: _BarcodeSample()),
@@ -604,37 +590,6 @@ class _PickupCardCanvas extends StatelessWidget {
       ),
     );
   }
-}
-
-class _SunSample extends CustomPainter {
-  const _SunSample();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()..color = const Color(0xff202d2b);
-    final center = size.center(Offset.zero);
-    final radius = size.shortestSide / 2;
-    final pattern = math.Random(17);
-    for (var ring = 0; ring < 8; ring++) {
-      final count = 26 + ring * 4;
-      for (var dot = 0; dot < count; dot++) {
-        if (pattern.nextDouble() < .35) continue;
-        final angle = (dot + ring * .7) * 2 * math.pi / count;
-        final distance = radius * (.4 + ring * .075);
-        canvas.drawCircle(
-          center + Offset(math.cos(angle), math.sin(angle)) * distance,
-          radius * (.02 + pattern.nextDouble() * .01),
-          paint,
-        );
-      }
-    }
-    canvas.drawCircle(center, radius * .3, paint);
-    canvas.drawCircle(center, radius * .115, Paint()..color = Colors.white);
-    canvas.drawCircle(center, radius * .067, paint);
-  }
-
-  @override
-  bool shouldRepaint(_SunSample oldDelegate) => false;
 }
 
 class _BarcodeSample extends CustomPainter {

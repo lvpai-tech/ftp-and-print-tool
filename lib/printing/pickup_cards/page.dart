@@ -40,10 +40,11 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
   PickupLayout _layout = PickupLayout.standard;
   Timer? _poll;
   String? _error, _listError, _message, _printer;
+  late Future<String?> _preferredPrinter = widget.session.account!
+      .preferredPickupPrinter();
   bool _restored = false;
   bool _layoutReady = false;
   bool _layoutLoading = true;
-  bool _codesOnly = false;
   bool _busy = false;
   bool _refreshing = false;
 
@@ -98,7 +99,6 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
       barrierDismissible: false,
       builder: (_) => PickupLayoutDialog(
         initial: _layout,
-        codesOnly: _codesOnly,
         scenicCode: _scenic.code,
         onSave: _api.rememberLayout,
         onTest: _testPrint,
@@ -132,7 +132,7 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
     final printer =
         preferred ?? (zenpertQueues.length == 1 ? zenpertQueues.single : null);
     if (printer == null || !queues.any((row) => row['Name'] == printer)) {
-      setState(() => _message = '已保存 ${paper.label} 排版。请在「配置取片卡打印机」中选择队列。');
+      setState(() => _message = '已保存 ${paper.label} 排版。请在打印配置中选择取片卡打印机。');
       return;
     }
     await _registerPaper(
@@ -166,6 +166,7 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
     if (!mounted) return;
     setState(() {
       _printer = printer;
+      if (remember) _preferredPrinter = Future.value(printer);
       _message = layoutSaved ? '排版已保存。$message' : message;
     });
   }
@@ -175,7 +176,7 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
     layout.paper,
     sample: true,
     write: (file) async =>
-        file.writeAsBytes(await _api.sample(layout, _codesOnly), flush: true),
+        file.writeAsBytes(await _api.sample(layout), flush: true),
   );
 
   Future<void> _restore() async {
@@ -187,7 +188,6 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
         _restored = true;
         if (pending != null) {
           _quantity.text = '${pending.quantity}';
-          _codesOnly = pending.codesOnly;
         }
       });
     } catch (error) {
@@ -247,8 +247,7 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
     }
     await _perform(() async {
       final request =
-          _pending ??
-          PickupExportRequest(count, _codesOnly, format, layout: _layout);
+          _pending ?? PickupExportRequest(count, true, format, layout: _layout);
       await _api.remember(request);
       if (!mounted) return;
       setState(() => _pending = request);
@@ -283,62 +282,49 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
     if (mounted) setState(() => _pending = null);
   });
 
-  Future<void> _openFiles(PickupExport batch) => _perform(() async {
-    final files = await _api.files(batch);
-    if (!mounted) return;
-    final action = await showDialog<({PickupFile file, bool print})>(
-      context: context,
-      builder: (dialog) => WorkstationFormDialog(
-        title: '${batch.format.code} · ${batch.batchNo}',
-        width: 640,
-        actions: const [],
-        content: Column(
-          spacing: 10,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (final file in files)
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 4,
-                children: [
-                  Text(
-                    file.name,
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                  Wrap(
-                    spacing: 8,
+  Future<void> _openExport(PickupExport batch, {required bool printing}) =>
+      _perform(() async {
+        final files = await _api.files(batch);
+        if (!mounted || !widget.visible) return;
+        final options = printing
+            ? files.where((file) => file.part > 0).toList()
+            : files;
+        if (options.isEmpty) throw StateError('后台未返回可打印的 PDF 分卷');
+
+        final file = options.length == 1
+            ? options.single
+            : await showDialog<PickupFile>(
+                context: context,
+                builder: (dialog) => WorkstationFormDialog(
+                  title: printing ? '选择打印分卷' : '选择下载文件',
+                  width: 640,
+                  actions: const [],
+                  content: Column(
                     children: [
-                      OutlinedButton.icon(
-                        onPressed: () =>
-                            Navigator.pop(dialog, (file: file, print: false)),
-                        icon: const Icon(Icons.download_outlined),
-                        label: Text(file.part == 0 ? '下载全部（ZIP）' : '下载'),
-                      ),
-                      if (_supportsPrinting &&
-                          file.part > 0 &&
-                          batch.format == PickupFormat.pdf)
-                        FilledButton.icon(
-                          onPressed: () =>
-                              Navigator.pop(dialog, (file: file, print: true)),
-                          icon: const Icon(Icons.print_outlined),
-                          label: const Text('选择打印机'),
+                      for (final option in options)
+                        ListTile(
+                          leading: Icon(
+                            printing
+                                ? Icons.print_outlined
+                                : Icons.download_outlined,
+                          ),
+                          title: Text(option.name),
+                          subtitle: option.part == 0
+                              ? const Text('整批 ZIP')
+                              : null,
+                          onTap: () => Navigator.pop(dialog, option),
                         ),
                     ],
                   ),
-                  const Divider(),
-                ],
-              ),
-          ],
-        ),
-      ),
-    );
-    if (!mounted || action == null) return;
-    if (action.print) {
-      await _print(batch, action.file);
-    } else {
-      await _save(batch, action.file);
-    }
-  });
+                ),
+              );
+        if (!mounted || !widget.visible || file == null) return;
+        if (printing) {
+          await _print(batch, file);
+        } else {
+          await _save(batch, file);
+        }
+      });
 
   static bool get _supportsPrinting => Platform.isWindows || Platform.isMacOS;
 
@@ -401,6 +387,7 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
     if (!mounted) return;
     setState(() {
       _printer = printer;
+      _preferredPrinter = Future.value(printer);
       _message = '已保存取片卡打印机「$printer」。';
     });
     if (Platform.isWindows) await _registerPaper(printer, _layout.paper);
@@ -462,214 +449,478 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _generatePanel(BuildContext context) {
     final theme = Theme.of(context);
     final pending = _pending;
-    final paper = _layout.paper;
-    final generating =
+    final canGenerate =
         _restored &&
         (pending != null || _layoutReady) &&
         !_busy &&
         !_refreshing;
-    return ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 860),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 16,
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 14,
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 4,
               children: [
-                Card.outlined(
-                  margin: EdgeInsets.zero,
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: 12,
-                      children: [
-                        Text(
-                          '${_scenic.name} · 卡片设置',
-                          style: theme.textTheme.titleLarge,
-                        ),
-                        Text(
-                          _layoutLoading
-                              ? '正在读取取片卡排版…'
-                              : _layoutReady
-                              ? 'PDF 每页一张，尺寸 ${paper.label}。完整卡面沿用运营后台背景设置。'
-                              : '请应用一份有效排版后再生成取片卡。',
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: _busy || _layoutLoading || !_restored
-                              ? null
-                              : _configureLayout,
-                          icon: const Icon(Icons.dashboard_customize_outlined),
-                          label: const Text('排版设置'),
-                        ),
-                        SizedBox(
-                          width: 200,
-                          child: TextField(
-                            controller: _quantity,
-                            enabled: !_busy && _restored && pending == null,
-                            keyboardType: TextInputType.number,
-                            inputFormatters: [
-                              FilteringTextInputFormatter.digitsOnly,
-                            ],
-                            decoration: const InputDecoration(
-                              labelText: '生成数量',
-                              helperText: '1–5,000 张',
-                              suffixText: '张',
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
-                        ),
-                        CheckboxListTile(
-                          contentPadding: EdgeInsets.zero,
-                          controlAffinity: ListTileControlAffinity.leading,
-                          value: _codesOnly,
-                          onChanged: !_restored || _busy || pending != null
-                              ? null
-                              : (checked) =>
-                                    setState(() => _codesOnly = checked!),
-                          title: const Text('仅打印识别码'),
-                          subtitle: const Text('预印卡纸用，保留太阳码、条形码和编号。'),
-                        ),
-                        if (pending != null)
-                          Text(
-                            '上一笔提交待确认。重试将沿用本次提交的 '
-                            '${(pending.layout?.paper ?? PickupPaper.legacy).label} 排版。',
-                          ),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            if (!_restored)
-                              OutlinedButton(
-                                onPressed: _restore,
-                                child: const Text('读取生成设置'),
-                              )
-                            else if (pending != null) ...[
-                              FilledButton(
-                                onPressed: generating
-                                    ? () => _submit(pending.format)
-                                    : null,
-                                child: Text('核对并重试生成 ${pending.format.code}'),
-                              ),
-                              TextButton(
-                                onPressed: _busy ? null : _discardPending,
-                                child: const Text('放弃此次提交'),
-                              ),
-                            ] else ...[
-                              FilledButton(
-                                onPressed: generating
-                                    ? () => _submit(PickupFormat.pdf)
-                                    : null,
-                                child: const Text('生成 PDF'),
-                              ),
-                              OutlinedButton(
-                                onPressed: generating
-                                    ? () => _submit(PickupFormat.excel)
-                                    : null,
-                                child: const Text('生成 Excel'),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ],
+                Text(
+                  _scenic.name,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                Text(
+                  '生成取片卡',
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                SizedBox(
+                  width: 132,
+                  child: TextField(
+                    controller: _quantity,
+                    enabled: !_busy && _restored && pending == null,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: const InputDecoration(
+                      labelText: '生成数量',
+                      suffixText: '张',
+                      border: OutlineInputBorder(),
                     ),
                   ),
                 ),
-                if (_supportsPrinting)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: OutlinedButton.icon(
-                      onPressed: _busy ? null : _configurePrinter,
-                      icon: const Icon(Icons.print_outlined),
-                      label: const Text('配置取片卡打印机'),
-                    ),
-                  ),
-                if (_busy || _refreshing) const LinearProgressIndicator(),
-                if (_error case final error?)
-                  Text(error, style: TextStyle(color: theme.colorScheme.error)),
-                if (_message case final message?) SelectableText(message),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text('最近导出', style: theme.textTheme.titleMedium),
-                    ),
-                    TextButton.icon(
-                      onPressed: _busy || _refreshing
-                          ? null
-                          : () {
-                              setState(() => _error = null);
-                              unawaited(_refresh());
-                            },
-                      icon: const Icon(Icons.refresh),
-                      label: const Text('刷新'),
-                    ),
-                  ],
-                ),
-                if (_listError case final listError?)
-                  Text(
-                    listError,
-                    style: TextStyle(color: theme.colorScheme.error),
-                  ),
-                if (_exports.isEmpty && !_refreshing && _listError == null)
-                  const Text('当前景区暂无取片卡导出。'),
-                for (final batch in _exports)
-                  Card.outlined(
-                    margin: EdgeInsets.zero,
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        spacing: 6,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '${batch.batchNo} · ${batch.format.code} · ${batch.quantity} 张'
-                            '${batch.format == PickupFormat.pdf ? ' · ${batch.paper.label}' : ''}',
-                          ),
-                          Text(
-                            batch.statusLabel,
-                            style: theme.textTheme.bodySmall,
-                          ),
-                          if (batch.error case final error?
-                              when batch.status == 'FAILED')
-                            Text(
-                              error,
-                              style: TextStyle(color: theme.colorScheme.error),
-                            ),
-                          if (batch.ready)
-                            OutlinedButton(
-                              onPressed: _busy ? null : () => _openFiles(batch),
-                              child: Text(
-                                batch.format == PickupFormat.pdf &&
-                                        _supportsPrinting
-                                    ? '下载或打印'
-                                    : '下载文件',
-                              ),
-                            ),
-                          if (batch.retryable)
-                            OutlinedButton(
-                              onPressed: _busy || _refreshing
-                                  ? null
-                                  : () => _perform(
-                                      () async =>
-                                          _showBatch(await _api.retry(batch)),
-                                    ),
-                              child: const Text('重新导出此批'),
-                            ),
-                        ],
-                      ),
-                    ),
+                if (!_restored)
+                  OutlinedButton(
+                    onPressed: _busy ? null : _restore,
+                    child: const Text('读取生成设置'),
+                  )
+                else if (pending == null)
+                  FilledButton.icon(
+                    onPressed: canGenerate
+                        ? () => _submit(PickupFormat.pdf)
+                        : null,
+                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                    label: const Text('生成 PDF'),
                   ),
               ],
             ),
+            if (pending == null)
+              Text(
+                '支持 1–5,000 张。PDF 每页一张，仅含太阳码、条形码和编号。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              )
+            else ...[
+              _notice(
+                context,
+                '上一笔提交待确认。重试将沿用本次提交的 '
+                '${(pending.layout?.paper ?? PickupPaper.legacy).label} 排版。',
+                icon: Icons.info_outline,
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton(
+                    onPressed: canGenerate
+                        ? () => _submit(pending.format)
+                        : null,
+                    child: Text('核对并重试生成 ${pending.format.code}'),
+                  ),
+                  TextButton(
+                    onPressed: _busy ? null : _discardPending,
+                    child: const Text('放弃此次提交'),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _settingsPanel(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 18, 20, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('打印配置', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 8),
+            _setting(
+              context,
+              icon: Icons.dashboard_customize_outlined,
+              title: '纸张规格',
+              value: _layoutLoading
+                  ? '正在读取排版…'
+                  : _layoutReady
+                  ? _layout.paper.label
+                  : '请设置取片卡排版',
+              action: '排版设置',
+              onPressed: _busy || _layoutLoading || !_restored
+                  ? null
+                  : _configureLayout,
+            ),
+            if (_supportsPrinting) ...[
+              const Divider(height: 1),
+              FutureBuilder<String?>(
+                future: _preferredPrinter,
+                builder: (context, snapshot) => _setting(
+                  context,
+                  icon: Icons.print_outlined,
+                  title: '取片卡打印机',
+                  value: snapshot.connectionState == ConnectionState.waiting
+                      ? '正在读取…'
+                      : snapshot.hasError
+                      ? '读取配置失败'
+                      : snapshot.data ?? '未配置',
+                  action: '配置打印机',
+                  onPressed: _busy ? null : _configurePrinter,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _setting(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required String value,
+    required String action,
+    required VoidCallback? onPressed,
+  }) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        spacing: 10,
+        children: [
+          Icon(icon, size: 20, color: theme.colorScheme.primary),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 2,
+              children: [
+                Text(title, style: theme.textTheme.labelMedium),
+                Text(value, style: theme.textTheme.bodyMedium),
+              ],
+            ),
+          ),
+          TextButton(onPressed: onPressed, child: Text(action)),
+        ],
+      ),
+    );
+  }
+
+  Widget _notice(
+    BuildContext context,
+    String text, {
+    required IconData icon,
+    bool error = false,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    final foreground = error ? colors.onErrorContainer : colors.onSurface;
+    return Semantics(
+      liveRegion: true,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: error ? colors.errorContainer : colors.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            spacing: 10,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(icon, size: 18, color: foreground),
+              Expanded(
+                child: SelectableText(
+                  text,
+                  style: TextStyle(color: foreground),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _exportColumns({
+    required Widget details,
+    required Widget status,
+    required Widget actions,
+  }) => Row(
+    spacing: 16,
+    children: [
+      Expanded(flex: 5, child: details),
+      Expanded(flex: 4, child: status),
+      SizedBox(
+        width: 196,
+        child: Align(alignment: Alignment.centerRight, child: actions),
+      ),
+    ],
+  );
+
+  Widget _exportRow(
+    BuildContext context,
+    PickupExport batch, {
+    required bool wide,
+  }) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final metadata = [
+      batch.format.code,
+      '${batch.quantity} 张',
+      if (batch.format == PickupFormat.pdf) batch.paper.label,
+    ].join(' · ');
+    final details = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 3,
+      children: [
+        Text(
+          batch.batchNo,
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        Text(
+          metadata,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: colors.onSurfaceVariant,
           ),
         ),
       ],
     );
+    final statusColor = batch.ready
+        ? colors.tertiary
+        : batch.status == 'FAILED'
+        ? colors.error
+        : batch.active
+        ? colors.primary
+        : colors.onSurfaceVariant;
+    final status = Row(
+      spacing: 6,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 5),
+          child: Icon(Icons.circle, size: 7, color: statusColor),
+        ),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 4,
+            children: [
+              Text(
+                batch.ready ? '已生成' : batch.statusLabel,
+                style: theme.textTheme.bodySmall?.copyWith(color: statusColor),
+              ),
+              if (batch.error case final error? when batch.status == 'FAILED')
+                Text(
+                  error,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+    final actions = Wrap(
+      spacing: 4,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (batch.ready) ...[
+          TextButton.icon(
+            onPressed: _busy ? null : () => _openExport(batch, printing: false),
+            icon: const Icon(Icons.download_outlined, size: 18),
+            label: const Text('下载'),
+          ),
+          if (batch.format == PickupFormat.pdf && _supportsPrinting)
+            OutlinedButton.icon(
+              onPressed: _busy
+                  ? null
+                  : () => _openExport(batch, printing: true),
+              icon: const Icon(Icons.print_outlined, size: 18),
+              label: const Text('打印'),
+            ),
+        ],
+        if (batch.retryable)
+          OutlinedButton(
+            onPressed: _busy || _refreshing
+                ? null
+                : () =>
+                      _perform(() async => _showBatch(await _api.retry(batch))),
+            child: const Text('重新导出此批'),
+          ),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+      child: wide
+          ? _exportColumns(details: details, status: status, actions: actions)
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 8,
+              children: [
+                details,
+                status,
+                if (batch.ready || batch.retryable) actions,
+              ],
+            ),
+    );
   }
+
+  Widget _recentExports(BuildContext context, {required bool wide}) {
+    final theme = Theme.of(context);
+    final heading = theme.textTheme.titleMedium?.copyWith(
+      fontWeight: FontWeight.w600,
+    );
+    final columnLabel = theme.textTheme.labelMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 8, 10, 8),
+            child: Row(
+              children: [
+                Expanded(child: Text('最近导出', style: heading)),
+                TextButton.icon(
+                  onPressed: _busy || _refreshing
+                      ? null
+                      : () {
+                          setState(() => _error = null);
+                          unawaited(_refresh());
+                        },
+                  icon: const Icon(Icons.refresh, size: 18),
+                  label: const Text('刷新'),
+                ),
+              ],
+            ),
+          ),
+          if (_listError case final listError?)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+              child: _notice(
+                context,
+                listError,
+                icon: Icons.error_outline,
+                error: true,
+              ),
+            ),
+          if (_exports.isEmpty && _listError == null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+              child: Text(
+                _refreshing ? '正在读取导出记录…' : '当前景区暂无取片卡导出。',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          if (wide && _exports.isNotEmpty)
+            ColoredBox(
+              color: theme.colorScheme.surfaceContainerLow,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 8,
+                ),
+                child: _exportColumns(
+                  details: Text('批次与规格', style: columnLabel),
+                  status: Text('状态', style: columnLabel),
+                  actions: Text('操作', style: columnLabel),
+                ),
+              ),
+            ),
+          for (final batch in _exports) ...[
+            const Divider(height: 1),
+            _exportRow(context, batch, wide: wide),
+          ],
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    padding: const EdgeInsets.all(20),
+    children: [
+      Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1040),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final wide = constraints.maxWidth >= 768;
+              final generate = _generatePanel(context);
+              final settings = _settingsPanel(context);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 16,
+                children: [
+                  if (wide)
+                    IntrinsicHeight(
+                      child: Row(
+                        spacing: 16,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(flex: 6, child: generate),
+                          Expanded(flex: 4, child: settings),
+                        ],
+                      ),
+                    )
+                  else ...[
+                    generate,
+                    settings,
+                  ],
+                  if (_busy || _refreshing) const LinearProgressIndicator(),
+                  if (_error case final error?)
+                    _notice(
+                      context,
+                      error,
+                      icon: Icons.error_outline,
+                      error: true,
+                    ),
+                  if (_message case final message?)
+                    _notice(context, message, icon: Icons.check_circle_outline),
+                  _recentExports(context, wide: wide),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    ],
+  );
 }
