@@ -92,6 +92,8 @@ select_ppd_media() {
 # 优先使用驱动公布的 PageSize，只有无 PPD 纸型匹配时才查询 IPP。
 if paper="$(/usr/bin/lpoptions -p "$Printer" -l 2>/dev/null | select_ppd_media)"; then
   paper_args=(-o "PageSize=$paper" -o "media=$paper")
+elif [[ -n "${LVPAI_PRINT_IPP_MEDIA:-}" ]]; then
+  paper_args=(-o "media=$LVPAI_PRINT_IPP_MEDIA")
 elif [[ -n "${LVPAI_PRINT_NODE:-}" ]] &&
      paper="$("$LVPAI_PRINT_NODE" "$(dirname "${BASH_SOURCE[0]}")/../src/mac-printer.js" --photo-media "$Printer")" &&
      [[ -n "$paper" ]]; then

@@ -1,14 +1,16 @@
 'use strict';
 
-const { listJobs, listGenerating, beginJob, continueJob, recoverJob, previewJob, reportResult,
+const { listJobs, listGenerating, claimJob, beginJob, continueJob, recoverJob, previewJob, reportResult,
   requeueJobs, confirmPrintedJobs } = require('./api');
 const { processClaimedJob, expandSheets } = require('./agent');
 const { createPrintRecovery, matchesSheets, readRecoveryQueue } = require('./print-recovery');
 const { requirePrinter, summarizePrinters } = require('./print');
 const {
   assertPrinterReady,
+  describePrinter,
   probePrinter,
   printerFaults,
+  printerQueueBusy,
   filterPrinterFaults,
   isOnlyPaperOut,
 } = require('./printer-status');
@@ -29,6 +31,13 @@ function createScheduler(options = {}) {
   let autoTimer = null;
   let listTimer = null;
   let currentJob = null;
+  const parallelJobs = new Map();
+  const printerErrors = new Map();
+  const idleAutoWakeups = new Set();
+  let autoCycle = null;
+  let resumeAutoPrinter;
+  let autoWakePending = false;
+  const isPrinting = () => printBusy || parallelJobs.size > 0;
   let lastError = '';
   let phase = 'stopped';
   let jobQuery = {
@@ -67,15 +76,19 @@ function createScheduler(options = {}) {
   }
 
   function getState() {
+    const activeJobs = [currentJob, ...parallelJobs.values()].filter(job => job?.id);
+    const activeIds = new Set(activeJobs.map(job => String(job.id)));
+    const activeRows = activeJobs.flatMap(job => job.row && matchesQueueDates(job.row) ? [job.row] : []);
     return {
       running,
       autoPrint,
-      printBusy,
+      printBusy: isPrinting(),
+      manualPrintBusy: printBusy,
       listBusy,
       listError,
       printIssues,
       printIssuesError,
-      busy: printBusy || listBusy,
+      busy: isPrinting() || listBusy,
       phase,
       jobQuery: { ...jobQuery },
       jobPage: {
@@ -84,13 +97,16 @@ function createScheduler(options = {}) {
         pageNum: jobPage.pageNum || 1,
         pageSize: jobPage.pageSize || 20,
       },
-      currentJob: currentJob
-        ? { id: currentJob.id, itemCount: (currentJob.items || []).length }
+      currentJob: activeJobs.length
+        ? { id: activeJobs[0].id, itemCount: (activeJobs[0].items || []).length }
         : null,
-      activePrintJob: currentJob?.row && matchesQueueDates(currentJob.row) ? currentJob.row : null,
+      activePrintJob: activeRows[0] || null,
+      activePrintJobs: activeRows,
+      occupiedPrinters: [...parallelJobs.keys(), ...(currentJob?.printer ? [currentJob.printer] : [])],
+      printerErrors: Object.fromEntries(printerErrors),
       localPrintIssues: [...localPrintIssues.values()].filter(matchesQueueDates),
       recoveryJobs: [...(recovery?.jobs.values() || [])]
-        .filter(record => String(currentJob?.id) !== record.id).map(recoveryRow),
+        .filter(record => !activeIds.has(record.id)).map(recoveryRow),
       recoveryError: recovery?.error || recoveryError,
       lastError: lastError || '',
       autoPrintMs: config.autoPrintMs,
@@ -99,6 +115,7 @@ function createScheduler(options = {}) {
   }
 
   function setConfig(next) {
+    autoWakePending = false;
     if (next.base !== config.base || next.token !== config.token
         || next.activeScenicProfileId !== config.activeScenicProfileId) {
       listRequest += 1;
@@ -109,6 +126,7 @@ function createScheduler(options = {}) {
       recovery = usesRecovery ? createPrintRecovery(next) : null;
       recoveryError = '';
     }
+    if (next.photoPrinters !== config.photoPrinters) printerErrors.clear();
     config = next;
     if (next && next.autoPrint !== undefined) {
       autoPrint = Boolean(next.autoPrint);
@@ -124,14 +142,23 @@ function createScheduler(options = {}) {
   }
 
   function setAutoPrint(enabled) {
-    if (enabled && !config.skipPrint) requirePrinter(config);
-    if (!enabled) stopBatchGeneration += 1;
+    if (enabled && !config.skipPrint) {
+      if (config.photoPrinters && !config.photoPrinters.some(device => device.autoPrint)) {
+        throw new Error('请先在打印设置启用至少一台自动派单的照片打印机');
+      }
+      requirePrinter(config);
+    }
+    if (!enabled) {
+      stopBatchGeneration += 1;
+      autoWakePending = false;
+      for (const wake of idleAutoWakeups) wake();
+    }
     autoPrint = Boolean(enabled);
     log(`[${new Date().toISOString()}] 自动打印已${autoPrint ? '开启' : '关闭'}`);
     emit();
     scheduleAuto();
-    if (autoPrint && !printBusy) {
-      runAutoPrintCycle().catch((error) => {
+    if (autoPrint && !isPrinting()) {
+      Promise.resolve().then(runAutoPrintCycle).catch((error) => {
         lastError = String(error.message || error).slice(0, 480);
         emit();
       });
@@ -208,7 +235,10 @@ function createScheduler(options = {}) {
       const data = await (generating ? listGenerating : listJobs)(config, query);
       if (request !== listRequest) return jobPage;
       jobPage = {
-        list: Array.isArray(data && data.list) ? data.list : [],
+        list: (Array.isArray(data?.list) ? data.list : []).map(row => {
+          const pickupLocations = row.status === 'PRINTED' ? recovery?.locations(row.id, row.attempt) : null;
+          return pickupLocations?.length ? { ...row, pickupLocations } : row;
+        }),
         total: Number(data && data.total) || 0,
         pageNum: Number(data && data.pageNum) || query.pageNum,
         pageSize: Number(data && data.pageSize) || query.pageSize,
@@ -245,6 +275,7 @@ function createScheduler(options = {}) {
     return { id: record.id, cardTail: record.cardTail, createdAt: record.createdAt,
       status: 'RECOVERY_REQUIRED', totalSheets: record.sheets.length,
       completedSheets: record.sheets.filter(sheet => sheet.state === 'DONE').length,
+      printer: record.sheets.findLast(sheet => sheet.printer)?.printer || record.assignedPrinter,
       contentSummary: '本机打印中断', errorReason: record.result ? '结果待回写' : '请核对打印队列和纸面' };
   }
 
@@ -282,7 +313,7 @@ function createScheduler(options = {}) {
   }
 
   async function refreshRecovery() {
-    if (!recovery || recovery.error || !config.token || printBusy) return;
+    if (!recovery || recovery.error || !config.token || isPrinting()) return;
     if (recoverySync) return recoverySync;
     const store = recovery;
     const credentials = config;
@@ -305,13 +336,20 @@ function createScheduler(options = {}) {
   function recoveryDetails(id) {
     const record = recovery?.jobs.get(String(id));
     if (!record) throw new Error('工单恢复记录已处理，请刷新列表');
-    return { ...recoveryRow(record), resultPending: Boolean(record.result),
-      sheets: record.sheets.map(({ kind, label, state, fileUrl, printer, spoolId }, index) => ({
-        index, kind, label, state, printer, spoolId, fileUrl: fileUrl.replace('/files/', '/preview-files/'),
+    const originalPrinter = record.assignedPrinter || record.sheets.findLast(sheet => sheet.printer)?.printer;
+    return { ...recoveryRow(record), resultPending: Boolean(record.result), originalPrinter,
+      printers: config.photoPrinters?.map(device => ({ ...device, busy: parallelJobs.has(device.printer) })),
+      sheets: record.sheets.map(({ kind, label, state, fileUrl, printer, location, spoolId }, index) => ({
+        index, kind, label, state, printer, location, spoolId, fileUrl: fileUrl.replace('/files/', '/preview-files/'),
       })) };
   }
 
-  async function recoverPrintJob(id, indexes) {
+  function hasUncertainOnPrinter(store, printer, exceptId) {
+    return [...(store?.jobs.values() || [])].some(record => record.id !== exceptId
+      && !record.result && record.sheets.some(sheet => sheet.printer === printer && sheet.state === 'UNCERTAIN'));
+  }
+
+  async function recoverPrintJob(id, indexes, printer) {
     if (printBusy || recoverySync) throw new Error('正在处理打印任务，请稍候');
     id = String(id);
     const store = recovery;
@@ -320,6 +358,15 @@ function createScheduler(options = {}) {
     if (!Array.isArray(indexes) || indexes.some(index => !Number.isSafeInteger(index)
         || index < 0 || index >= record.sheets.length)) throw new Error('补印照片选择无效');
     const selection = new Set(indexes);
+    const originalPrinter = record.assignedPrinter || record.sheets.findLast(sheet => sheet.printer)?.printer;
+    const target = printer || originalPrinter || config.printer;
+    const device = config.photoPrinters?.find(entry => entry.printer === target);
+    if (selection.size && config.photoPrinters && !device) throw new Error('请选择已配置的续打打印机');
+    if (selection.size && parallelJobs.has(target)) throw new Error('该打印机正在打印，请选择空闲设备');
+    const targetConfig = device ? { ...config, ...device } : { ...config, printer: target };
+    if (selection.size && hasUncertainOnPrinter(store, target, id)) {
+      throw new Error('这台打印机有另一份待核对工单，请先核对或选择其他设备');
+    }
     printBusy = true;
     phase = 'printing';
     emit();
@@ -330,16 +377,18 @@ function createScheduler(options = {}) {
       const invalid = state.record.sheets.some((sheet, index) =>
         (sheet.state === 'READY' && !selection.has(index)) || (sheet.state === 'DONE' && selection.has(index)));
       if (invalid) throw new Error('已核对进度有变化，请重新打开工单确认照片');
-      if (selection.size) await assertSelectedPrinterReady();
+      if (selection.size) await assertSelectedPrinterReady({}, targetConfig);
       const job = await recoverJob(config, id, record.attempt);
       if (String(job?.id) !== id || job.attempt !== record.attempt || job.status !== 'CLAIMED'
           || !matchesSheets(state.record, expandSheets(job.items))) throw new Error('工单恢复响应与本机记录不符');
-      const checked = store.save({ ...state.record, sheets: state.record.sheets.map((sheet, index) => ({
+      const checked = store.save({ ...state.record, ...(selection.size ? { assignedPrinter: target } : {}),
+        sheets: state.record.sheets.map((sheet, index) => ({
         ...sheet, state: selection.has(index) ? 'READY' : 'DONE',
       })) });
-      currentJob = { id: job.id, items: job.items, row: printingRow(recoveryRow(checked), job) };
+      currentJob = { id: job.id, printer: target, items: job.items,
+        row: printingRow(recoveryRow(checked), job, device) };
       emit();
-      const result = await processClaimedJob(config, job, { recovery: store, record: checked,
+      const result = await processClaimedJob(targetConfig, job, { recovery: store, record: checked,
         onItemPrinted: progress => updateCurrentProgress(progress) });
       await finishPrintResult(result);
     } finally {
@@ -362,20 +411,20 @@ function createScheduler(options = {}) {
     emit();
   }
 
-  async function finishPrintResult(result) {
-    if (currentJob?.row) {
+  async function finishPrintResult(result, active = currentJob) {
+    if (active?.row) {
       clearPrintRow(result.jobId);
       if (result.state === 'FAILED') {
         localPrintIssues.set(String(result.jobId), {
-          ...currentJob.row,
+          ...active.row,
           status: 'FAILED',
           completedSheets: result.completedSheets,
-          totalSheets: result.totalSheets ?? currentJob.row.totalSheets,
+          totalSheets: result.totalSheets ?? active.row.totalSheets,
           errorReason: result.reason,
         });
       }
     }
-    currentJob = null;
+    if (active === currentJob) currentJob = null;
     lastError = result.state === 'FAILED' || result.state === 'ERROR' ? result.reason || result.state : '';
     if (history) {
       history.push({
@@ -416,16 +465,18 @@ function createScheduler(options = {}) {
    * - paperOutConfirm：仅缺纸时返回 needConfirm，不领单，由界面确认后带 ignorePaperOut 再调。
    * - ignorePaperOut：本批忽略缺纸（含送打后观察），其它故障仍硬拦。
    */
-  async function assertSelectedPrinterReady({ ignorePaperOut, paperOutConfirm } = {}) {
-    if (config.skipPrint) return null;
+  async function assertSelectedPrinterReady({ ignorePaperOut, paperOutConfirm, requireIdle } = {}, printConfig = config) {
+    if (printConfig.skipPrint) return null;
     try {
-      const printer = requirePrinter(config);
-      if (!Array.isArray(config.statusCommand)) return null;
+      const printer = requirePrinter(printConfig);
+      if (!Array.isArray(printConfig.statusCommand)) return null;
       if (ignorePaperOut) {
-        await assertPrinterReady(config, printer, { ignorePaperOut: true });
+        await assertPrinterReady(printConfig, printer, { ignorePaperOut: true });
         return null;
       }
-      const faults = printerFaults(await probePrinter(config, printer));
+      const snapshot = await probePrinter(printConfig, printer);
+      if (requireIdle) assertIdleQueue(snapshot);
+      const faults = printerFaults(snapshot);
       if (paperOutConfirm && isOnlyPaperOut(faults)) {
         return {
           needConfirm: true,
@@ -447,6 +498,11 @@ function createScheduler(options = {}) {
     }
   }
 
+  function assertIdleQueue(snapshot) {
+    const state = describePrinter(snapshot);
+    if (state.status !== 'ready') throw new Error(state.reason || '打印机未就绪');
+  }
+
   async function runPrintPipeline(ids, mode, printOptions = {}, queueRows = jobPage.list) {
     const generation = stopBatchGeneration;
     const canTakeWork = () => (options.canTakeWork?.() ?? true) && generation === stopBatchGeneration;
@@ -455,9 +511,12 @@ function createScheduler(options = {}) {
     if (!list.length) {
       throw new Error(mode === 'continue' ? '请先勾选要继续打印的任务' : '请先勾选要打印的任务');
     }
-    if (printBusy) throw new Error('正在打印中，请稍候');
+    if (isPrinting()) throw new Error('正在打印中，请稍候');
     if (recoverySync) await recoverySync;
     assertNoRecovery(list);
+    if (config.photoPrinters && hasUncertainOnPrinter(recovery, config.printer)) {
+      throw new Error('默认打印机有出纸待核对，请先处理其中断工单');
+    }
 
     const rows = mode === 'continue'
       ? [...queueRows, ...(printIssues?.list || []), ...localPrintIssues.values()]
@@ -498,6 +557,7 @@ function createScheduler(options = {}) {
     const ready = await assertSelectedPrinterReady({
       ignorePaperOut,
       paperOutConfirm,
+      requireIdle: printOptions.requireIdle,
     });
     if (config !== selectedConfig) throw new Error('打印设置已变更，请刷新工单后重试');
     if (ready && ready.needConfirm) {
@@ -516,13 +576,15 @@ function createScheduler(options = {}) {
     }
 
     if (recoverySync) await recoverySync;
-    if (config !== selectedConfig || printBusy) throw new Error('打印任务或设置已变更，请刷新后重试');
+    if (config !== selectedConfig || isPrinting()) throw new Error('打印任务或设置已变更，请刷新后重试');
     assertNoRecovery(list);
     printBusy = true;
     phase = 'printing';
     emit();
 
     const results = [];
+    const device = config.photoPrinters?.find(entry => entry.printer === config.printer);
+    const targetConfig = device ? { ...config, ...device } : config;
     try {
       for (const id of list) {
         if (!canTakeWork()) break;
@@ -532,10 +594,11 @@ function createScheduler(options = {}) {
         currentJob = {
           id: job.id,
           items: job.items || [],
-          row: printingRow(byId.get(id), job),
+          printer: targetConfig.printer,
+          row: printingRow(byId.get(id), job, device),
         };
         emit();
-        const result = await processClaimedJob(config, job, {
+        const result = await processClaimedJob(targetConfig, job, {
           skipPrint: Boolean(config.skipPrint),
           ignorePaperOut,
           recovery,
@@ -569,13 +632,14 @@ function createScheduler(options = {}) {
     return results;
   }
 
-  function printingRow(row, job) {
+  function printingRow(row, job, device) {
     if (!options.includePrintIssues || !row) return null;
     return {
       ...row,
       status: 'PRINTING',
       completedSheets: job.completedSheets ?? row.completedSheets,
       totalSheets: job.totalSheets ?? row.totalSheets,
+      ...(device ? { printer: device.printer, printerLocation: device.location } : {}),
       errorReason: '',
     };
   }
@@ -593,7 +657,7 @@ function createScheduler(options = {}) {
   async function markUnprinted(ids) {
     const list = (ids || []).map((id) => String(id)).filter(Boolean);
     if (!list.length) throw new Error('请先勾选失败或已打印的任务');
-    if (printBusy) throw new Error('正在打印中，请稍候');
+    if (isPrinting()) throw new Error('正在打印中，请稍候');
     assertNoRecovery(list);
 
     const byId = new Map((jobPage.list || []).map((row) => [String(row.id), row]));
@@ -627,7 +691,7 @@ function createScheduler(options = {}) {
   async function confirmPrinted(ids) {
     const list = (ids || []).map((id) => String(id)).filter(Boolean);
     if (!list.length) throw new Error('请先勾选失败或待核对的任务');
-    if (printBusy) throw new Error('正在打印中，请稍候');
+    if (isPrinting()) throw new Error('正在打印中，请稍候');
     assertNoRecovery(list);
 
     const byId = new Map((jobPage.list || []).map((row) => [String(row.id), row]));
@@ -657,17 +721,50 @@ function createScheduler(options = {}) {
     }
   }
 
-  async function runAutoPrintCycle() {
-    if (!running || !autoPrint || printBusy || options.canTakeWork?.() === false) return;
+  function runAutoPrintCycle() {
+    if (autoCycle) return autoCycle;
+    if (!running || !autoPrint || printBusy || options.canTakeWork?.() === false) return Promise.resolve();
+    const recoveryWake = autoWakePending;
+    autoWakePending = false;
+    clearTimeout(autoTimer);
+    autoTimer = null;
+    autoCycle = Promise.resolve().then(() => {
+      if (!running || !autoPrint || printBusy || options.canTakeWork?.() === false) return;
+      if (config.photoPrinters?.length && !config.skipPrint) return dispatchPhotoPrinters(config, recoveryWake);
+      return pollSinglePrinter(recoveryWake);
+    }).finally(() => {
+      autoCycle = null;
+      scheduleAuto();
+    });
+    return autoCycle;
+  }
+
+  function requestAutoPrintOnRecovery(printer) {
+    if (!running || !autoPrint || config.skipPrint || options.canTakeWork?.() === false) return false;
+    const enabled = config.photoPrinters
+      ? config.photoPrinters.some(device => device.printer === printer && device.autoPrint)
+      : config.printer === printer;
+    if (!enabled) return false;
+    if (resumeAutoPrinter?.(printer)) return true;
+    autoWakePending = true;
+    if (!autoCycle) scheduleAuto();
+    return true;
+  }
+
+  async function pollSinglePrinter(recoveryWake) {
     const selectedConfig = config;
+    const generation = stopBatchGeneration;
     try {
+      if (recoveryWake && hasUncertainOnPrinter(recovery, config.printer)) {
+        throw new Error('有出纸待核对，请先处理该设备的中断工单');
+      }
       const page = await listJobs(config, {
         printStatus: 'UNPRINTED',
         pageNum: 1,
         pageSize: Math.min(50, jobQuery.pageSize || 20),
       });
-      if (!running || !autoPrint || printBusy
-          || config.base !== selectedConfig.base || config.token !== selectedConfig.token) return;
+      if (!running || !autoPrint || printBusy || generation !== stopBatchGeneration
+          || options.canTakeWork?.() === false || config !== selectedConfig) return;
       const ids = (page && page.list ? page.list : [])
         .filter((row) => row && row.status === 'QUEUED' && !recovery?.jobs.has(String(row.id)))
         .map((row) => String(row.id));
@@ -678,7 +775,7 @@ function createScheduler(options = {}) {
         return [];
       }
       log(`[${new Date().toISOString()}] 自动打印：发现 ${ids.length} 单未打印`);
-      return await runPrintPipeline(ids, 'begin', {}, page.list);
+      return await runPrintPipeline(ids, 'begin', { requireIdle: recoveryWake }, page.list);
     } catch (error) {
       if (error.authorizationLost && config.token === selectedConfig.token) autoPrint = false;
       lastError = String(error.message || error).slice(0, 480);
@@ -689,18 +786,148 @@ function createScheduler(options = {}) {
     }
   }
 
+  async function dispatchPhotoPrinters(selectedConfig, recoveryWake) {
+    const generation = stopBatchGeneration;
+    const canClaim = () => running && autoPrint && !printBusy && generation === stopBatchGeneration
+      && options.canTakeWork?.() !== false && config.photoPrinters === selectedConfig.photoPrinters;
+    const devices = selectedConfig.photoPrinters.filter(device => device.autoPrint);
+    const store = recovery;
+    const results = [];
+    // Serialize only queue selection. Downloading, output and result reporting run per device.
+    let claiming = Promise.resolve();
+    function takeNext() {
+      const next = claiming.then(() => canClaim() ? claimJob(selectedConfig) : null);
+      claiming = next.catch(() => {});
+      return next;
+    }
+    if (recoverySync) await recoverySync;
+    if (!canClaim()) return results;
+    if (store?.error) throw new Error(store.error);
+    async function ready(device, requireIdle = false) {
+      if (hasUncertainOnPrinter(store, device.printer)) throw new Error('有出纸待核对，请先处理该设备的中断工单');
+      if (!Array.isArray(selectedConfig.statusCommand)) throw new Error('缺少打印机状态检查');
+      const snapshot = await probePrinter(selectedConfig, device.printer);
+      if (requireIdle) assertIdleQueue(snapshot);
+      const faults = printerFaults(snapshot);
+      if (faults.length) throw new Error(`打印机未就绪（${faults.join('、')}）`);
+      if (printerQueueBusy(snapshot)) throw new Error('系统队列有正在处理的打印作业');
+      printerErrors.delete(device.printer);
+    }
+    async function workDevice(device, initialCheck) {
+      const targetConfig = { ...selectedConfig, ...device };
+      let active;
+      try {
+        await initialCheck();
+        let firstJob = true;
+        while (canClaim()) {
+          parallelJobs.set(device.printer, {});
+          if (!firstJob) await ready(device);
+          firstJob = false;
+          const job = await takeNext();
+          if (job === null) {
+            parallelJobs.delete(device.printer);
+            emit();
+            if (![...parallelJobs.values()].some(entry => entry.id) || !canClaim()) break;
+            await waitForAutoDispatch(selectedConfig);
+            continue;
+          }
+          if (!job?.id || job.status !== 'CLAIMED' || !Array.isArray(job.items) || !job.items.length) {
+            throw new Error('服务端未返回有效的已领取工单');
+          }
+          const row = jobPage.list.find(entry => String(entry.id) === String(job.id)) || {
+            id: job.id, createdAt: job.createdAt, cardTail: job.cardTail, contentSummary: '照片工单',
+          };
+          active = { id: job.id, items: job.items, row: printingRow(row, job, device) };
+          parallelJobs.set(device.printer, active);
+          phase = 'printing';
+          emit();
+          const result = await processClaimedJob(targetConfig, job, {
+            recovery: store,
+            row,
+            onItemPrinted({ completedSheets, totalSheets }) {
+              if (active.row) active.row = { ...active.row, completedSheets, totalSheets };
+              emit();
+            },
+          });
+          results.push(result);
+          await finishPrintResult(result, active);
+          active = null;
+          if (result.state === 'FAILED') {
+            printerErrors.set(device.printer, result.reason);
+            break;
+          }
+        }
+      } catch (error) {
+        if (error.authorizationLost) autoPrint = false;
+        if (active?.row) {
+          clearPrintRow(active.id);
+          localPrintIssues.set(String(active.id), { ...active.row, status: 'RESULT_UNCONFIRMED',
+            errorReason: '打印结果未确认，请核对纸面和打印队列' });
+        }
+        printerErrors.set(device.printer, String(error.message).slice(0, 320));
+        log(`[${new Date().toISOString()}] ${device.printer}：${error.message}`);
+      } finally {
+        parallelJobs.delete(device.printer);
+        if (!isPrinting() && running) phase = 'idle';
+        emit();
+      }
+    }
+
+    const workers = new Map();
+    function launch(device, initialCheck) {
+      if (!canClaim() || workers.has(device.printer)) return false;
+      parallelJobs.set(device.printer, {});
+      const work = workDevice(device, initialCheck).finally(() => workers.delete(device.printer));
+      workers.set(device.printer, work);
+      return true;
+    }
+    const initialChecks = Promise.allSettled(devices.map(device => ready(device, recoveryWake)));
+    devices.forEach((device, index) => launch(device, async () => {
+      const result = (await initialChecks)[index];
+      if (result.status === 'rejected') throw result.reason;
+    }));
+    resumeAutoPrinter = printer => {
+      const device = devices.find(entry => entry.printer === printer);
+      return device && (workers.has(printer) || launch(device, () => ready(device, true)));
+    };
+    try {
+      while (workers.size) await Promise.race(workers.values());
+    } finally {
+      resumeAutoPrinter = undefined;
+    }
+    if (running) await refreshJobs().catch(() => {});
+    if (printerErrors.size) lastError = [...printerErrors].map(([name, error]) => `${name}：${error}`).join('；').slice(0, 480);
+    emit();
+    return results;
+  }
+
+  function waitForAutoDispatch(selectedConfig) {
+    const delay = Math.max(5000, Math.min(selectedConfig.listRefreshMs, selectedConfig.autoPrintMs));
+    return new Promise(resolve => {
+      const wake = () => {
+        clearTimeout(timer);
+        idleAutoWakeups.delete(wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, delay);
+      idleAutoWakeups.add(wake);
+    });
+  }
+
   function scheduleAuto() {
     if (autoTimer) {
       clearTimeout(autoTimer);
       autoTimer = null;
     }
-    if (!running || !autoPrint) return;
-    const delay = Math.max(5000, Number(config.autoPrintMs) || 300000);
+    if (!running || !autoPrint || autoCycle) return;
+    const delay = autoWakePending
+      ? (printBusy ? 5000 : 0)
+      : Math.max(5000, Number(config.autoPrintMs) || 300000);
     autoTimer = setTimeout(() => {
       autoTimer = null;
       runAutoPrintCycle()
         .catch(() => {})
-        .finally(() => scheduleAuto());
+        .finally(() => { if (!autoTimer) scheduleAuto(); });
     }, delay);
     if (typeof autoTimer.unref === 'function') autoTimer.unref();
   }
@@ -733,6 +960,9 @@ function createScheduler(options = {}) {
 
   function stop() {
     running = false;
+    autoWakePending = false;
+    stopBatchGeneration += 1;
+    for (const wake of idleAutoWakeups) wake();
     if (autoTimer) {
       clearTimeout(autoTimer);
       autoTimer = null;
@@ -759,6 +989,7 @@ function createScheduler(options = {}) {
     markUnprinted,
     confirmPrinted,
     runAutoPrintCycle,
+    requestAutoPrintOnRecovery,
     getState,
     get config() {
       return config;

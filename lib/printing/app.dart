@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../branding.dart';
@@ -15,6 +17,7 @@ import 'ui/preview_dialog.dart';
 import 'ui/print_locations_page.dart';
 import 'ui/print_log_dialog.dart';
 import 'ui/print_recovery_dialog.dart';
+import 'ui/printer_status.dart';
 import 'ui/settings_panel.dart';
 
 const _generatingFilter = 'GENERATING';
@@ -27,17 +30,19 @@ class Workstation extends StatefulWidget {
     this.selectedPage,
     this.onBack,
     this.session,
+    this.visible = true,
   });
   final PrintBridge bridge;
   final bool embedded;
   final int? selectedPage;
   final VoidCallback? onBack;
   final WorkstationSession? session;
+  final bool visible;
   @override
   State<Workstation> createState() => _WorkstationState();
 }
 
-class _WorkstationState extends State<Workstation> {
+class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   PrintBridge get bridge => widget.bridge;
   int _page = 0;
@@ -48,6 +53,7 @@ class _WorkstationState extends State<Workstation> {
   String? _queueLocation;
   Object? _openingLocation;
   final selected = <String>{};
+  bool _monitoringPrinters = false;
   DateTimeRange? dates;
   @override
   void initState() {
@@ -57,22 +63,70 @@ class _WorkstationState extends State<Workstation> {
       filter = previous as String;
     }
     bridge.addListener(changed);
+    WidgetsBinding.instance.addObserver(this);
+    _syncPrinterMonitoring();
+  }
+
+  @override
+  void didUpdateWidget(Workstation oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.bridge != bridge) {
+      oldWidget.bridge.removeListener(changed);
+      if (_monitoringPrinters) {
+        unawaited(oldWidget.bridge.setPrinterMonitoring(false));
+      }
+      _monitoringPrinters = false;
+      bridge.addListener(changed);
+    }
+    _syncPrinterMonitoring();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _syncPrinterMonitoring();
   }
 
   @override
   void dispose() {
     bridge.removeListener(changed);
+    WidgetsBinding.instance.removeObserver(this);
+    if (_monitoringPrinters) unawaited(bridge.setPrinterMonitoring(false));
     super.dispose();
   }
 
   void changed() {
+    _syncPrinterMonitoring();
     if (mounted) setState(() {});
+  }
+
+  void _syncPrinterMonitoring() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    final visible =
+        widget.visible &&
+        lifecycle != AppLifecycleState.hidden &&
+        lifecycle != AppLifecycleState.paused &&
+        lifecycle != AppLifecycleState.detached &&
+        bridge.connected &&
+        bridge.configured &&
+        bridge.config['statusCommand'] != null;
+    if (visible == _monitoringPrinters) return;
+    _monitoringPrinters = visible;
+    unawaited(bridge.setPrinterMonitoring(visible));
   }
 
   Future<bool> perform(String method, [List<dynamic> args = const []]) async {
     try {
       final result = await bridge.run(method, args);
       if (!mounted) return false;
+      if (result is Map && result['offlinePrinter'] is String) {
+        await showPrinterOffline(
+          context,
+          bridge: bridge,
+          printer: result['offlinePrinter'] as String,
+          message: result['message'] as String,
+        );
+        return false;
+      }
       if (result is Map && result['needConfirm'] == true) {
         final agreed = await confirm(
           '驱动报告缺纸',
@@ -211,6 +265,7 @@ class _WorkstationState extends State<Workstation> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       if ((page == 0 && bridge.configured) || page != 0) header(),
+      if (page == 0) PrinterStatusStrip(bridge: bridge),
       if (bridge.busy) const LinearProgressIndicator(minHeight: 2),
       if (bridge.error != null)
         Container(
@@ -408,9 +463,12 @@ class _WorkstationState extends State<Workstation> {
                               : appErrorMessage(bridge.error!),
                           textAlign: TextAlign.center,
                         ),
+                        if (bridge.error != null && bridge.canConfigureEngine)
+                          _printSettingsButton(),
                         if (bridge.storageUnavailable)
                           TextButton(
-                            onPressed: widget.session?.startPrinting ??
+                            onPressed:
+                                widget.session?.startPrinting ??
                                 () => bridge.start(),
                             child: const Text('重新检查打印存储'),
                           ),
@@ -475,6 +533,7 @@ class _WorkstationState extends State<Workstation> {
               ),
             ),
           if (!putControlsInHeader) const SizedBox(height: 8),
+          PrinterStatusStrip(bridge: bridge),
           Expanded(child: jobsView(compact: true)),
         ],
       ),
@@ -483,7 +542,9 @@ class _WorkstationState extends State<Workstation> {
 
   Widget _printSettingsButton() => TextButton.icon(
     key: const ValueKey('print-settings-button'),
-    onPressed: bridge.configured ? openConfig : null,
+    onPressed: bridge.configured || bridge.canConfigureEngine
+        ? openConfig
+        : null,
     style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
     icon: const Icon(Icons.tune_outlined, size: 18),
     label: const Text('打印设置'),
@@ -716,6 +777,24 @@ class _WorkstationState extends State<Workstation> {
                     ),
                   )
                 else ...[
+                  if (state['printerErrors'] case final Map errors
+                      when pending && errors.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                      child: Tooltip(
+                        message: errors.entries
+                            .map((entry) => '${entry.key} · ${entry.value}')
+                            .join('\n'),
+                        child: Text(
+                          errors.entries
+                              .map((entry) => '${entry.key} · ${entry.value}')
+                              .join('　'),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: WorkstationStyle.warn),
+                        ),
+                      ),
+                    ),
                   if (pending && recoveryError.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
@@ -888,14 +967,15 @@ class _WorkstationState extends State<Workstation> {
     final issues = state['printIssues']?['list'] as List? ?? const [];
     final local = state['localPrintIssues'] as List? ?? const [];
     final recovery = state['recoveryJobs'] as List? ?? const [];
-    final active = state['activePrintJob'];
+    final active =
+        state['activePrintJobs'] as List? ?? [?state['activePrintJob']];
     final byId = <String, Json>{
       for (final row in [
         ...bridge.jobs,
         ...issues,
         ...local,
         ...recovery,
-        ?active,
+        ...active,
       ])
         '${row['id']}': Map<String, dynamic>.from(row as Map),
     };
@@ -1114,7 +1194,32 @@ class _WorkstationState extends State<Workstation> {
         Text('小票 #$id', style: _jobMeta),
       ],
     );
-    const status = StatusBadge(status: _generatingFilter);
+    final progress = receipt['generationProgress'];
+    final retries = progress is Map && progress['retries'] is List
+        ? (progress['retries'] as List).whereType<Json>()
+        : const <Json>[];
+    final (generationStatus, progressLabel, issues) = switch (progress) {
+      {
+        'status': final String state,
+        'completed': final int completed,
+        'expected': final int? expected,
+        'issues': final List<dynamic> messages,
+      }
+          when const {'GENERATING', 'UNKNOWN', 'FAILED'}.contains(state) &&
+              completed >= 0 &&
+              (expected == null || expected > 0) &&
+              messages.every((message) => message is String) =>
+        (
+          state,
+          expected == null
+              ? '创意已生成 $completed 张，总数待核'
+              : '创意已生成 $completed / $expected 张',
+          messages.cast<String>(),
+        ),
+      null => (_generatingFilter, '当前服务未提供生成进度', const <String>[]),
+      _ => ('UNKNOWN', '生成进度数据待核对', const <String>[]),
+    };
+    final status = StatusBadge(status: generationStatus);
     final submittedLabel = Text(time, style: _jobMeta);
     final originalCount = receipt['originalPhotoCount'] as int?;
     final estimatedTotal = receipt['estimatedTotalSheets'] as int?;
@@ -1135,6 +1240,30 @@ class _WorkstationState extends State<Workstation> {
     final details = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        Text(
+          progressLabel,
+          style: const TextStyle(
+            fontWeight: FontWeight.w600,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+        ),
+        for (final issue in issues)
+          Text(issue, style: _jobMeta.copyWith(color: WorkstationStyle.warn)),
+        for (final retry in retries)
+          if (retry case {
+            'taskId': final String taskId,
+            'label': final String label,
+            'status': final String state,
+          })
+            if (state == 'RUNNING')
+              Text('$label · 重试中', style: _jobMeta)
+            else if (state == 'READY')
+              OutlinedButton(
+                onPressed: bridge.busy || widget.session == null
+                    ? null
+                    : () => perform('retryGenerationImage', [id, taskId]),
+                child: Text('重试此镜头 · $label'),
+              ),
         if (estimatedTotal != null)
           Text(
             '预计 $estimatedTotal 张',
@@ -1187,6 +1316,9 @@ class _WorkstationState extends State<Workstation> {
     final reason = '${job['errorReason'] ?? ''}'.trim();
     final state = '${job['status']}';
     final summary = '${job['contentSummary'] ?? '内容未知'}';
+    final locations = (job['pickupLocations'] as List? ?? const []).cast<Map>();
+    final printer = '${job['printer'] ?? ''}'.trim();
+    final printerLocation = '${job['printerLocation'] ?? ''}'.trim();
     final created = '${job['createdAt'] ?? '—'}'.replaceFirst('T', ' ');
     final time = created.length >= 16 ? created.substring(0, 16) : created;
     final isSelected = selected.contains(id);
@@ -1252,6 +1384,19 @@ class _WorkstationState extends State<Workstation> {
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
         Text(summary, style: _jobMeta),
+        if (state == 'PRINTING' && printer.isNotEmpty)
+          Text(
+            printerLocation.isEmpty ? printer : '$printerLocation · $printer',
+            style: _jobMeta,
+          ),
+        if (state == 'PRINTED') ...[
+          for (final place in locations)
+            Text(
+              '${place['location'] == '' ? '位置未记录' : place['location']} · ${place['printer']} · ${place['sheets']} 张',
+              style: _jobMeta,
+            ),
+          if (locations.isEmpty) Text('取片位置未记录', style: _jobMeta),
+        ],
         if (completed > 0)
           Text(
             total != null && total > 0
@@ -1333,7 +1478,7 @@ class _WorkstationState extends State<Workstation> {
   Widget _rowAction(Json job, String id) {
     if (job['status'] == 'RECOVERY_REQUIRED') {
       return OutlinedButton(
-        onPressed: bridge.busy
+        onPressed: bridge.working || bridge.state['manualPrintBusy'] == true
             ? null
             : () => showDialog<void>(
                 context: context,

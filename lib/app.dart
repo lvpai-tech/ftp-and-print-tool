@@ -16,7 +16,7 @@ class PhotoFtpApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     navigatorKey: navigatorKey,
     debugShowCheckedModeBanner: false,
-    title: session == null ? '$appBrandName · FTP 上传' : workstationTitle,
+    title: session == null ? '$appBrandName · 照片上传' : workstationTitle,
     theme: ThemeData(
       useMaterial3: true,
       fontFamilyFallback: const [

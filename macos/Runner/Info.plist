@@ -35,7 +35,7 @@
 	<key>SUAllowsAutomaticUpdates</key>
 	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>连接您配置的局域网 FTP 服务器并上传照片。</string>
+	<string>用于连接您配置的局域网收图服务。</string>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>读取您在桌面上选取的照片，或监听您指定的收图文件夹。</string>
 	<key>NSDocumentsFolderUsageDescription</key>

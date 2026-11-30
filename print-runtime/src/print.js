@@ -5,6 +5,7 @@ const { spawn } = require('node:child_process');
 const { appRoot } = require('./paths');
 const { parseCupsJobId, usesMacPrintScript } = require('./mac-printer');
 const { KIND_KEYS } = require('./config');
+const { usesWindowsPrintHelper, windowsPrintHelper } = require('./windows-printer');
 
 /**
  * 6 寸照片和开头片使用同一个本机队列。
@@ -24,7 +25,7 @@ function requirePrinter(config) {
 /**
  * 将命令模板中的占位符替换为实际值；{scriptDir} 为 scripts 目录。
  */
-function buildCommandArgs(config, item, file, printer) {
+function buildCommandArgs(config, item, file, printer, documentName) {
   const scriptDir = config.scriptDir || path.join(appRoot(), 'scripts');
   const values = {
     file,
@@ -33,22 +34,28 @@ function buildCommandArgs(config, item, file, printer) {
     printer,
     label: item.label || item.kind,
     scriptDir,
+    winPrint: windowsPrintHelper(),
+    documentName: documentName || `lvpai-${item.kind}`,
+    dpi: String(config.printDpi ?? 300),
+    highQuality: config.highPrintQuality === true ? '1' : '0',
   };
   return config.command.map((part) =>
-    part.replace(/\{(file|kind|copies|printer|label|scriptDir)\}/g, (_, key) => values[key]),
+    part.replace(/\{(file|kind|copies|printer|label|scriptDir|winPrint|documentName|dpi|highQuality)\}/g, (_, key) => values[key]),
   );
 }
 
 /**
- * 运行打印命令；退出码 0 为受理成功。保留可用于逐张跟踪的 CUPS 作业 ID。
+ * 运行打印命令；退出码 0 为受理成功。保留用于逐张跟踪的系统作业 ID。
  */
 function runPrintCommand(config, item, file, printer, documentName) {
-  const args = buildCommandArgs(config, item, file, printer);
+  const args = buildCommandArgs(config, item, file, printer, documentName);
+  const windowsNative = usesWindowsPrintHelper(config.command);
   const macScript = usesMacPrintScript(config.command);
   return new Promise((resolve, reject) => {
     const child = spawn(args[0], args.slice(1), {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
+      ...(windowsNative ? { signal: AbortSignal.timeout(config.printerWatchMaxMs ?? 600000) } : {}),
       env: { ...process.env, LVPAI_PRINT_DPI: String(config.printDpi ?? 300),
         LVPAI_PRINT_HIGH_QUALITY: config.highPrintQuality === true ? '1' : '0',
         ...(macScript ? { LVPAI_PRINT_NODE: process.execPath } : {}),
@@ -64,15 +71,28 @@ function runPrintCommand(config, item, file, printer, documentName) {
       output = (output + chunk).slice(-300);
     });
     child.on('error', (error) => {
-      reject(new Error(`无法启动打印命令：${error.message}`));
+      const prefix = error.name === 'AbortError' ? '打印命令超时' : '无法启动打印命令';
+      const failure = new Error(`${prefix}：${error.message}`);
+      if (windowsNative && error.code === 'ENOENT') failure.beforeSubmission = true;
+      reject(failure);
     });
     child.on('close', (code) => {
       if (code === 0) {
+        if (windowsNative) {
+          let windowsJobId;
+          try { windowsJobId = JSON.parse(stdout).jobId; } catch (_) { /* checked below */ }
+          if (!Number.isInteger(windowsJobId) || windowsJobId <= 0) {
+            reject(new Error('Win32 送打未返回可核对的系统作业编号'));
+            return;
+          }
+          resolve({ printer, kind: item.kind, windowsJobId });
+          return;
+        }
         resolve({ printer, kind: item.kind, cupsJobId: parseCupsJobId(stdout, printer) });
         return;
       }
       const error = new Error(`打印命令退出码${code}：${output.trim()}`);
-      if (macScript && code === 2) error.beforeSubmission = true;
+      if ((macScript || windowsNative) && code === 2) error.beforeSubmission = true;
       reject(error);
     });
   });

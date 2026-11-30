@@ -6,6 +6,8 @@
 #define EpsonL8050Setup "L8050_x64_380JAUsHomeExportAsiaML_2.exe"
 #define EpsonL8050SetupUrl "https://download3.ebz.epson.net/dsc/f/03/00/17/30/28/a850407fb2d4195d0d5436e7e59d88843d5a0351/" + EpsonL8050Setup
 #define EpsonL8050SetupSha256 "BA5E19CD2CFA9B0DF42C384CBA911E94A1FEEC80872937E56B6F95178A5B7A2C"
+#define Zenpert4T530DriverName "Zenpert 4T530"
+#define Zenpert4T530DriverPage "https://www.bartendersoftware.com/cn/resources/printer-drivers/zenpert/zenpert-4t530"
 
 [Setup]
 AppId={{0865ABC5-AAA9-4E6B-AC85-05C88093CB02}
@@ -51,6 +53,7 @@ UninstallAppRunningError={#Workstation}正在运行。请先从系统托盘正�
 
 [Tasks]
 Name: "epsonl8050"; Description: "安装 Epson L8050 官方打印驱动（需要联网及管理员授权）"; Flags: unchecked; Check: NeedsEpsonL8050Driver
+Name: "zenpert4t530"; Description: "安装取片码打印驱动（Zenpert 4T530，打开官方下载页）"; Flags: unchecked; Check: NeedsZenpert4T530Driver
 
 [Files]
 ; Only staged program files. AppData and the user's photo folder are outside the payload.
@@ -68,7 +71,7 @@ Filename: "{app}\{#WorkstationExe}"; Description: "打开{#Workstation}"; Workin
 var
   EpsonDownload: TDownloadWizardPage;
 
-function NeedsEpsonL8050Driver: Boolean;
+function HasPrinterDriver(DriverName: String): Boolean;
 var
   PrintEnvironment: String;
 begin
@@ -77,9 +80,19 @@ begin
   else
     PrintEnvironment := 'Windows x64';
 
-  Result := not RegKeyExists(HKLM64,
+  Result := RegKeyExists(HKLM64,
     'SYSTEM\CurrentControlSet\Control\Print\Environments\' + PrintEnvironment +
-    '\Drivers\Version-3\{#EpsonL8050DriverName}');
+    '\Drivers\Version-3\' + DriverName);
+end;
+
+function NeedsEpsonL8050Driver: Boolean;
+begin
+  Result := not HasPrinterDriver('{#EpsonL8050DriverName}');
+end;
+
+function NeedsZenpert4T530Driver: Boolean;
+begin
+  Result := not HasPrinterDriver('{#Zenpert4T530DriverName}');
 end;
 
 procedure InitializeWizard;
@@ -114,18 +127,55 @@ begin
   Log('Windows registered the Epson L8050 printer driver.');
 end;
 
+procedure InstallZenpert4T530Driver;
+var
+  ResultCode: Integer;
+begin
+  if not ShellExec('open', '{#Zenpert4T530DriverPage}', '', '', SW_SHOWNORMAL,
+      ewNoWait, ResultCode) then
+    RaiseException('无法打开官方下载页。请在浏览器访问：' + #13#10 +
+      '{#Zenpert4T530DriverPage}');
+
+  if MsgBox('请在浏览器下载驱动，连接 Zenpert 4T530 并完成厂商安装向导。' +
+      #13#10 + '完成后点击「确定」检查，也可以取消并稍后安装。',
+      mbInformation, MB_OKCANCEL) <> IDOK then
+  begin
+    Log('Zenpert 4T530 driver setup deferred by user.');
+    Exit;
+  end;
+
+  if NeedsZenpert4T530Driver then
+    RaiseException('Windows 尚未登记 Zenpert 4T530 驱动。请完成驱动安装并添加系统打印队列。');
+
+  Log('Windows registered the Zenpert 4T530 printer driver.');
+  MsgBox('已检测到 Zenpert 4T530 驱动。请在工作台打印取片码时选择对应的系统打印队列。',
+    mbInformation, MB_OK);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep <> ssPostInstall then
-    Exit;
-  if WizardSilent or not WizardIsTaskSelected('epsonl8050') or not NeedsEpsonL8050Driver then
+  if (CurStep <> ssPostInstall) or WizardSilent then
     Exit;
 
-  try
-    InstallEpsonL8050Driver;
-  except
-    Log('Epson L8050 driver setup did not finish: ' + GetExceptionMessage);
-    MsgBox('工作台已安装，Epson L8050 驱动安装未确认完成。' + #13#10 +
-      GetExceptionMessage, mbError, MB_OK);
+  if WizardIsTaskSelected('epsonl8050') and NeedsEpsonL8050Driver then
+  begin
+    try
+      InstallEpsonL8050Driver;
+    except
+      Log('Epson L8050 driver setup did not finish: ' + GetExceptionMessage);
+      MsgBox('工作台已安装，Epson L8050 驱动安装未确认完成。' + #13#10 +
+        GetExceptionMessage, mbError, MB_OK);
+    end;
+  end;
+
+  if WizardIsTaskSelected('zenpert4t530') and NeedsZenpert4T530Driver then
+  begin
+    try
+      InstallZenpert4T530Driver;
+    except
+      Log('Zenpert 4T530 driver setup did not finish: ' + GetExceptionMessage);
+      MsgBox('工作台已安装，Zenpert 4T530 驱动安装未确认完成。' + #13#10 +
+        GetExceptionMessage, mbError, MB_OK);
+    end;
   end;
 end;

@@ -65,7 +65,7 @@ async function processClaimedJob(config, job, hooks = {}) {
   const recovery = hooks.recovery;
   let record = hooks.record;
   if (record && !matchesSheets(record, sheets)) throw new Error('工单打印清单已变化，请联系运营核对');
-  if (recovery && !record) record = recovery.begin(job, sheets, startAt, hooks.row);
+  if (recovery && !record) record = recovery.begin(job, sheets, startAt, hooks.row, config.printer);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), `print-job-${job.id}-`));
   let completedSheets = record ? record.sheets.filter(sheet => sheet.state === 'DONE').length : startAt;
   let printerSummary = '';
@@ -96,17 +96,18 @@ async function processClaimedJob(config, job, hooks = {}) {
       } else {
         if (checkPrinter) await assertPrinterReady(config, printer, { ignorePaperOut });
         const submittedAt = Date.now();
-        if (record) record = recovery.beforeSubmit(record, index, printer, item.kind);
+        if (record) record = recovery.beforeSubmit(record, index, printer, item.kind, config.location);
         const documentName = record?.sheets[index].documentName;
         const windowsScript = config.command.some(part => /(?:^|[\\/])print-image\.ps1$/i.test(part));
-        const { cupsJobId } = await runPrintCommand(config, item, cached.file, printer, documentName)
+        const { cupsJobId, windowsJobId } = await runPrintCommand(config, item, cached.file, printer, documentName)
           .catch((error) => {
             if (record && error.beforeSubmission) {
               record = recovery.mark(record, index, { state: 'READY', documentName: undefined });
             }
             throw error;
           });
-        if (record && cupsJobId != null) record = recovery.mark(record, index, { spoolId: cupsJobId });
+        const spoolId = cupsJobId ?? windowsJobId;
+        if (record && spoolId != null) record = recovery.mark(record, index, { spoolId });
         usedPrinters.push({ kind: item.kind, printer });
         if (checkPrinter) {
           try {
@@ -116,7 +117,8 @@ async function processClaimedJob(config, job, hooks = {}) {
               settleMs: sheetSettleMs,
               ignorePaperOut,
               cupsJobId: requireCupsJobId ? cupsJobId : undefined,
-              documentName: windowsScript ? documentName : undefined,
+              windowsJobId,
+              documentName: windowsScript || windowsJobId != null ? documentName : undefined,
               onJobId(id) {
                 if (record && windowsScript && record.sheets[index].spoolId !== id) {
                   record = recovery.mark(record, index, { spoolId: id });
@@ -127,9 +129,13 @@ async function processClaimedJob(config, job, hooks = {}) {
             let cancellation = '';
             if (!requireCupsJobId || cupsJobId != null) {
               const { cancelled } = await cancelPendingLvpaiJobs(config, printer,
-                requireCupsJobId ? cupsJobId : undefined, windowsScript ? documentName : undefined)
+                requireCupsJobId ? cupsJobId : undefined, windowsScript || windowsJobId != null ? documentName : undefined,
+                windowsJobId)
                 .catch(() => ({ cancelled: 0 }));
-              if (requireCupsJobId) cancellation = `。CUPS 作业 ${cupsJobId}${cancelled ? '已受理取消' : '未确认取消'}`;
+              if (spoolId != null) {
+                const source = cupsJobId != null ? 'CUPS 作业' : '系统作业';
+                cancellation = `。${source} ${spoolId}${cancelled ? '已受理取消' : '未确认取消'}`;
+              }
             }
             throw new Error(`${error.message}${cancellation}。${CHECK_PAPER_HINT}`);
           }
@@ -150,7 +156,8 @@ async function processClaimedJob(config, job, hooks = {}) {
         });
       }
     }
-    printerSummary = summarizePrinters(usedPrinters);
+    printerSummary = summarizePrinters(record && !skipPrint
+      ? record.sheets.filter(sheet => sheet.printer) : usedPrinters);
   } catch (error) {
     const progress =
       totalSheets > 0 ? `（已完成${completedSheets}/${totalSheets}张，待继续）` : '';
@@ -163,8 +170,9 @@ async function processClaimedJob(config, job, hooks = {}) {
       reason,
       completedSheets,
     };
-    if (record && record.sheets.some((sheet, index) => sheet.state === 'UNCERTAIN'
-        || (index >= completedSheets && sheet.state === 'DONE'))) {
+    if (record && (record.sheets.some((sheet, index) => sheet.state === 'UNCERTAIN'
+        || (index >= completedSheets && sheet.state === 'DONE'))
+        || (config.photoPrinters && /缺纸|卡纸|离线/.test(error.message)))) {
       throw new Error(`${error.message}。本机已保留逐张记录，请核对中断工单`);
     }
     if (record) record = recovery.seal(record, result);

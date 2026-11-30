@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../ui/app_dialogs.dart';
 import '../../ui/design.dart';
+import '../../ui/dropdown_field.dart';
 import '../print_bridge.dart';
 import 'design.dart';
 
@@ -29,12 +30,14 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
   final _missing = <int>{};
   bool _verified = false;
   bool _sending = false;
+  String? _target;
 
-  Future<void> _submit(List<int> indexes) async {
+  Future<void> _submit(List<int> indexes, String? printer) async {
     setState(() => _sending = true);
     final done = await widget.perform('recoverPrintJob', [
       widget.jobId,
       indexes,
+      ?printer,
     ]);
     if (!mounted) return;
     setState(() => _sending = false);
@@ -54,6 +57,20 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
       ];
       final awaitingResult = details?['resultPending'] == true;
       final showSelection = sheets.isNotEmpty && !awaitingResult;
+      final original = details?['originalPrinter'];
+      final occupied =
+          widget.bridge.state['occupiedPrinters'] as List? ?? const [];
+      final devices = (details?['printers'] as List?)?.cast<Map>();
+      final options = <String, String>{
+        for (final device in devices ?? const [])
+          if (!occupied.contains(device['printer']))
+            device['printer'] as String:
+                '${device['printer'] == original ? '原机' : '换机'} · ${device['printer']}'
+                '${device['location'] == '' ? '' : ' · ${device['location']}'}',
+      };
+      final printer = _target != null
+          ? (options.containsKey(_target) ? _target : null)
+          : (options.containsKey(original) ? original as String : null);
       return PopScope(
         canPop: !_sending,
         child: AlertDialog(
@@ -90,6 +107,21 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
                         ),
                       ),
                       const Divider(),
+                      if (devices != null && indexes.isNotEmpty) ...[
+                        DropdownField<String>(
+                          label: '续打打印机',
+                          placeholder: options.isEmpty
+                              ? '暂无空闲打印机'
+                              : '选择原机或其他打印机',
+                          options: options.keys.toList(),
+                          labelFor: (name) => options[name]!,
+                          value: printer,
+                          onChanged: _sending
+                              ? null
+                              : (name) => setState(() => _target = name),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
                       CheckboxListTile(
                         value: _verified,
                         contentPadding: EdgeInsets.zero,
@@ -113,8 +145,17 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
             ),
             if (showSelection || awaitingResult)
               FilledButton(
-                onPressed: (_verified || awaitingResult) && !_sending
-                    ? () => _submit(indexes)
+                onPressed:
+                    (_verified || awaitingResult) &&
+                        !_sending &&
+                        (indexes.isEmpty ||
+                            devices == null ||
+                            printer != null ||
+                            awaitingResult)
+                    ? () => _submit(
+                        awaitingResult ? [] : indexes,
+                        awaitingResult || indexes.isEmpty ? null : printer,
+                      )
                     : null,
                 child: Text(
                   _sending

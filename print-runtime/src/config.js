@@ -5,6 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { appRoot } = require('./paths');
 const { usesMacPrintScript } = require('./mac-printer');
+const { WINDOWS_PRINT_COMMAND, WINDOWS_STATUS_COMMAND, LEGACY_PRINT_COMMAND, LEGACY_STATUS_COMMAND,
+  isLegacyWindowsCommand, usesWindowsPrintHelper } = require('./windows-printer');
 
 const ROOT = appRoot();
 const DEFAULT_CONFIG_PATH = path.join(ROOT, 'config.json');
@@ -94,13 +96,32 @@ function normalizePrinterSettings(raw) {
   };
 }
 
-const WINDOWS_STATUS_COMMAND = [
-  'powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass',
-  '-File', '{scriptDir}/printer-status.ps1', '-Printer', '{printer}',
-];
 const MAC_STATUS_COMMAND = ['{node}', '{scriptDir}/../src/mac-printer.js', '{printer}', '{jobId}'];
 
+function normalizePhotoPrinters(value) {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new Error('照片打印机配置必须是列表');
+  const seen = new Set();
+  return value.map((device) => {
+    const printer = typeof device?.printer === 'string' ? device.printer.trim() : '';
+    const location = typeof device?.location === 'string' ? device.location.trim() : '';
+    if (!printer || seen.has(printer.toLowerCase())) throw new Error('照片打印机队列不能为空或重复');
+    if (location.length > 40) throw new Error('取片位置最多 40 个字符');
+    if (!Number.isInteger(device.printDpi) || device.printDpi < 72 || device.printDpi > 1200
+        || typeof device.highPrintQuality !== 'boolean' || typeof device.autoPrint !== 'boolean') {
+      throw new Error(`照片打印机 ${printer} 的出纸或自动派单设置无效`);
+    }
+    seen.add(printer.toLowerCase());
+    return { printer, location, printDpi: device.printDpi, highPrintQuality: device.highPrintQuality,
+      autoPrint: device.autoPrint };
+  });
+}
+
 function normalizeStatusCommand(value, platform, command) {
+  if (platform === 'win32' && (isLegacyWindowsCommand(value, LEGACY_STATUS_COMMAND)
+      || (value == null && usesWindowsPrintHelper(command)))) {
+    return WINDOWS_STATUS_COMMAND.slice();
+  }
   // 旧 macOS 档案由安装包写入 null，升级时为随包送打脚本启用状态检查。
   if (value == null && platform === 'darwin' && usesMacPrintScript(command)) {
     return MAC_STATUS_COMMAND.slice();
@@ -147,7 +168,9 @@ function normalizeConfig(raw, options = {}) {
   scenicName = active.scenicName;
   scenicCode = active.scenicCode;
 
-  const command = normalizeCommand(raw.command);
+  const platform = options.platform || process.platform;
+  const command = platform === 'win32' && isLegacyWindowsCommand(raw.command, LEGACY_PRINT_COMMAND)
+    ? WINDOWS_PRINT_COMMAND.slice() : normalizeCommand(raw.command);
   const printerSettings = normalizePrinterSettings(raw);
   const printDpi = raw.printDpi === undefined ? DEFAULT_PRINT_DPI : raw.printDpi;
   if (!Number.isInteger(printDpi) || printDpi < 72 || printDpi > 1200) {
@@ -155,6 +178,9 @@ function normalizeConfig(raw, options = {}) {
   }
   const highPrintQuality = raw.highPrintQuality === undefined ? false : raw.highPrintQuality;
   if (typeof highPrintQuality !== 'boolean') throw new Error('高画质设置无效');
+  const photoPrinters = normalizePhotoPrinters(raw.photoPrinters);
+  const mainPrinter = photoPrinters?.find(device => device.printer === printerSettings.printer)
+    || photoPrinters?.[0];
   const skipPrint = raw.skipPrint != null
     ? Boolean(raw.skipPrint)
     : /^(1|true|yes)$/i.test(String(process.env.PRINT_DESKTOP_SKIP_PRINT || ''));
@@ -185,11 +211,16 @@ function normalizeConfig(raw, options = {}) {
     statusHost,
     statusPort: asPositiveInt(raw.statusPort, 17888, 'statusPort'),
     ...printerSettings,
-    printDpi,
-    highPrintQuality,
+    ...(photoPrinters === undefined ? {} : {
+      photoPrinters,
+      printer: mainPrinter?.printer || '',
+      printerSelectionRequired: false,
+    }),
+    printDpi: mainPrinter?.printDpi ?? printDpi,
+    highPrintQuality: mainPrinter?.highPrintQuality ?? highPrintQuality,
     command,
     /** 打印机状态命令；null 表示本机不检查缺纸等异常，打印命令受理即报已打印。 */
-    statusCommand: normalizeStatusCommand(raw.statusCommand, options.platform || process.platform, command),
+    statusCommand: normalizeStatusCommand(raw.statusCommand, platform, command),
     /** 送打后本单作业结束且打印机连续无异常多久才报已打印（整单兜底）。 */
     printerSettleMs: asPositiveInt(raw.printerSettleMs, 30000, 'printerSettleMs'),
     /**
@@ -205,7 +236,8 @@ function normalizeConfig(raw, options = {}) {
     printerWatchMaxMs: asPositiveInt(raw.printerWatchMaxMs, 600000, 'printerWatchMaxMs'),
     printerPollMs: asPositiveInt(raw.printerPollMs, 2000, 'printerPollMs'),
     /** 定时拉未打印并自动出纸；默认关。 */
-    autoPrint: Boolean(raw.autoPrint) && (skipPrint || Boolean(printerSettings.printer)),
+    autoPrint: Boolean(raw.autoPrint) && (skipPrint || (photoPrinters === undefined
+      ? Boolean(printerSettings.printer) : photoPrinters.some(device => device.autoPrint))),
     /** 验证用：走完整下载/回报，不调本机打印机。配置显式优先于环境变量。 */
     skipPrint,
     historyLimit: asPositiveInt(raw.historyLimit, 20, 'historyLimit'),
@@ -378,6 +410,7 @@ function toWritableConfig(config) {
     statusHost: config.statusHost,
     statusPort: config.statusPort,
     printer: config.printer,
+    ...(config.photoPrinters === undefined ? {} : { photoPrinters: config.photoPrinters }),
     ...(config.printerSelectionRequired ? { printerSelectionRequired: true } : {}),
     printDpi: config.printDpi,
     highPrintQuality: config.highPrintQuality,
@@ -396,7 +429,17 @@ function toWritableConfig(config) {
 
 function saveConfig(config, configPath = config.configPath, transform = payload => payload) {
   if (!configPath) throw new Error('无配置路径，无法保存');
-  const payload = transform(toWritableConfig(config));
+  const writable = toWritableConfig(config);
+  // Keep the shipped defaults readable by the previous installer during rollback.
+  if (WINDOWS_PRINT_COMMAND.length === writable.command.length
+      && WINDOWS_PRINT_COMMAND.every((part, index) => part === writable.command[index])) {
+    writable.command = ['powershell', ...LEGACY_PRINT_COMMAND];
+  }
+  if (WINDOWS_STATUS_COMMAND.length === writable.statusCommand?.length
+      && WINDOWS_STATUS_COMMAND.every((part, index) => part === writable.statusCommand[index])) {
+    writable.statusCommand = ['powershell', ...LEGACY_STATUS_COMMAND];
+  }
+  const payload = transform(writable);
   const dir = path.dirname(configPath);
   fs.mkdirSync(dir, { recursive: true });
   const tmp = `${configPath}.${process.pid}.tmp`;

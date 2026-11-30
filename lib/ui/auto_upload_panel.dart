@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../auto_upload/folder_uploader.dart';
 import '../auto_upload/station_upload.dart';
 import '../photo_normalizer.dart';
 import 'anchored_dropdown.dart';
@@ -674,7 +675,10 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
                               station.importUnavailable ??
                               (uploader.running ? uploader.message : null))
                           case final message?
-                          when message.isNotEmpty && message != station.status)
+                          when message.isNotEmpty &&
+                              message != station.status &&
+                              (!desktop ||
+                                  message != FolderUploader.listeningMessage))
                         Semantics(
                           liveRegion: true,
                           child: Text(

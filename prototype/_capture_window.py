@@ -2,6 +2,7 @@ import ctypes
 import subprocess
 import time
 from ctypes import wintypes
+from pathlib import Path
 
 from PIL import ImageGrab
 
@@ -98,6 +99,6 @@ img = ImageGrab.grab(
     bbox=(rect.left, rect.top, rect.right, rect.bottom),
     all_screens=True,
 )
-path = r"C:\Users\Dexte\Desktop\IDEA_project\creative-travel-shoot\ftp-and-print-tool\prototype\flutter-variant-a-capture.png"
+path = Path(__file__).resolve().with_name("flutter-variant-a-capture.png")
 img.save(path)
 print("saved", path, img.size)

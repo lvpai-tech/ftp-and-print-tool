@@ -243,6 +243,7 @@ void main() {
       expect(status, findsOneWidget);
       expect(pause, findsOneWidget);
       expect(find.text('监听中'), findsNothing);
+      expect(find.text('正在监听 · 文件稳定后自动上传'), findsNothing);
       expect(tester.getCenter(status).dx, lessThan(tester.getCenter(pause).dx));
       expect(
         tester.getCenter(status).dy,

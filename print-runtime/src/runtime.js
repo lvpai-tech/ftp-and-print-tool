@@ -9,6 +9,8 @@ const { createHistory } = require('./history');
 const { createLogBuffer } = require('./log-buffer');
 const { createScheduler } = require('./scheduler');
 const { acquireLock } = require('./single-instance');
+const { createPrinterMonitor } = require('./printer-monitor');
+const { createPrinterDiagnostics, formatPrinterDiagnostic } = require('./printer-diagnostics');
 
 const ZIP_DOWNLOAD_CONCURRENCY = 3;
 const ZIP_RETRY_HTTP_STATUS = new Set([408, 500, 502, 503, 504]);
@@ -63,6 +65,15 @@ async function createRuntime(options = {}) {
 
   const history = createHistory(config.historyLimit);
   const logs = createLogBuffer(500);
+  const diagnostics = options.printerDiagnostics ? createPrinterDiagnostics(config.lockDir) : null;
+  let warnedDiagnostics = false;
+  try {
+    for (const event of diagnostics?.recent() ?? []) {
+      logs.append(formatPrinterDiagnostic(event), 'info', event.at);
+    }
+  } catch {
+    warnDiagnostics();
+  }
   const runtime = {
     config,
     lock,
@@ -70,7 +81,8 @@ async function createRuntime(options = {}) {
     logs,
     scheduler: null,
     setConfig(next) {
-      runtime.config = withAuthorization(next);
+      runtime.config = observedConfig(withAuthorization(next));
+      printerMonitor.reset();
       if (runtime.scheduler) runtime.scheduler.setConfig(runtime.config);
     },
     getConfig() {
@@ -78,10 +90,55 @@ async function createRuntime(options = {}) {
     },
   };
 
+  function printerDiagnostic(action, printer, reading) {
+    const statusCommand = runtime.config.statusCommand || [];
+    const adapter = statusCommand.includes('{winPrint}') ? 'Win32'
+      : statusCommand.some(part => part.endsWith('printer-status.ps1')) ? 'PowerShell'
+      : statusCommand.some(part => part.endsWith('mac-printer.js')) ? 'CUPS' : '自定义';
+    return {
+      action, printer, adapter, status: reading.status, reasonCode: reading.reasonCode,
+      reportedFlags: reading.reportedFlags, elapsedMs: reading.elapsedMs, driver: reading.driver,
+      portType: reading.portType, version: process.env.LVPAI_WORKSTATION_VERSION,
+    };
+  }
+
+  const printerMonitor = createPrinterMonitor({
+    getConfig: () => runtime.config,
+    canPoll(printer) {
+      const { manualPrintBusy, occupiedPrinters } = scheduler.getState();
+      return !manualPrintBusy && !occupiedPrinters.includes(printer)
+        && options.canPollPrinters?.() !== false;
+    },
+    onChange() { options.onStateChange?.(scheduler.getState()); },
+    onRecovery(printer) { return scheduler.requestAutoPrintOnRecovery(printer); },
+    report(action, printer, reading) {
+      const event = printerDiagnostic(action, printer, reading);
+      logLine(formatPrinterDiagnostic(event));
+      try { diagnostics?.append(event); } catch { warnDiagnostics(); }
+    },
+  });
+
+  function observedConfig(next) {
+    const observed = {
+      ...next,
+      observePrinter(printer, raw, readingId, elapsedMs) {
+        if (runtime.config === observed) printerMonitor.observe(printer, raw, readingId, elapsedMs);
+      },
+    };
+    return observed;
+  }
+  runtime.config = observedConfig(runtime.config);
+
   function logLine(message, level) {
     const text = String(message);
     logs.append(text, level || 'info');
     if (typeof options.onLog === 'function') options.onLog(text, level);
+  }
+
+  function warnDiagnostics() {
+    if (warnedDiagnostics) return;
+    warnedDiagnostics = true;
+    logLine('打印机诊断记录无法读写，当前运行日志仍可查看', 'warn');
   }
 
   const scheduler = createScheduler({
@@ -101,6 +158,7 @@ async function createRuntime(options = {}) {
       }
     },
     onStateChange(state) {
+      printerMonitor.setAutoPolling(Boolean(state.running && state.autoPrint && options.canTakeWork?.() !== false));
       if (typeof options.onStateChange === 'function') options.onStateChange(state);
     },
   });
@@ -122,11 +180,30 @@ async function createRuntime(options = {}) {
 
   function snapshot() {
     return {
-      state: scheduler.getState(),
+      state: { ...scheduler.getState(), printerStates: printerMonitor.snapshot() },
       config: redactConfig(runtime.getConfig()),
       history: history.list(),
       logs: logs.list(),
     };
+  }
+
+  function readPrinterDiagnostics() {
+    const queues = printerMonitor.snapshot();
+    const names = new Set(queues.map(queue => queue.printer));
+    const lines = [`生成于 ${new Date().toISOString()} · 自动打印${scheduler.autoPrint ? '开启' : '关闭'}`];
+    for (const queue of queues) {
+      const time = queue.checkedAt == null ? '尚未检测' : new Date(queue.checkedAt).toISOString();
+      lines.push(`${time}  ${formatPrinterDiagnostic(printerDiagnostic('当前状态', queue.printer, queue))}`);
+    }
+    try {
+      for (const event of diagnostics?.recent() ?? []) {
+        if (names.has(event.printer)) lines.push(`${event.at}  ${formatPrinterDiagnostic(event)}`);
+      }
+    } catch {
+      warnDiagnostics();
+      lines.push('历史诊断读取失败');
+    }
+    return lines.join('\n');
   }
 
   async function setAutoPrint(enabled) {
@@ -207,6 +284,11 @@ async function createRuntime(options = {}) {
   async function refreshJobs() {
     await scheduler.refreshJobs();
     return snapshot();
+  }
+
+  async function retryGenerationImage(receiptId, taskId) {
+    await require('./api').retryGenerationImage(runtime.getConfig(), receiptId, taskId);
+    return refreshJobs();
   }
 
   /** 打前核对：拉条目清单（不含图片字节）。 */
@@ -310,7 +392,9 @@ async function createRuntime(options = {}) {
         }
         const blocking = filterPrinterFaults(faults, {});
         if (blocking.length) {
-          throw new Error(`打印机未就绪：${printer}（${blocking.join('、')}）`);
+          const error = new Error(`打印机未就绪：${printer}（${blocking.join('、')}）`);
+          if (blocking.includes('离线')) error.offlinePrinter = printer;
+          throw error;
         }
       } else {
         await assertPrinterReady(config, printer, { ignorePaperOut: true });
@@ -593,6 +677,7 @@ async function createRuntime(options = {}) {
 
   function stop() {
     scheduler.stop();
+    printerMonitor.setVisible(false);
     if (lock && typeof lock.release === 'function') {
       try {
         lock.release();
@@ -622,9 +707,13 @@ async function createRuntime(options = {}) {
     confirmPrinted,
     queryJobs,
     refreshJobs,
+    retryGenerationImage,
     previewJob,
     previewJobImage,
     trialPrintItem,
+    refreshPrinterStatus: printerMonitor.recheck,
+    readPrinterDiagnostics,
+    setPrinterStatusVisible: printerMonitor.setVisible,
     downloadJobZip,
     start,
     stop,

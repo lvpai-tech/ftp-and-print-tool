@@ -46,7 +46,7 @@ function makeConfig(origin, directory, script, extra = {}) {
       statusCommand: null,
       ...extra,
     },
-    { configPath: path.join(directory, 'config.json'), scriptDir: directory },
+    { configPath: path.join(directory, 'config.json'), scriptDir: directory, lockDir: path.join(directory, '.runtime') },
   );
 }
 

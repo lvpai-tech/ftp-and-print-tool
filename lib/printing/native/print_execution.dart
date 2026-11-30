@@ -1,0 +1,1010 @@
+part of 'print_runtime.dart';
+
+extension _PrintExecution on NativePrintRuntime {
+  List<PrintJson> _sheets(PrintJson record) =>
+      (record['sheets'] as List).cast<PrintJson>();
+  int _completed(PrintJson record) =>
+      _sheets(record).where((sheet) => sheet['state'] == 'DONE').length;
+
+  List<PrintJson> _expand(PrintJson job, String id) {
+    final items = job['items'];
+    if (items is! List || items.isEmpty) throw StateError('工单缺少打印清单');
+    final sheets = <PrintJson>[];
+    for (final raw in items) {
+      final item = printObject(raw, '工单打印条目无效');
+      final kind = item['kind'];
+      final file = item['fileUrl'];
+      final copies = item['copies'] ?? 1;
+      if (!NativePrintRuntime._kinds.contains(kind) ||
+          file is! String ||
+          !(file.startsWith('/print-agents/jobs/$id/files/') ||
+              file.startsWith('/print-agents/jobs/$id/preview-files/')) ||
+          copies is! int ||
+          copies < 1 ||
+          copies > 32767) {
+        throw StateError('工单打印条目不完整');
+      }
+      for (var i = 0; i < copies; i++) {
+        sheets.add({
+          'kind': kind,
+          'fileUrl': file.replaceFirst('/preview-files/', '/files/'),
+          'label': item['label'] ?? kind,
+        });
+      }
+    }
+    final count = job['totalSheets'];
+    if (count != null && count != sheets.length) {
+      throw StateError('工单张数和打印清单不符');
+    }
+    return sheets;
+  }
+
+  bool _matches(PrintJson record, List<PrintJson> items) {
+    final sheets = _sheets(record);
+    return sheets.length == items.length &&
+        sheets.indexed.every(
+          (entry) =>
+              entry.$2['fileUrl'] == items[entry.$1]['fileUrl'] &&
+              entry.$2['kind'] == items[entry.$1]['kind'],
+        );
+  }
+
+  String _requirePrinter([String? name]) {
+    final printer = name ?? _printer;
+    if (printer.isEmpty) throw StateError('请先在打印设置中选择并保存本机打印机');
+    return printer;
+  }
+
+  PrintJson _device(String printer) =>
+      _devices.where((device) => device['printer'] == printer).firstOrNull ??
+      {
+        'printer': printer,
+        'location': '',
+        'printDpi': _config['printDpi'],
+        'highPrintQuality': _config['highPrintQuality'],
+      };
+
+  bool _uncertain(String printer, [String? except]) =>
+      _store!.records.values.any(
+        (record) =>
+            record['id'] != except &&
+            record['result'] == null &&
+            _sheets(record).any(
+              (sheet) =>
+                  sheet['state'] == 'UNCERTAIN' && sheet['printer'] == printer,
+            ),
+      );
+
+  void _assertStorage(List<String> ids) {
+    if (_store!.error case final error?) throw StateError(error);
+    if (ids.any(_store!.records.containsKey)) {
+      throw StateError('请先核对该工单的本机打印中断记录');
+    }
+  }
+
+  Future<PrintJson?> _ready(
+    PrintJson config,
+    String printer, {
+    bool ignorePaper = false,
+    bool confirm = false,
+    bool idle = false,
+  }) async {
+    if (config['statusCommand'] == null) {
+      if (idle) throw StateError('自动派单需要可用的打印机状态检查');
+      return null;
+    }
+    final status = await devices.probe(config, printer);
+    final faults = NativePrintDevices.deviceFaults(
+      status,
+      ignorePaper: ignorePaper,
+    );
+    if (confirm &&
+        faults.isNotEmpty &&
+        faults.every((fault) => fault == '缺纸')) {
+      return {
+        'needConfirm': true,
+        'reason': '缺纸',
+        'printer': printer,
+        'printers': [printer],
+        'message': '打印机 $printer 驱动报告缺纸；若纸匣有纸，可能是误报。',
+      };
+    }
+    if (faults.isNotEmpty) {
+      throw _PrintNotReady(
+        '打印机未就绪：$printer（${faults.join('、')}）',
+        offline: faults.contains('离线'),
+      );
+    }
+    final info = NativePrintDevices.describe(status);
+    if (info['status'] == 'unavailable' ||
+        (idle && info['status'] != 'ready')) {
+      throw StateError('打印机 $printer：${info['reason']}');
+    }
+    return null;
+  }
+
+  Future<PrintJson> _trial(PrintJson item, Object? options) async {
+    final kind = item['kind'], url = item['fileUrl'];
+    if (!NativePrintRuntime._kinds.contains(kind) ||
+        url is! String ||
+        !_PrintOperations._previewRoute.hasMatch(url)) {
+      throw StateError('试打印只支持工单预览照片');
+    }
+    final printer = _requirePrinter();
+    final config = {..._config, ..._device(printer)};
+    final ignore = options is PrintJson && options['ignorePaperOut'] == true;
+    final label = item['label'] ?? kind;
+    try {
+      final ready = await _ready(
+        config,
+        printer,
+        ignorePaper: ignore,
+        confirm: !ignore,
+      );
+      if (ready != null) return {...ready, 'kind': kind, 'label': label};
+    } on _PrintNotReady catch (error) {
+      if (error.offline) {
+        return {'offlinePrinter': printer, 'message': error.message};
+      }
+      rethrow;
+    }
+    final image = await api.image(_token, url);
+    if (_locked || _closed) throw StateError('工作台已停止接受打印');
+    final directory = await Directory.systemTemp.createTemp(
+      'lvpai-dart-trial-',
+    );
+    try {
+      final file = File(
+        p.join(directory.path, 'trial${_extension(image.mime)}'),
+      );
+      await file.writeAsBytes(image.bytes);
+      if (_locked || _closed) throw StateError('工作台已停止接受打印');
+      await devices.submit(
+        config,
+        item,
+        file,
+        printer,
+        'lvpai-trial-${printUuid()}',
+      );
+      _log('试打印已受理：$label → $printer');
+      _emit();
+      return {
+        'skipped': false,
+        'kind': kind,
+        'printer': printer,
+        'label': label,
+        'bytes': image.bytes.length,
+        'ignoredPaperOut': ignore,
+      };
+    } finally {
+      await _cleanTemp(directory);
+    }
+  }
+
+  List<PrintJson> get _rows => [
+    ...(_page['list'] as List).cast<PrintJson>(),
+    ...(_issues?['list'] as List? ?? []).cast<PrintJson>(),
+  ];
+
+  Future<PrintJson> _printJobs(
+    List ids,
+    bool continuing,
+    Object? options,
+  ) async {
+    final list = ids.map(printId).toSet().toList();
+    if (list.isEmpty) throw StateError('请先勾选要打印的任务');
+    final rows = {for (final row in _rows) '${row['id']}': row};
+    for (final id in list) {
+      final row = rows[id];
+      if (continuing) {
+        final count = row?['completedSheets'], total = row?['totalSheets'];
+        if (row?['status'] != 'FAILED' ||
+            count is! int ||
+            total is! int ||
+            count < 1 ||
+            count >= total) {
+          throw StateError('工单 $id 无可继续打印的已确认进度');
+        }
+      } else if (row != null && row['status'] != 'QUEUED') {
+        throw StateError('工单 $id 当前状态无法直接打印');
+      }
+    }
+    final generation = _dispatchVersion;
+    final printer = _requirePrinter();
+    final device = _device(printer);
+    final config = {..._config, ...device};
+    final token = _token;
+    final ignore = options is PrintJson && options['ignorePaperOut'] == true;
+    _manual = true;
+    _emit();
+    try {
+      _assertStorage(list);
+      if (_uncertain(printer)) throw StateError('默认打印机有出纸待核对，请先处理其中断工单');
+      final ready = await _ready(
+        config,
+        printer,
+        ignorePaper: ignore,
+        confirm: !ignore,
+      );
+      if (ready != null) {
+        return {
+          ...snapshot(),
+          ...ready,
+          'ids': list,
+          'mode': continuing ? 'continue' : 'begin',
+        };
+      }
+      for (final id in list) {
+        if (_locked || generation != _dispatchVersion) break;
+        await _ready(config, printer, ignorePaper: ignore);
+        if (_locked || generation != _dispatchVersion) break;
+        final job = printObject(
+          await _json(
+            '/jobs/$id/${continuing ? 'continue' : 'begin'}',
+            post: true,
+            token: token,
+          ),
+          '领取工单响应不完整，请核对工单',
+        );
+        _validateClaim(job, id);
+        await _execute(
+          job,
+          rows[id],
+          config,
+          token,
+          ignorePaper: ignore,
+          continuing: continuing,
+        );
+      }
+    } catch (error) {
+      _lastError = '$error';
+      _log(_lastError, 'error');
+      rethrow;
+    } finally {
+      _manual = false;
+      _emit();
+      _refreshLater();
+      if (_auto) _scheduleAuto();
+    }
+    return snapshot();
+  }
+
+  void _validateClaim(PrintJson job, String id) {
+    if (printId(job['id']) != id ||
+        job['attempt'] is! int ||
+        job['attempt'] < 1 ||
+        job['status'] != 'CLAIMED') {
+      throw StateError('领取工单响应与打印任务不符，请核对工单');
+    }
+  }
+
+  PrintJson _recoveryRow(PrintJson record) {
+    final last = _sheets(record)
+        .where((sheet) => sheet['printer'] is String)
+        .lastOrNull;
+    return {
+      'id': record['id'],
+      'cardTail': record['cardTail'],
+      'createdAt': record['createdAt'],
+      'status': 'RECOVERY_REQUIRED',
+      'totalSheets': _sheets(record).length,
+      'completedSheets': _completed(record),
+      'printer': last?['printer'] ?? record['assignedPrinter'],
+      'contentSummary': '本机打印中断',
+      'errorReason': record['result'] != null ? '结果待回写' : '请核对打印队列和纸面',
+    };
+  }
+
+  PrintJson _recoveryDetails(String id) {
+    final record = _store!.records[id];
+    if (record == null) throw StateError('工单恢复记录已处理，请刷新列表');
+    final details = _recoveryRow(record);
+    return {
+      ...details,
+      'resultPending': record['result'] != null,
+      'originalPrinter': record['assignedPrinter'] ?? details['printer'],
+      if (_photoPrinters != null)
+        'printers': [
+          for (final device in _devices)
+            {...device, 'busy': _printing.containsKey(device['printer'])},
+        ],
+      'sheets': [
+        for (final (index, sheet) in _sheets(record).indexed)
+          {
+            ...sheet,
+            'index': index,
+            'fileUrl': (sheet['fileUrl'] as String).replaceFirst(
+              '/files/',
+              '/preview-files/',
+            ),
+          },
+      ],
+    };
+  }
+
+  Future<void> _recover(String id, List indexes, String? printer) async {
+    final store = _store!;
+    final record = store.records[id];
+    if (record == null || store.error != null) {
+      throw StateError(store.error ?? '工单恢复记录已处理');
+    }
+    final sheets = _sheets(record);
+    if (indexes.any(
+      (index) => index is! int || index < 0 || index >= sheets.length,
+    )) {
+      throw StateError('补印照片选择无效');
+    }
+    final selection = indexes.cast<int>().toSet();
+    final target =
+        printer ?? (record['assignedPrinter'] as String?) ?? _printer;
+    if (selection.isNotEmpty &&
+        (_reservedPrinters.contains(target) ||
+            _printing.containsKey(target) ||
+            _uncertain(target, id) ||
+            (_photoPrinters != null &&
+                !_devices.any((device) => device['printer'] == target)))) {
+      throw StateError('请选择已配置的空闲打印机，或先核对该队列的其他工单');
+    }
+    final config = {..._config, ..._device(target)};
+    final token = _token;
+    _manual = true;
+    if (selection.isNotEmpty) _reservedPrinters.add(target);
+    _emit();
+    try {
+      final state = await _reconcile(store, record, token);
+      if (state == null) return;
+      final (current, active) = state;
+      if (active) throw StateError('有照片仍在系统打印队列，请等出纸或确认已取消后再核对');
+      if (_sheets(current).indexed.any(
+        (entry) =>
+            entry.$2['state'] == 'READY' && !selection.contains(entry.$1) ||
+            entry.$2['state'] == 'DONE' && selection.contains(entry.$1),
+      )) {
+        throw StateError('已核对进度有变化，请重新打开工单确认照片');
+      }
+      if (selection.isNotEmpty) await _ready(config, _requirePrinter(target));
+      if (_locked) throw StateError('工作台已停止接受打印');
+      final job = printObject(
+        await _json(
+          '/jobs/$id/recover',
+          token: token,
+          post: true,
+          body: {'attempt': record['attempt']},
+          seconds: 10,
+        ),
+        '工单恢复响应不完整',
+      );
+      _validateClaim(job, id);
+      if (job['attempt'] != record['attempt'] ||
+          job['status'] != 'CLAIMED' ||
+          !_matches(current, _expand(job, id))) {
+        throw StateError('工单恢复响应与本机记录不符');
+      }
+      final checked = {
+        ...current,
+        if (selection.isNotEmpty) 'assignedPrinter': target,
+        'sheets': [
+          for (final (index, sheet) in _sheets(current).indexed)
+            {...sheet, 'state': selection.contains(index) ? 'READY' : 'DONE'},
+        ],
+      };
+      await store.save(checked);
+      await _execute(
+        job,
+        _recoveryRow(checked),
+        config,
+        token,
+        previous: checked,
+      );
+    } finally {
+      if (selection.isNotEmpty) _reservedPrinters.remove(target);
+      _manual = false;
+      _emit();
+      _refreshLater();
+      _scheduleAuto();
+    }
+  }
+
+  void _startReconcile() {
+    final store = _store;
+    if (store == null ||
+        store.error != null ||
+        store.records.isEmpty ||
+        _busy ||
+        _locked ||
+        _closed) {
+      return;
+    }
+    final token = _token;
+    final reconcile =
+        (() async {
+          var issue = '';
+          for (final record in store.records.values.toList()) {
+            if (_store != store || _locked || _closed) break;
+            try {
+              await _reconcile(store, record, token);
+            } catch (error) {
+              issue = '工单 #${record['id']} 恢复查询失败：$error';
+            }
+          }
+          if (_store == store) _recoveryError = issue;
+        })().whenComplete(() {
+          _reconciling = null;
+          _emit();
+          _scheduleAuto();
+        });
+    _reconciling = reconcile;
+    _track(reconcile);
+  }
+
+  Future<(PrintJson, bool)?> _reconcile(
+    NativePrintStore store,
+    PrintJson record,
+    String token,
+  ) async {
+    final id = record['id'] as String;
+    final job = printObject(
+      await _json('/jobs/$id/preview', token: token, seconds: 10),
+      '服务端未返回工单恢复状态',
+    );
+    final status = job['status'];
+    if (printId(job['id']) != id ||
+        job['attempt'] is! int ||
+        !const {
+          'QUEUED',
+          'CLAIMED',
+          'UNKNOWN',
+          'FAILED',
+          'PRINTED',
+        }.contains(status)) {
+      throw StateError('服务端未返回工单恢复状态');
+    }
+    if (job['attempt'] != record['attempt'] ||
+        const {'QUEUED', 'FAILED', 'PRINTED'}.contains(status)) {
+      await store.remove(id);
+      return null;
+    }
+    if (!_matches(record, _expand(job, id))) {
+      throw StateError('工单打印清单已变化，请联系运营核对');
+    }
+    if (record['result'] case final PrintJson result) {
+      await _report(id, result, token, count: 1);
+      await store.remove(id);
+      return null;
+    }
+    var active = false;
+    for (var index = 0; index < _sheets(record).length; index++) {
+      final sheet = _sheets(record)[index];
+      if (sheet['state'] != 'UNCERTAIN') continue;
+      final state = await _readOldQueue(sheet);
+      if (state == 'ACTIVE') active = true;
+      if (state == 'DONE') {
+        record = _changedSheet(record, index, {'state': 'DONE'});
+        await store.save(record);
+      }
+    }
+    if (_completed(record) == _sheets(record).length) {
+      final result = _result(record, 'PRINTED', _completed(record));
+      await store.seal(record, result);
+      await _report(id, result, token, count: 1);
+      await store.remove(id);
+      return null;
+    }
+    return (record, active);
+  }
+
+  Future<String> _readOldQueue(PrintJson sheet) async {
+    try {
+      final status = await devices.probe(
+        _config,
+        sheet['printer'] as String,
+        id: sheet['spoolId'] as int?,
+      );
+      final jobs = NativePrintDevices.jobs(status)
+          .where(
+            (job) =>
+                job['documentName'] == sheet['documentName'] &&
+                (sheet['spoolId'] == null || job['id'] == sheet['spoolId']),
+          )
+          .toList();
+      if (jobs.length != 1) return jobs.isEmpty ? 'UNAVAILABLE' : 'ACTIVE';
+      final flags = NativePrintDevices.flags(jobs.single['status']);
+      if (flags.any(const {'Deleted', 'Unconfirmed'}.contains)) {
+        return 'UNAVAILABLE';
+      }
+      if (flags.contains('Transferred')) {
+        return flags.any(NativePrintDevices.inProgress.contains)
+            ? 'ACTIVE'
+            : 'UNAVAILABLE';
+      }
+      if (flags.any(NativePrintDevices.done.contains)) {
+        final blocked =
+            flags.any(NativePrintDevices.jobFaults.containsKey) ||
+            NativePrintDevices.deviceFaults(status).isNotEmpty ||
+            NativePrintDevices.flags(status['printerStatus'])
+                .any(NativePrintDevices.busy.contains);
+        return blocked ? 'UNAVAILABLE' : 'DONE';
+      }
+      return 'ACTIVE';
+    } catch (_) {
+      return 'UNAVAILABLE';
+    }
+  }
+
+  PrintJson _changedSheet(PrintJson record, int index, PrintJson changes) => {
+    ...record,
+    'sheets': [
+      for (final (i, sheet) in _sheets(record).indexed)
+        if (i == index) {...sheet, ...changes} else sheet,
+    ],
+  };
+
+  PrintJson _result(
+    PrintJson record,
+    String status,
+    int completed, [
+    String? reason,
+  ]) {
+    final used = _sheets(record)
+        .where((sheet) => sheet['printer'] is String)
+        .toList();
+    final detail = used
+        .map((sheet) => '${sheet['kind']}=${sheet['printer']}')
+        .toSet()
+        .join(';');
+    final summary = detail.length <= 120
+        ? detail
+        : '${used.length}p@${used.map((sheet) => sheet['printer']).toSet().join(',')}';
+    return {
+      'attempt': record['attempt'],
+      'status': status,
+      'completedSheets': completed,
+      'printer': summary.length <= 120 ? summary : summary.substring(0, 120),
+      if (reason != null)
+        'reason': reason.length <= 480 ? reason : reason.substring(0, 480),
+    };
+  }
+
+  Future<void> _report(
+    String id,
+    PrintJson result,
+    String token, {
+    int? count,
+  }) async {
+    final retries = count ?? _ms('resultRetries');
+    for (var i = 0; i < retries; i++) {
+      try {
+        final reply = printObject(
+          await _json(
+            '/jobs/$id/result',
+            token: token,
+            post: true,
+            body: result,
+            seconds: 10,
+          ),
+          '服务端未确认打印结果',
+        );
+        if (reply['status'] != result['status']) throw StateError('服务端未确认打印结果');
+        return;
+      } catch (_) {
+        if (i + 1 == retries) rethrow;
+        await Future<void>.delayed(Duration(seconds: i + 1));
+      }
+    }
+  }
+
+  Future<void> _execute(
+    PrintJson job,
+    PrintJson? row,
+    PrintJson config,
+    String token, {
+    bool ignorePaper = false,
+    bool continuing = false,
+    PrintJson? previous,
+  }) async {
+    final id = printId(job['id']);
+    final printer = config['printer'] as String;
+    final store = _store!;
+    final manifest = _expand(job, id);
+    final start = job['completedSheets'] ?? 0;
+    if (start is! int ||
+        start < 0 ||
+        start > manifest.length ||
+        (continuing && (start == 0 || start == manifest.length))) {
+      throw StateError('服务端打印进度无效，请核对工单');
+    }
+    if (previous == null) _assertStorage([id]);
+    var record =
+        previous ??
+        {
+          'version': 1,
+          'id': id,
+          'attempt': job['attempt'],
+          'createdAt': row?['createdAt'] ?? job['createdAt'],
+          'cardTail': row?['cardTail'] ?? job['cardTail'],
+          'assignedPrinter': printer,
+          'sheets': [
+            for (final (index, sheet) in manifest.indexed)
+              {...sheet, 'state': index < start ? 'DONE' : 'READY'},
+          ],
+        };
+    await store.save(record);
+    var completed = _completed(record);
+    void progress() {
+      _printing[printer] = {
+        ...?row,
+        'id': id,
+        'createdAt': row?['createdAt'] ?? job['createdAt'],
+        'cardTail': row?['cardTail'] ?? job['cardTail'],
+        'status': 'PRINTING',
+        'printer': printer,
+        'printerLocation': config['location'],
+        'totalSheets': manifest.length,
+        'completedSheets': completed,
+        'errorReason': '',
+      };
+      _emit();
+    }
+
+    progress();
+    Directory? directory;
+    final files = <String, File>{};
+    try {
+      PrintJson? failure;
+      try {
+        directory = await Directory.systemTemp.createTemp('lvpai-dart-print-');
+        for (var index = 0; index < manifest.length; index++) {
+          final sheet = _sheets(record)[index];
+          if (sheet['state'] == 'DONE') continue;
+          if (sheet['state'] != 'READY') throw StateError('有照片待核对，请先核对纸面');
+          final url = sheet['fileUrl'] as String;
+          if (files[url] == null) {
+            final image = await api.image(token, url);
+            files[url] = await File(
+              p.join(
+                directory.path,
+                '${files.length}${_extension(image.mime)}',
+              ),
+            ).writeAsBytes(image.bytes);
+          }
+          await _ready(config, printer, ignorePaper: ignorePaper);
+          final name = 'lvpai-${sheet['kind']}-${printUuid()}';
+          record = _changedSheet(record, index, {
+            'state': 'UNCERTAIN',
+            'printer': printer,
+            'location': config['location'] ?? '',
+            'spoolId': null,
+            'documentName': name,
+          });
+          await store.save(record);
+          final int? spool;
+          try {
+            spool = await devices.submit(
+              config,
+              sheet,
+              files[url]!,
+              printer,
+              name,
+            );
+          } on PrintSubmissionError catch (error) {
+            if (error.beforeSubmission) {
+              record = _changedSheet(record, index, {
+                'state': 'READY',
+                'documentName': null,
+              });
+              await store.save(record);
+            }
+            rethrow;
+          }
+          if (spool != null) {
+            record = _changedSheet(record, index, {'spoolId': spool});
+            await store.save(record);
+          }
+          bool verified;
+          try {
+            verified = await _watch(config, printer, name, spool, ignorePaper);
+          } catch (error) {
+            try {
+              await devices.cancel(config, printer, name, spool);
+            } catch (_) {}
+            throw StateError('$error。请核对纸面和系统队列');
+          }
+          if (verified) {
+            record = _changedSheet(record, index, {'state': 'DONE'});
+            await store.save(record);
+          }
+          completed++;
+          progress();
+        }
+      } catch (error) {
+        final sheets = _sheets(record);
+        if (sheets.any((sheet) => sheet['state'] == 'UNCERTAIN') ||
+            sheets.skip(completed).any((sheet) => sheet['state'] == 'DONE') ||
+            (_photoPrinters != null && RegExp('缺纸|卡纸|离线').hasMatch('$error'))) {
+          throw StateError('$error。本机已保留逐张记录，请核对中断工单');
+        }
+        failure = _result(
+          record,
+          'FAILED',
+          completed,
+          '$error（已完成 $completed/${manifest.length} 张）',
+        );
+      }
+      final result = failure ?? _result(record, 'PRINTED', completed);
+      await store.seal(record, result);
+      await _report(id, result, token);
+      await store.remove(id);
+      final report = {
+        'jobId': id,
+        'state': result['status'],
+        ...result,
+        'totalSheets': manifest.length,
+      };
+      _history.add(report);
+      if (_history.length > 20) _history.removeAt(0);
+      _log('工单 #$id ${result['status']}（$completed/${manifest.length} 张）');
+      if (failure == null) _lastError = '';
+    } finally {
+      if (directory != null) await _cleanTemp(directory);
+      _printing.remove(printer);
+      _emit();
+    }
+  }
+
+  Future<void> _cleanTemp(Directory directory) async {
+    try {
+      await directory.delete(recursive: true);
+    } on FileSystemException {
+      _log('本机打印临时目录清理失败', 'warn');
+    }
+  }
+
+  Future<bool> _watch(
+    PrintJson config,
+    String printer,
+    String name,
+    int? spool,
+    bool ignorePaper,
+  ) async {
+    if (config['statusCommand'] == null) return false;
+    final mac = (config['command'] as List).any(
+      (part) => '$part'.endsWith('/print-image-mac.sh'),
+    );
+    final clock = Stopwatch()..start();
+    final max = config['printerWatchMaxMs'] as int;
+    final settle = config['printerSheetSettleMs'] as int;
+    int? stableSince;
+    var verified = false;
+    while (clock.elapsedMilliseconds < max) {
+      final status = await devices.probe(
+        config,
+        printer,
+        id: mac ? spool : null,
+      );
+      final all = NativePrintDevices.jobs(status);
+      if (spool != null &&
+          all.any((job) => job['id'] == spool && job['documentName'] != name)) {
+        throw StateError('系统作业 $spool 的文档名称不匹配');
+      }
+      final jobs = all
+          .where(
+            (job) =>
+                job['documentName'] == name &&
+                (spool == null || job['id'] == spool),
+          )
+          .toList();
+      final faults = NativePrintDevices.deviceFaults(
+        status,
+        ignorePaper: ignorePaper,
+      );
+      var terminal = !mac || jobs.length == 1;
+      for (final job in jobs) {
+        final flags = NativePrintDevices.flags(job['status']);
+        for (final flag in flags) {
+          if (ignorePaper && flag == 'PaperOut') continue;
+          if (NativePrintDevices.jobFaults[flag] case final reason?) {
+            faults.add('作业$reason');
+          }
+        }
+        final done =
+            !flags.any(NativePrintDevices.inProgress.contains) &&
+            flags.any(NativePrintDevices.done.contains);
+        verified |= done && !flags.contains('Transferred');
+        terminal &=
+            done ||
+            (!mac &&
+                flags.contains('Transferred') &&
+                !flags.any(NativePrintDevices.inProgress.contains));
+      }
+      if (faults.isNotEmpty) {
+        throw StateError('已送打印机后出现异常：$printer（${faults.toSet().join('、')}）');
+      }
+      final flags = NativePrintDevices.flags(status['printerStatus']);
+      if (terminal &&
+          !flags.any(NativePrintDevices.busy.contains) &&
+          flags.any(const {'Normal', 'Ready', 'Idle'}.contains)) {
+        stableSince ??= clock.elapsedMilliseconds;
+        if (clock.elapsedMilliseconds - stableSince >= settle) return verified;
+      } else {
+        stableSince = null;
+      }
+      await Future<void>.delayed(
+        Duration(milliseconds: config['printerPollMs'] as int),
+      );
+    }
+    throw StateError('等待打印机完成超时：$printer${spool == null ? '' : '，作业 $spool'}');
+  }
+
+  Future<void> _mark(List ids, bool confirm) async {
+    final list = ids.map(printId).toSet().toList();
+    if (list.isEmpty) throw StateError('请先勾选要操作的任务');
+    _assertStorage(list);
+    final statusById = {for (final row in _rows) '${row['id']}': row['status']};
+    final allowed = confirm
+        ? const {'FAILED', 'UNKNOWN'}
+        : const {'FAILED', 'PRINTED'};
+    if (list.any(
+      (id) => statusById.containsKey(id) && !allowed.contains(statusById[id]),
+    )) {
+      throw StateError('工单状态已变化，请刷新后重试');
+    }
+    await _json(
+      '/jobs/${confirm ? 'confirm-printed' : 'requeue'}',
+      post: true,
+      body: {
+        'ids': [
+          for (final id in list)
+            if ((int.tryParse(id) ?? 9007199254740992) <= 9007199254740991)
+              int.parse(id)
+            else
+              id,
+        ],
+      },
+    );
+    await _refresh(quiet: true);
+  }
+
+  void _setAuto(bool enabled) {
+    if (enabled &&
+        (_config['statusCommand'] == null ||
+            !_devices.any((row) => row['autoPrint'] == true))) {
+      throw StateError('请先启用至少一台自动派单且可检查状态的打印机');
+    }
+    if (enabled) _assertStorage([]);
+    if (_auto != enabled && !enabled) _dispatchVersion++;
+    _auto = enabled;
+    _log('自动打印已${enabled ? '开启' : '关闭'}');
+    _scheduleMonitor();
+    if (enabled) {
+      _wakeAuto();
+    } else {
+      _autoTimer?.cancel();
+    }
+    _emit();
+  }
+
+  void _scheduleAuto() {
+    _autoTimer?.cancel();
+    if (!_auto || _locked || _closed || !_configured) return;
+    _autoTimer = Timer(Duration(milliseconds: _ms('autoPrintMs')), _wakeAuto);
+  }
+
+  void _wakeAuto() {
+    if (!_auto || _locked || _closed || _dispatching != null) return;
+    if (_mutating || _manual || _reconciling != null) {
+      _autoTimer?.cancel();
+      _autoTimer = Timer(const Duration(milliseconds: 250), _wakeAuto);
+      return;
+    }
+    _autoTimer?.cancel();
+    final generation = _dispatchVersion;
+    final baseConfig = _config;
+    final token = _token;
+    final eligible = _devices.where((row) => row['autoPrint'] == true).toList();
+    var claimGate = Future<void>.value();
+    bool active() =>
+        _auto &&
+        !_locked &&
+        !_closed &&
+        _dispatchVersion == generation &&
+        _config == baseConfig;
+    final workers = <String, Future<void>>{};
+    void launch(PrintJson device) {
+      final printer = device['printer'] as String;
+      if (!active() || workers.containsKey(printer)) return;
+      final work =
+          Future<void>(() async {
+            final config = {...baseConfig, ...device};
+            try {
+              while (active() &&
+                  !_reservedPrinters.contains(printer) &&
+                  !_uncertain(printer)) {
+                _assertStorage([]);
+                await _ready(config, printer, idle: true);
+                final previous = claimGate;
+                final gate = Completer<void>();
+                claimGate = gate.future;
+                final PrintJson job;
+                var reserved = false;
+                await previous;
+                try {
+                  if (!active() ||
+                      _reservedPrinters.contains(printer) ||
+                      _uncertain(printer)) {
+                    break;
+                  }
+                  _reservedPrinters.add(printer);
+                  reserved = true;
+                  final response = await _json(
+                    '/jobs/claim',
+                    post: true,
+                    token: token,
+                    body: {'scenicIds': _profile!['scenicIds']},
+                  );
+                  if (response == null) break;
+                  job = printObject(response, '自动领单响应不完整');
+                  _validateClaim(job, printId(job['id']));
+                  _assertStorage([printId(job['id'])]);
+                  gate.complete();
+                  await _execute(
+                    job,
+                    _rows
+                        .where((row) => '${row['id']}' == '${job['id']}')
+                        .firstOrNull,
+                    config,
+                    token,
+                  );
+                  _printerErrors.remove(printer);
+                } finally {
+                  if (!gate.isCompleted) gate.complete();
+                  if (reserved) _reservedPrinters.remove(printer);
+                }
+              }
+            } catch (error) {
+              _printerErrors[printer] = '$error';
+              _log('自动派单 $printer：$error', 'warn');
+              if (error is WorkstationResultError &&
+                  const {401, 40101, 40102}.contains(error.resultCode)) {
+                _setAuto(false);
+              }
+              if (error is _PrintNotReady && error.offline) {
+                _track(_probe(printer));
+              }
+            }
+          }).whenComplete(() {
+            workers.remove(printer);
+          });
+      workers[printer] = work;
+    }
+
+    _retryAutoPrinter = (printer) {
+      final device = eligible
+          .where((device) => device['printer'] == printer)
+          .firstOrNull;
+      if (device != null) launch(device);
+    };
+    final next =
+        Future<void>(() async {
+          for (final device in eligible) {
+            launch(device);
+          }
+          while (workers.isNotEmpty) {
+            await Future.any(workers.values);
+          }
+        }).whenComplete(() {
+          _retryAutoPrinter = null;
+          _dispatching = null;
+          _emit();
+          _refreshLater();
+          _scheduleAuto();
+        });
+    _dispatching = next;
+    _emit();
+    _track(next);
+  }
+}
+
+class _PrintNotReady extends StateError {
+  _PrintNotReady(super.message, {required this.offline});
+  final bool offline;
+}

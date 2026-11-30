@@ -8,12 +8,43 @@ const path = require('node:path');
 const {
   normalizeConfig,
   loadConfig,
+  saveConfig,
   applyEnvOverrides,
   toWritableConfig,
   EXAMPLE_CONFIG_PATH,
 } = require('../src/config');
+const { LEGACY_PRINT_COMMAND, LEGACY_STATUS_COMMAND, WINDOWS_PRINT_COMMAND, WINDOWS_STATUS_COMMAND } =
+  require('../src/windows-printer');
 
 const validCommand = ['powershell', '-File', '{scriptDir}/print-image.ps1', '-File', '{file}'];
+
+test('Windows 内置命令自动切换到 Win32，保存后可回退并保留自定义命令', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'win-print-config-'));
+  const file = path.join(directory, 'config.json');
+  const legacy = { token: 'test', printer: '照片打印机', printDpi: 1200, highPrintQuality: true,
+    command: ['PowerShell.exe', ...LEGACY_PRINT_COMMAND], statusCommand: ['powershell', ...LEGACY_STATUS_COMMAND] };
+  const options = { platform: 'win32', configPath: file };
+  try {
+    const current = normalizeConfig(legacy, options);
+    assert.deepEqual(current.command, WINDOWS_PRINT_COMMAND);
+    assert.deepEqual(current.statusCommand, WINDOWS_STATUS_COMMAND);
+    saveConfig(current);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(saved.command, ['powershell', ...LEGACY_PRINT_COMMAND]);
+    assert.deepEqual(saved.statusCommand, legacy.statusCommand);
+    assert.equal(saved.printer, legacy.printer);
+    assert.equal(saved.printDpi, 1200);
+    assert.equal(saved.highPrintQuality, true);
+    assert.deepEqual(normalizeConfig(saved, options).command, WINDOWS_PRINT_COMMAND);
+    const custom = normalizeConfig({ ...legacy, command: validCommand, statusCommand: ['custom.exe'] }, options);
+    saveConfig(custom);
+    const savedCustom = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(savedCustom.command, validCommand);
+    assert.deepEqual(savedCustom.statusCommand, ['custom.exe']);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test('配置校验：缺少 token/command 时拒绝；base 可缺省为正式根', () => {
   assert.throws(() => normalizeConfig({}), /缺少 token/);

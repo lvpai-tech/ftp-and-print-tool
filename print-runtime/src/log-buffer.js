@@ -13,9 +13,9 @@ function createLogBuffer(limit = 500) {
     while (lines.length > max) lines.shift();
   }
 
-  function append(message, level = 'info') {
+  function append(message, level = 'info', at = new Date().toISOString()) {
     const entry = {
-      at: new Date().toISOString(),
+      at,
       level: String(level || 'info'),
       message: String(message == null ? '' : message).slice(0, 2000),
     };

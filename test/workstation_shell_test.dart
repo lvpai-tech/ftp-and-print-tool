@@ -304,6 +304,48 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('窄窗添加第二台打印机并独立保存取片位置', (tester) async {
+    tester.view.physicalSize = const Size(420, 780);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = WorkstationBridge();
+    await tester.pumpWidget(PhotoFtpApp(session: WorkstationSession(bridge)));
+    await tester.pumpAndSettle();
+    await open(tester, 'open-print');
+    await open(tester, 'print-settings-button');
+    await tester.tap(find.text('添加打印机'));
+    await tester.pumpAndSettle();
+    final arrow = find.descendant(
+      of: find.byType(DropdownField<String>),
+      matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+    );
+    await tester.ensureVisible(arrow);
+    await tester.tap(arrow);
+    await tester.pumpAndSettle();
+    expect(find.text(WorkstationBridge.printer).hitTestable(), findsNothing);
+    await tester.tap(
+      find.text(WorkstationBridge.alternatePrinter).hitTestable(),
+    );
+    await tester.pumpAndSettle();
+    final location = find.widgetWithText(TextFormField, '取片位置');
+    await tester.ensureVisible(location);
+    await tester.enterText(location, '右侧出纸口');
+    final save = find.widgetWithText(FilledButton, '保存打印设置');
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    final patch = bridge.arguments['saveConfig']!.single as Map;
+    final devices = (patch['photoPrinters'] as List).cast<Map>();
+    expect(devices.map((device) => device['printer']), [
+      WorkstationBridge.printer,
+      WorkstationBridge.alternatePrinter,
+    ]);
+    expect(devices.last['location'], '右侧出纸口');
+    expect(devices.last['autoPrint'], isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('两项任务可以同时显示运行并各自更新', (tester) async {
     final bridge = WorkstationBridge();
     final session = WorkstationSession(bridge);

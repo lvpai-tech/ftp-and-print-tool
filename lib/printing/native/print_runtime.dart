@@ -1,0 +1,756 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math';
+
+import 'package:archive/archive.dart';
+import 'package:path/path.dart' as p;
+
+import '../../workstation_result_error.dart';
+import 'print_api.dart';
+import 'print_devices.dart';
+import 'print_store.dart';
+
+part 'print_operations.dart';
+part 'print_execution.dart';
+
+class NativePrintRuntime {
+  NativePrintRuntime({
+    required this.configFile,
+    required String base,
+    required this.devices,
+    required this.onSnapshot,
+    required this.onZipProgress,
+  }) : runtime = Directory(p.join(configFile.parent.path, '.runtime')) {
+    api = NativePrintApi(base.replaceFirst(RegExp(r'/+$'), ''), _personnelFor);
+    lock = NativePrintLock(runtime);
+  }
+
+  final File configFile;
+  final Directory runtime;
+  final NativePrintDevices devices;
+  final void Function(PrintJson) onSnapshot;
+  final void Function(int completed, int total, bool saving) onZipProgress;
+  late final NativePrintApi api;
+  late final NativePrintLock lock;
+  final _tokens = <String, String>{};
+  PrintJson? _personnel;
+  PrintJson _raw = {};
+  PrintJson _config = {};
+  List<PrintJson> _profiles = [];
+  PrintJson? _profile;
+  NativePrintStore? _store;
+  bool _locked = false,
+      _closed = false,
+      _auto = false,
+      _mutating = false,
+      _manual = false;
+  bool _visible = false, _listing = false;
+  int _queryVersion = 0, _dispatchVersion = 0;
+  Timer? _listTimer, _autoTimer, _monitorTimer;
+  Future<void>? _dispatching;
+  void Function(String)? _retryAutoPrinter;
+  Future<void>? _reconciling;
+  final _reads = <Future<dynamic>>{};
+  final _reservedPrinters = <String>{};
+  final _printing = <String, PrintJson>{};
+  final _printerErrors = <String, String>{};
+  final _printerStates = <String, PrintJson>{};
+  final _probing = <String, Future<PrintJson>>{};
+  final _logs = <PrintJson>[];
+  final _history = <PrintJson>[];
+  PrintJson _query = {
+    'printStatus': 'UNPRINTED',
+    'pageNum': 1,
+    'pageSize': 20,
+    'issuePage': 1,
+    'createdFrom': '',
+    'createdTo': '',
+  };
+  PrintJson _page = {'list': [], 'total': 0, 'pageNum': 1, 'pageSize': 20};
+  PrintJson? _issues;
+  String _listError = '',
+      _issuesError = '',
+      _recoveryError = '',
+      _lastError = '';
+
+  static final _profileId = RegExp(r'^[a-f0-9-]{36}$');
+  static final _deviceToken = RegExp(r'^[a-f0-9]{64}$');
+  static const _mutations = {
+    'installPrintAuthorization',
+    'saveConfig',
+    'activateScenicProfile',
+    'deleteScenicProfile',
+    'printJobs',
+    'continueJobs',
+    'recoverPrintJob',
+    'trialPrintItem',
+    'markUnprinted',
+    'confirmPrinted',
+    'queryJobs',
+    'refreshJobs',
+    'downloadJobZip',
+    'printPickupCardPdf',
+    'correctPhotoBatch',
+    'savePhotoBatchSplit',
+    'movePhotoBatchPhoto',
+    'removePhotoBatch',
+    'removeBatchPhoto',
+    'autoPrint',
+  };
+  static const _kinds = {'COVER', 'SIZE_6', 'ORIGINAL', 'CREATIVE'};
+
+  bool get _configured => _profile != null;
+  bool get _busy =>
+      _manual ||
+      _printing.isNotEmpty ||
+      _dispatching != null ||
+      _reconciling != null;
+  String get _token =>
+      _tokens[_profile?['id']] ?? (throw StateError('请先申请打印权限'));
+  String get _printer => _config['printer'] as String? ?? '';
+  List<PrintJson>? get _photoPrinters =>
+      (_config['photoPrinters'] as List?)?.cast<PrintJson>();
+  int _ms(String key) => _config[key] as int;
+  Future<dynamic> _json(
+    String route, {
+    String? token,
+    bool post = false,
+    Object? body,
+    int seconds = 30,
+  }) => api.json(
+    token ?? _token,
+    '/print-agents$route',
+    method: post ? 'POST' : 'GET',
+    body: body,
+    timeout: Duration(seconds: seconds),
+  );
+
+  List<PrintJson> _allowed(List<PrintJson> profiles) => [
+    for (final profile in profiles)
+      if (_tokens.containsKey(profile['id']) &&
+          (_personnel == null ||
+              (profile['scenicIds'] as List).contains(_personnel!['scenicId'])))
+        profile,
+  ];
+
+  String? _personnelFor(String route, String token) {
+    final personnel = _personnel;
+    if (personnel == null ||
+        RegExp(
+          r'^/print-agents/(?:crash-reports$|jobs/[^/]+/(?:result$|recover$|files/))',
+        ).hasMatch(route)) {
+      return null;
+    }
+    if (_locked || _closed) throw StateError('工作台人员会话已锁定');
+    final profile = _profiles
+        .where((profile) => _tokens[profile['id']] == token)
+        .firstOrNull;
+    if (profile != null &&
+        !(profile['scenicIds'] as List).contains(personnel['scenicId'])) {
+      throw StateError('打印档案不属于当前工作景区');
+    }
+    return personnel['token'] as String;
+  }
+
+  Future<void> start(
+    Map<String, String> credentials,
+    PrintJson? personnel,
+  ) async {
+    if (personnel != null) {
+      printId(personnel['scenicId']);
+      if (personnel['token'] is! String ||
+          (personnel['token'] as String).isEmpty) {
+        throw StateError('工作台人员会话无效');
+      }
+    }
+    _personnel = personnel;
+    _tokens.addEntries(
+      credentials.entries.where(
+        (entry) =>
+            _profileId.hasMatch(entry.key) &&
+            _deviceToken.hasMatch(entry.value),
+      ),
+    );
+    await lock.acquire();
+    try {
+      final raw = await configFile.exists()
+          ? printObject(
+              jsonDecode(await configFile.readAsString()),
+              '打印配置必须是 JSON 对象',
+            )
+          : <String, dynamic>{};
+      await _apply(raw);
+      _log('Dart 打印内核已启动');
+      _schedule();
+      _refreshLater();
+    } catch (_) {
+      await lock.release();
+      rethrow;
+    }
+  }
+
+  Future<void> close() async {
+    if (_busy || _mutating) throw StateError('打印处理中，请等待完成后退出');
+    _closed = true;
+    _stop();
+    await Future.wait(
+      _reads.toList(),
+      eagerError: false,
+    ).catchError((Object _) => <dynamic>[]);
+    await lock.release();
+  }
+
+  void _stop() {
+    _auto = false;
+    _visible = false;
+    _dispatchVersion++;
+    _queryVersion++;
+    _listTimer?.cancel();
+    _autoTimer?.cancel();
+    _monitorTimer?.cancel();
+  }
+
+  void _emit() {
+    if (!_closed) onSnapshot(snapshot());
+  }
+
+  void _log(String message, [String level = 'info']) {
+    _logs.add({
+      'at': DateTime.now().toUtc().toIso8601String(),
+      'level': level,
+      'message': message,
+    });
+    if (_logs.length > 200) _logs.removeAt(0);
+  }
+
+  PrintJson snapshot() {
+    final profile = _profile;
+    final active = _printing.values.where(_matchesDates).toList();
+    return {
+      'configured': profile != null,
+      'config': profile == null
+          ? {}
+          : {
+              ..._config,
+              ...profile,
+              'activeScenicProfileId': profile['id'],
+              'scenicProfiles': _allowed(_profiles),
+            },
+      'state': {
+        'printBusy': _busy,
+        'manualPrintBusy': _manual,
+        'autoPrint': _auto,
+        'listBusy': _listing,
+        'listError': _listError,
+        'lastError': _lastError,
+        'jobQuery': {..._query},
+        'jobPage': _page,
+        'printIssues': _issues,
+        'printIssuesError': _issuesError,
+        'activePrintJobs': active,
+        'activePrintJob': active.firstOrNull,
+        'occupiedPrinters': {..._printing.keys, ..._reservedPrinters}.toList(),
+        'printerErrors': {..._printerErrors},
+        'printerStates': [
+          for (final device in _devices)
+            _printerStates[device['printer']] ??
+                {
+                  'printer': device['printer'],
+                  'status': 'unavailable',
+                  'reason': '尚未检测',
+                },
+        ],
+        'recoveryJobs': [
+          for (final record in _store?.records.values ?? const <PrintJson>[])
+            if (!_printing.values.any((job) => job['id'] == record['id']))
+              _recoveryRow(record),
+        ],
+        'recoveryError': _store?.error ?? _recoveryError,
+        'phase': _busy ? 'printing' : 'idle',
+      },
+      'logs': _logs.toList(),
+      'history': _history.toList(),
+    };
+  }
+
+  Future<dynamic> call(String method, List<dynamic> args) async {
+    if (_closed) throw StateError('打印内核正在退出');
+    final stopping = method == 'autoPrint' && args.firstOrNull == false;
+    final mutation = _mutations.contains(method) && !stopping;
+    final recovery =
+        method == 'recoverPrintJob' && !_manual && _reconciling == null;
+    if (mutation && (_mutating || (_busy && !recovery))) {
+      throw StateError('任务处理中，请等待完成');
+    }
+    if (_locked &&
+        !stopping &&
+        !const {
+          'snapshot',
+          'resumePersonnel',
+          'shutdown',
+          'lockPersonnel',
+        }.contains(method)) {
+      throw StateError('工作台人员会话已锁定');
+    }
+    if (mutation) _mutating = true;
+    final future = _call(method, args);
+    _reads.add(future);
+    try {
+      return await future;
+    } finally {
+      _reads.remove(future);
+      if (mutation) _mutating = false;
+    }
+  }
+
+  Future<dynamic> _call(String method, List<dynamic> args) async {
+    final first = args.firstOrNull;
+    switch (method) {
+      case 'snapshot':
+        return snapshot();
+      case 'shutdown':
+        await close();
+        return {'stopped': true};
+      case 'lockPersonnel':
+        _locked = true;
+        _stop();
+        _emit();
+        return {'locked': true};
+      case 'resumePersonnel':
+        _locked = false;
+        _schedule();
+        _refreshLater();
+        return snapshot();
+      case 'listPrinters':
+        return devices.list(first == true);
+      case 'printerPreferences':
+        return devices.preferences(first as String);
+      case 'printPickupCardPdf':
+        if (_personnel == null) throw StateError('请先登录工作台');
+        return devices.pickup(first as String, args[1] as String);
+      case 'installPrintAuthorization':
+        return _install(printObject(first, '打印设备凭据无效'));
+    }
+    if (!_configured) throw StateError('当前工作景区尚未开通打印');
+    switch (method) {
+      case 'saveConfig':
+        return _saveSettings(printObject(first, '打印配置无效'));
+      case 'activateScenicProfile':
+        return _activate(printObject(first, '景区档案无效'));
+      case 'deleteScenicProfile':
+        return _delete(printObject(first, '景区档案无效'));
+      case 'queryJobs':
+        await _queryJobs(printObject(first, '打印筛选条件无效'));
+        return snapshot();
+      case 'refreshJobs':
+        await _refresh();
+        return snapshot();
+      case 'retryGenerationImage':
+        final receiptId = printId(first);
+        final taskId = printId(args.elementAtOrNull(1));
+        await _json('/generating/$receiptId/images/$taskId/retry', post: true);
+        await _refresh();
+        return snapshot();
+      case 'autoPrint':
+        _setAuto(first == true);
+        return snapshot();
+      case 'setPrinterStatusVisible':
+        _visible = first == true;
+        _scheduleMonitor();
+        return null;
+      case 'printerStatus':
+        return devices.probe(_config, first as String, capabilities: true);
+      case 'refreshPrinterStatus':
+        return _probe(first as String, manual: true);
+      case 'readPrinterDiagnostics':
+        return _diagnostics();
+      case 'trialPrintItem':
+        return _trial(printObject(first, '试打印条目无效'), args.elementAtOrNull(1));
+      case 'previewJob':
+        return _preview(printId(first));
+      case 'previewJobImage':
+        return _previewImage(first as String);
+      case 'downloadJobZip':
+        return _zip(printId(first), args[1] as String);
+      case 'printJobs':
+      case 'continueJobs':
+        return _printJobs(
+          first as List,
+          method == 'continueJobs',
+          args.elementAtOrNull(1),
+        );
+      case 'recoverPrintJob':
+        await _recover(
+          printId(first),
+          args[1] as List,
+          args.elementAtOrNull(2) as String?,
+        );
+        return snapshot();
+      case 'recoveryDetails':
+        return _recoveryDetails(printId(first));
+      case 'markUnprinted':
+      case 'confirmPrinted':
+        await _mark(first as List, method == 'confirmPrinted');
+        return snapshot();
+      case 'sendCrashReport':
+        return _json('/crash-reports', post: true, body: first, seconds: 10);
+      default:
+        return _batch(method, args);
+    }
+  }
+
+  Future<void> _apply(PrintJson raw) async {
+    final profiles = [
+      for (final value in raw['scenicProfiles'] as List? ?? [])
+        _profileData(printObject(value, '景区档案无效')),
+    ];
+    final allowed = _allowed(profiles);
+    final next =
+        allowed
+            .where((profile) => profile['id'] == raw['activeScenicProfileId'])
+            .firstOrNull ??
+        allowed.firstOrNull;
+    final config = _settings(raw);
+    final switched = next?['id'] != _profile?['id'];
+    NativePrintStore? store = _store;
+    if (switched && next != null) {
+      final configuredRuntime = raw['lockDir'] as String?;
+      store = NativePrintStore(
+        configuredRuntime == null || configuredRuntime.isEmpty
+            ? runtime
+            : Directory(
+                p.isAbsolute(configuredRuntime)
+                    ? configuredRuntime
+                    : p.join(devices.root, configuredRuntime),
+              ),
+        api.base,
+        next['id'] as String,
+      );
+      await store.load();
+    }
+    _queryVersion++;
+    _raw = raw;
+    _profiles = profiles;
+    _profile = next;
+    _config = config;
+    _store = next == null ? null : store;
+    _listing = false;
+    if (switched) {
+      _query = {..._query, 'pageNum': 1, 'issuePage': 1};
+      _clearPage();
+      _lastError = _recoveryError = '';
+    }
+    _printerStates.clear();
+    _printerErrors.clear();
+    _emit();
+  }
+
+  PrintJson _profileData(PrintJson raw) {
+    final id = raw['id'];
+    final ids = raw['scenicIds'];
+    if (id is! String ||
+        id.isEmpty ||
+        ids is! List ||
+        ids.any((id) => id == null || '$id'.trim().isEmpty)) {
+      throw StateError('景区打印档案不完整');
+    }
+    return {
+      'id': id,
+      'scenicIds': ids.map((id) => '$id'.trim()).toList(),
+      'scenicName': raw['scenicName'] ?? '',
+      'scenicCode': raw['scenicCode'] ?? '',
+    };
+  }
+
+  int _dpi(Object? value) {
+    if (value is! int || value < 72 || value > 1200) {
+      throw StateError('打印分辨率须为 72–1200 DPI 的整数');
+    }
+    return value;
+  }
+
+  PrintJson _settings(PrintJson raw) {
+    final skip =
+        raw['skipPrint'] ??
+        RegExp(
+          r'^(1|true|yes)$',
+          caseSensitive: false,
+        ).hasMatch(Platform.environment['PRINT_DESKTOP_SKIP_PRINT'] ?? '');
+    if (skip != false) {
+      throw StateError('当前配置启用了跳过出纸，请使用对应的测试环境');
+    }
+    final legacy = raw['printers'];
+    final names = <String>{
+      if (legacy is Map)
+        ...legacy.values
+            .whereType<String>()
+            .map((value) => value.trim())
+            .where((v) => v.isNotEmpty),
+      if (raw['allowDefaultPrinter'] == true && raw['defaultPrinter'] is String)
+        (raw['defaultPrinter'] as String).trim(),
+    };
+    var printer =
+        (raw['printer'] as String?)?.trim() ??
+        (names.length == 1 ? names.first : '');
+    final list = raw['photoPrinters'];
+    final settings = <PrintJson>[];
+    final seen = <String>{};
+    if (raw.containsKey('photoPrinters')) {
+      if (list is! List) throw StateError('照片打印机配置必须是列表');
+      for (final value in list) {
+        final row = printObject(value, '照片打印机配置无效');
+        final name = (row['printer'] as String?)?.trim() ?? '';
+        final location = (row['location'] as String?)?.trim() ?? '';
+        if (name.isEmpty ||
+            !seen.add(name.toLowerCase()) ||
+            location.length > 40 ||
+            row['highPrintQuality'] is! bool ||
+            row['autoPrint'] is! bool) {
+          throw StateError('照片打印机设置无效');
+        }
+        settings.add({
+          'printer': name,
+          'location': location,
+          'printDpi': _dpi(row['printDpi']),
+          'highPrintQuality': row['highPrintQuality'],
+          'autoPrint': row['autoPrint'],
+        });
+      }
+    }
+    final primary =
+        settings.where((entry) => entry['printer'] == printer).firstOrNull ??
+        settings.firstOrNull;
+    if (list != null) printer = primary?['printer'] as String? ?? '';
+    final command = _command(
+      raw['command'],
+      Platform.isMacOS
+          ? NativePrintDevices.macPrint
+          : NativePrintDevices.windowsPrint,
+    );
+    final nativeWin =
+        Platform.isWindows &&
+        (command.first == '{winPrint}' ||
+            command.join('\u0000') ==
+                _legacyWin('print-image.ps1', [
+                  '-File',
+                  '{file}',
+                  '-Printer',
+                  '{printer}',
+                  '-Copies',
+                  '{copies}',
+                  '-Kind',
+                  '{kind}',
+                ]));
+    final nativeMac =
+        Platform.isMacOS && command.contains('{scriptDir}/print-image-mac.sh');
+    final statusRaw = raw['statusCommand'];
+    final status =
+        Platform.isWindows &&
+            (statusRaw == null &&
+                    (nativeWin || !raw.containsKey('statusCommand')) ||
+                statusRaw is List &&
+                    statusRaw.join('\u0000') ==
+                        _legacyWin('printer-status.ps1', [
+                          '-Printer',
+                          '{printer}',
+                        ]))
+        ? NativePrintDevices.windowsStatus
+        : nativeMac && statusRaw == null
+        ? NativePrintDevices.macStatus
+        : statusRaw == null
+        ? null
+        : _command(statusRaw, []);
+    final quality = raw['highPrintQuality'] ?? false;
+    if (quality is! bool) throw StateError('高画质设置无效');
+    int positive(String key, int defaultValue) {
+      final value = raw[key] ?? defaultValue;
+      if (value is! int || value < 1) throw StateError('$key 必须是正整数');
+      return value;
+    }
+
+    return {
+      'base': api.base,
+      'printer': printer,
+      'printerSelectionRequired':
+          list == null &&
+          printer.isEmpty &&
+          (names.length > 1 || raw['printerSelectionRequired'] == true),
+      if (list != null) 'photoPrinters': settings,
+      'printDpi': primary?['printDpi'] ?? _dpi(raw['printDpi'] ?? 300),
+      'highPrintQuality': primary?['highPrintQuality'] ?? quality,
+      'autoPrintMs': positive('autoPrintMs', 300000),
+      'listRefreshMs': positive('listRefreshMs', 30000),
+      'resultRetries': positive('resultRetries', 5),
+      'printerWatchMaxMs': positive('printerWatchMaxMs', 600000),
+      'printerPollMs': positive('printerPollMs', 2000),
+      'printerSheetSettleMs': positive(
+        'printerSheetSettleMs',
+        min(10000, positive('printerSettleMs', 30000)),
+      ),
+      'command': nativeWin ? NativePrintDevices.windowsPrint : command,
+      'statusCommand': status,
+    };
+  }
+
+  List<String> _command(Object? raw, List<String> initial) {
+    if (raw == null) return initial;
+    if (raw is! List ||
+        raw.isEmpty ||
+        raw.any((part) => part is! String || part.isEmpty)) {
+      throw StateError('打印命令无效');
+    }
+    return raw.cast<String>();
+  }
+
+  String _legacyWin(String script, List<String> args) => [
+    'powershell',
+    '-NoProfile',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    '{scriptDir}/$script',
+    ...args,
+  ].join('\u0000');
+
+  Future<void> _persist(PrintJson values) async {
+    _settings(values);
+    final clean = {...values}..remove('token');
+    // Node requires an explicit command when an authorization is first saved by Dart.
+    clean.putIfAbsent(
+      'command',
+      () => Platform.isMacOS
+          ? NativePrintDevices.macPrint
+          : _legacyWin('print-image.ps1', [
+              '-File',
+              '{file}',
+              '-Printer',
+              '{printer}',
+              '-Copies',
+              '{copies}',
+              '-Kind',
+              '{kind}',
+            ]).split('\u0000'),
+    );
+    clean['scenicProfiles'] = [
+      for (final raw in clean['scenicProfiles'] as List? ?? [])
+        {...raw as PrintJson}..remove('token'),
+    ];
+    await configFile.parent.create(recursive: true);
+    await savePrintJson(configFile, clean);
+    await _apply(clean);
+    _schedule();
+  }
+
+  Future<PrintJson> _bound(String id, String token, String scenic) async {
+    final me = printObject(await _json('/me', token: token), '打印授权响应不完整');
+    if (printId(me['scenicId']) != scenic) throw StateError('打印授权景区不一致');
+    return {
+      'id': id,
+      'scenicIds': [scenic],
+      'scenicName': me['scenicName'] ?? '',
+      'scenicCode': me['scenicCode'] ?? '',
+    };
+  }
+
+  Future<PrintJson> _install(PrintJson args) async {
+    _assertCanSwitch();
+    final id = args['id'], token = args['token'];
+    final scenic = printId(args['scenicId']);
+    if (id is! String ||
+        !_profileId.hasMatch(id) ||
+        token is! String ||
+        !_deviceToken.hasMatch(token)) {
+      throw StateError('打印设备凭据无效');
+    }
+    if (_personnel != null && _personnel!['scenicId'] != scenic) {
+      throw StateError('打印授权不属于当前工作景区');
+    }
+    final entry = await _bound(id, token, scenic);
+    _tokens[id] = token;
+    await _persist({
+      ..._raw,
+      'base': api.base,
+      'autoPrint': false,
+      'activeScenicProfileId': id,
+      'scenicProfiles': [
+        ..._profiles.where(
+          (row) =>
+              row['id'] != id && !(row['scenicIds'] as List).contains(scenic),
+        ),
+        entry,
+      ],
+    });
+    _refreshLater();
+    return snapshot();
+  }
+
+  void _assertCanSwitch() {
+    if (_auto || _busy) throw StateError('请关闭自动打印并等待当前任务完成');
+  }
+
+  Future<PrintJson> _activate(PrintJson args) async {
+    _assertCanSwitch();
+    final id = args['id'];
+    final profile = _allowed(_profiles)
+        .where((row) => row['id'] == id)
+        .firstOrNull;
+    if (profile == null) throw StateError('景区档案不存在或不属于当前景区');
+    final ids = profile['scenicIds'] as List;
+    final scenic = (_personnel?['scenicId'] ?? ids.firstOrNull) as String?;
+    if (scenic == null) throw StateError('景区档案缺少授权景区');
+    final bound = await _bound(id as String, _tokens[id]!, scenic);
+    await _persist({
+      ..._raw,
+      'activeScenicProfileId': id,
+      'scenicProfiles': [
+        for (final item in _profiles) item['id'] == id ? bound : item,
+      ],
+    });
+    await _refresh(quiet: true);
+    return snapshot();
+  }
+
+  Future<PrintJson> _delete(PrintJson args) async {
+    _assertCanSwitch();
+    final id = args['id'];
+    if (_profiles.length <= 1 || id == _profile?['id']) {
+      throw StateError('无法删除当前或唯一打印档案');
+    }
+    if (!_allowed(_profiles).any((row) => row['id'] == id)) {
+      throw StateError('打印档案不属于当前景区');
+    }
+    await _persist({
+      ..._raw,
+      'scenicProfiles': _profiles.where((row) => row['id'] != id).toList(),
+    });
+    return snapshot();
+  }
+
+  Future<PrintJson> _saveSettings(PrintJson patch) async {
+    final changes = {
+      for (final key in [
+        'printer',
+        'printDpi',
+        'highPrintQuality',
+        'photoPrinters',
+      ])
+        if (patch.containsKey(key)) key: patch[key],
+    };
+    final settings = _settings({..._raw, ...changes});
+    if (changes.containsKey('photoPrinters')) {
+      final available = {
+        ...await devices.list(false),
+        ..._devices.map((row) => row['printer']),
+      };
+      if ((settings['photoPrinters'] as List).any(
+        (row) => !available.contains(row['printer']),
+      )) {
+        throw StateError('所选照片打印机已移除，请刷新并重新选择');
+      }
+    }
+    await _persist({..._raw, ...changes});
+    return snapshot();
+  }
+}

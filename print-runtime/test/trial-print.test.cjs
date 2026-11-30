@@ -206,3 +206,80 @@ test('trialPrintItem：仅缺纸时返回 needConfirm；确认后可送打', asy
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('同一打印进程重检离线队列，更新状态且不送打', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'print-trial-offline-'));
+  const configPath = path.join(directory, 'config.json');
+  const statusFile = path.join(directory, 'status.json');
+  const printedFile = path.join(directory, 'printed.txt');
+  const requestsFile = path.join(directory, 'requests.txt');
+  let downloads = 0;
+  const { server, origin } = await startServer((request, response) => {
+    if (request.url.includes('/preview-files/')) {
+      downloads++;
+      return response.end('cover');
+    }
+    response.statusCode = 404;
+    response.end('no');
+  });
+  let bridge;
+  t.after(() => {
+    bridge?.stop();
+    server.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const readStatus = `
+    const fs = require('node:fs');
+    const [stateFile, requestsFile, printer] = process.argv.slice(1);
+    fs.appendFileSync(requestsFile, printer);
+    const printerStatus = JSON.parse(fs.readFileSync(stateFile, 'utf8'))[printer];
+    if (!printerStatus) process.exit(1);
+    console.log(JSON.stringify({ printer, printerStatus, jobs: [] }));
+  `;
+  const saveStatus = (a, b) => fs.writeFileSync(statusFile, JSON.stringify({ A: a, B: b }));
+  saveStatus('Offline', 'Normal');
+  const seed = normalizeConfig({
+    base: `${origin}/api/operation`,
+    token: 'trial-print-token-xxxxx',
+    scenicIds: ['1'],
+    printer: 'A',
+    photoPrinters: ['A', 'B'].map(printer => ({
+      printer, location: printer === 'A' ? '左侧' : '右侧', printDpi: 300,
+      highPrintQuality: false, autoPrint: false,
+    })),
+    statusCommand: [process.execPath, '-e', readStatus, statusFile, requestsFile, '{printer}'],
+    command: [process.execPath, '-e', "require('node:fs').writeFileSync(process.argv[1], 'ok')", printedFile],
+  }, { configPath, scriptDir: directory, lockDir: directory });
+  saveConfig(seed, configPath);
+  bridge = await createRuntime({ configPath, lockDir: directory, skipLock: true, forceManualStart: true });
+  const item = { kind: 'COVER', fileUrl: '/print-agents/jobs/99/preview-files/COVER/166' };
+
+  await assert.rejects(bridge.trialPrintItem(item), error =>
+    error.offlinePrinter === 'A' && error.message.includes('离线'));
+  await bridge.refreshPrinterStatus('B');
+  assert.deepEqual(bridge.snapshot().state.printerStates.map(row => row.status), ['offline', 'ready']);
+  assert.equal(downloads, 0);
+  assert.equal(fs.existsSync(printedFile), false);
+
+  saveStatus('Normal', 'Normal');
+  bridge.setPrinterStatusVisible(true);
+  const [ready, sameRead] = await Promise.all([
+    bridge.refreshPrinterStatus('A'), bridge.refreshPrinterStatus('A'),
+  ]);
+  assert.equal(ready.status, 'ready');
+  assert.deepEqual(ready, sameRead);
+  assert.equal(fs.readFileSync(requestsFile, 'utf8').match(/A/g).length, 2);
+  assert.equal(downloads, 0);
+  assert.equal(fs.existsSync(printedFile), false);
+  bridge.setPrinterStatusVisible(false);
+  saveStatus(null, 'Normal');
+  const unreadable = await bridge.refreshPrinterStatus('A');
+  assert.equal(unreadable.status, 'unavailable');
+  assert.equal(unreadable.lastReadAt, ready.lastReadAt);
+  assert.equal(bridge.snapshot().state.printerStates[1].status, 'ready');
+
+  saveStatus('Normal', 'Normal');
+  await bridge.trialPrintItem(item);
+  assert.equal(downloads, 1);
+  assert.equal(fs.readFileSync(printedFile, 'utf8'), 'ok');
+});

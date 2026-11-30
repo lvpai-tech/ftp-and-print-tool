@@ -26,6 +26,8 @@ def run(*args):
 def windows_payload(release, payload, node, node_license):
     if not (release / 'lvpai_ftp_client.exe').is_file():
         raise RuntimeError('release EXE is missing')
+    if not (release / 'lvpai_print_win32.exe').is_file():
+        raise RuntimeError('Win32 print helper is missing')
     for path in sorted(release.rglob('*')):
         relative = path.relative_to(release)
         if relative.parts[0].casefold() == 'print-runtime':
@@ -122,6 +124,7 @@ def main():
             windows_payload(release, payload, args.node, args.node_license)
             if signing:
                 sign_windows(args, payload / 'lvpai_ftp_client.exe')
+                sign_windows(args, payload / 'lvpai_print_win32.exe')
             with zipfile.ZipFile(package, 'w', zipfile.ZIP_DEFLATED) as archive:
                 for path in sorted(payload.rglob('*')):
                     if path.is_file():

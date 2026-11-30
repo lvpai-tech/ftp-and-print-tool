@@ -4,6 +4,7 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { appRoot } = require('./paths');
 const { cancelMacJob } = require('./mac-printer');
+const { windowsPrintHelper, callWindowsPrinter, usesWindowsPrintHelper } = require('./windows-printer');
 
 /**
  * 打印机就绪检查与送打后观察。
@@ -47,6 +48,8 @@ const CUPS_JOB_FAULTS = { ...PRINTER_FAULTS, ...JOB_FAULTS, Unconfirmed: '已转
 
 /** 队列中单个打印作业的已结束状态。 */
 const JOB_DONE = new Set(['Complete', 'Completed', 'Printed']);
+const JOB_IN_PROGRESS = new Set(['Spooling', 'Printing', 'Paused', 'Deleting']);
+let nextReading = 0;
 
 function splitFlags(value) {
   return String(value || '')
@@ -56,14 +59,14 @@ function splitFlags(value) {
 }
 
 function describe(flags, table) {
-  return flags.filter((flag) => table[flag]).map((flag) => table[flag]);
+  return flags.filter(flag => Object.hasOwn(table, flag)).map(flag => table[flag]);
 }
 
 function buildStatusArgs(config, printer, jobId) {
   const scriptDir = config.scriptDir || path.join(appRoot(), 'scripts');
-  const values = { printer, scriptDir, node: process.execPath, jobId: String(jobId ?? '') };
+  const values = { printer, scriptDir, node: process.execPath, winPrint: windowsPrintHelper(), jobId: String(jobId ?? '') };
   return config.statusCommand.map((part) =>
-    part.replace(/\{(printer|scriptDir|node|jobId)\}/g, (_, key) => values[key]),
+    part.replace(/\{(printer|scriptDir|node|winPrint|jobId)\}/g, (_, key) => values[key]),
   );
 }
 
@@ -71,7 +74,28 @@ function buildStatusArgs(config, printer, jobId) {
  * 运行 statusCommand 读取打印机状态。命令失败或输出不是约定JSON时抛错，调用方按未就绪处理。
  * @returns {Promise<{printer:string, printerStatus:string, jobs:Array<{id:number, documentName:string, status:string, submittedAt?:string}>}>}
  */
-function probePrinter(config, printer, jobId) {
+async function probePrinter(config, printer, jobId) {
+  const startedAt = performance.now();
+  const readingId = ++nextReading;
+  const observe = snapshot => {
+    try {
+      config.observePrinter?.(printer, snapshot, readingId, Math.round(performance.now() - startedAt));
+    } catch {
+      // 状态展示和诊断失败时，领单和送打仍按系统队列读数判断。
+    }
+  };
+  let snapshot;
+  try {
+    snapshot = await readPrinter(config, printer, jobId);
+  } catch (error) {
+    observe(null);
+    throw error;
+  }
+  observe(snapshot);
+  return snapshot;
+}
+
+function readPrinter(config, printer, jobId) {
   const args = buildStatusArgs(config, printer, jobId);
   return new Promise((resolve, reject) => {
     const child = spawn(args[0], args.slice(1), {
@@ -81,7 +105,7 @@ function probePrinter(config, printer, jobId) {
     });
     let stdout = '';
     let stderr = '';
-    child.stdout.on('data', (chunk) => {
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
       stdout += chunk;
     });
     child.stderr.on('data', (chunk) => {
@@ -114,6 +138,44 @@ function probePrinter(config, printer, jobId) {
 /** 打印机自身的异常说明；无异常返回空数组。 */
 function printerFaults(snapshot) {
   return describe(splitFlags(snapshot.printerStatus), PRINTER_FAULTS);
+}
+
+function printerQueueBusy(snapshot) {
+  return splitFlags(snapshot.printerStatus).some(flag => PRINTER_BUSY.has(flag))
+    || snapshot.jobs.some(job => {
+      const flags = splitFlags(job.status);
+      return flags.some(flag => JOB_IN_PROGRESS.has(flag))
+        || !flags.some(flag => JOB_DONE.has(flag) || ['Deleted', 'Transferred'].includes(flag));
+    });
+}
+
+function describePrinter(snapshot) {
+  if (!snapshot) {
+    return { status: 'unavailable', reasonCode: 'ReadFailed', reason: '无法读取系统队列状态' };
+  }
+  const flags = splitFlags(snapshot.printerStatus);
+  const faults = printerFaults(snapshot);
+  if (faults.length) {
+    const offline = flags.includes('Offline');
+    return {
+      status: offline ? 'offline' : 'fault',
+      reasonCode: offline ? 'Offline' : flags.find(flag => Object.hasOwn(PRINTER_FAULTS, flag)),
+      reason: faults.join('、'),
+    };
+  }
+  if (printerQueueBusy(snapshot)) {
+    return { status: 'busy', reasonCode: 'QueueBusy', reason: '系统队列忙碌或正在准备' };
+  }
+  if (flags.some(flag => flag === 'Normal' || flag === 'Idle' || flag === 'Ready')) {
+    return { status: 'ready', reasonCode: null, reason: '' };
+  }
+  return { status: 'unavailable', reasonCode: 'UnknownState', reason: '系统队列未报告可识别的状态' };
+}
+
+function reportedPrinterFlags(snapshot) {
+  return splitFlags(snapshot?.printerStatus).filter(flag =>
+    Object.hasOwn(PRINTER_FAULTS, flag) || PRINTER_BUSY.has(flag)
+      || flag === 'Normal' || flag === 'Idle' || flag === 'Ready').join(', ');
 }
 
 /**
@@ -164,8 +226,8 @@ async function watchAfterSubmit(config, printers, sinceMs, options = {}) {
   const maxMs = config.printerWatchMaxMs;
   const pollMs = config.printerPollMs;
   const ignorePaperOut = Boolean(options.ignorePaperOut);
-  const exactJob = options.cupsJobId != null;
-  const jobFaults = exactJob ? CUPS_JOB_FAULTS : JOB_FAULTS;
+  const exactJobId = options.cupsJobId ?? options.windowsJobId;
+  const jobFaults = options.cupsJobId != null ? CUPS_JOB_FAULTS : JOB_FAULTS;
   const startedAt = now();
   const settledSince = new Map();
   const pending = new Set(printers);
@@ -175,12 +237,18 @@ async function watchAfterSubmit(config, printers, sinceMs, options = {}) {
     for (const printer of [...pending]) {
       const snapshot = await probePrinter(config, printer, options.cupsJobId);
       const faults = printerFaults(snapshot);
-      const ours = exactJob
-        ? snapshot.jobs.filter((job) => job.id === options.cupsJobId)
+      if (options.windowsJobId != null && options.documentName && snapshot.jobs.some(
+        (job) => job.id === options.windowsJobId && job.documentName !== options.documentName,
+      )) {
+        throw new Error(`系统作业 ${options.windowsJobId} 的文档名称不匹配：${printer}`);
+      }
+      const ours = exactJobId != null
+        ? snapshot.jobs.filter((job) => job.id === exactJobId
+          && (!options.documentName || job.documentName === options.documentName))
         : snapshot.jobs.filter((job) =>
           options.documentName ? job.documentName === options.documentName
             : String(job.documentName || '').startsWith('lvpai-') && Date.parse(job.submittedAt) >= sinceMs - 5000);
-      if (!exactJob && ours.length === 1 && Number.isInteger(ours[0].id)) options.onJobId?.(ours[0].id);
+      if (exactJobId == null && ours.length === 1 && Number.isInteger(ours[0].id)) options.onJobId?.(ours[0].id);
       for (const job of ours) {
         faults.push(...describe(splitFlags(job.status), jobFaults).map((text) => `作业${text}`));
       }
@@ -188,10 +256,15 @@ async function watchAfterSubmit(config, printers, sinceMs, options = {}) {
       if (blocking.length) {
         throw new Error(`已送打印机后出现异常：${printer}（${[...new Set(blocking)].join('、')}）`);
       }
-      const jobsDone = (!exactJob || ours.length === 1)
-        && ours.every((job) => splitFlags(job.status).some((flag) => JOB_DONE.has(flag)));
+      const jobsDone = (options.cupsJobId == null || ours.length === 1) && ours.every((job) => {
+        const flags = splitFlags(job.status);
+        if (options.windowsJobId != null && flags.some((flag) => JOB_IN_PROGRESS.has(flag))) return false;
+        return flags.some((flag) => JOB_DONE.has(flag) || (options.windowsJobId != null && flag === 'Transferred'));
+      });
       const busy = splitFlags(snapshot.printerStatus).some((flag) => PRINTER_BUSY.has(flag));
-      if (jobsDone && ours.length === 1 && (exactJob || options.documentName)) verified.add(printer);
+      if (jobsDone && ours.length === 1 && (exactJobId != null || options.documentName)
+          && !splitFlags(ours[0].status).includes('Transferred')
+          && splitFlags(ours[0].status).some((flag) => JOB_DONE.has(flag))) verified.add(printer);
       if (!jobsDone || busy) {
         settledSince.delete(printer);
       } else if (!settledSince.has(printer)) {
@@ -203,7 +276,7 @@ async function watchAfterSubmit(config, printers, sinceMs, options = {}) {
     }
     if (!pending.size) return printers.every(printer => verified.has(printer));
     if (now() - startedAt >= maxMs) {
-      const jobLabel = options.cupsJobId == null ? '' : `，CUPS 作业 ${options.cupsJobId}`;
+      const jobLabel = exactJobId == null ? '' : `，${options.cupsJobId == null ? '系统' : 'CUPS'} 作业 ${exactJobId}`;
       throw new Error(`等待打印机完成超时（${Math.round(maxMs / 1000)}秒${jobLabel}）：${[...pending].join('、')}`);
     }
     await wait(pollMs);
@@ -215,24 +288,31 @@ function recoveryQueueState(snapshot, documentName, jobId) {
     && (jobId == null || job.id === jobId));
   if (matches.length !== 1) return matches.length ? 'ACTIVE' : 'UNAVAILABLE';
   const flags = splitFlags(matches[0].status);
+  if (flags.includes('Deleted') || flags.includes('Unconfirmed')) return 'UNAVAILABLE';
+  if (flags.includes('Transferred')) {
+    return flags.some(flag => JOB_IN_PROGRESS.has(flag)) ? 'ACTIVE' : 'UNAVAILABLE';
+  }
   if (flags.some(flag => JOB_DONE.has(flag))) {
     const blocked = printerFaults(snapshot).length || describe(flags, CUPS_JOB_FAULTS).length
       || splitFlags(snapshot.printerStatus).some(flag => PRINTER_BUSY.has(flag));
     return blocked ? 'UNAVAILABLE' : 'DONE';
   }
-  if (flags.includes('Deleted') || flags.includes('Unconfirmed')) return 'UNAVAILABLE';
   return 'ACTIVE';
 }
 
 /**
- * macOS 按 CUPS 作业 ID 取消，Windows 沿用 lvpai-* 过滤。
+ * CUPS 按作业 ID 取消，Win32 同时核对作业 ID 和文档名。
  * 取消失败不覆盖送打后的原始异常。
  */
-async function cancelPendingLvpaiJobs(config, printer, cupsJobId, documentName) {
+async function cancelPendingLvpaiJobs(config, printer, cupsJobId, documentName, windowsJobId) {
   if (!printer || !Array.isArray(config.statusCommand)) return { cancelled: 0 };
   if (cupsJobId != null) {
     const cancelled = await cancelMacJob(printer, cupsJobId).catch(() => false);
     return { cancelled: cancelled ? 1 : 0 };
+  }
+  if (usesWindowsPrintHelper(config.command || [])) {
+    if (!Number.isInteger(windowsJobId) || !documentName) return { cancelled: 0 };
+    return callWindowsPrinter(['cancel', printer, String(windowsJobId), documentName]);
   }
   const platform = config.platform || process.platform;
   if (platform !== 'win32') return { cancelled: 0 };
@@ -270,7 +350,10 @@ async function cancelPendingLvpaiJobs(config, printer, cupsJobId, documentName) 
 module.exports = {
   PRINTER_FAULTS,
   probePrinter,
+  describePrinter,
+  reportedPrinterFlags,
   printerFaults,
+  printerQueueBusy,
   filterPrinterFaults,
   isOnlyPaperOut,
   assertPrinterReady,

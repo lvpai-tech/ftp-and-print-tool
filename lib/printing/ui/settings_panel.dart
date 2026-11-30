@@ -30,7 +30,10 @@ class SettingsPanel extends StatefulWidget {
 class _SettingsPanelState extends State<SettingsPanel> {
   final printForm = GlobalKey<FormState>();
   late final TextEditingController dpi;
+  late final TextEditingController pickupLocation;
   late bool highPrintQuality;
+  bool addingPrinter = false;
+  bool dispatchEnabled = true;
   List<String> printers = [];
   Set<String> epsonL8050Printers = {};
   String? printer;
@@ -81,7 +84,9 @@ class _SettingsPanelState extends State<SettingsPanel> {
           final resolutionText = resolutions.isEmpty
               ? '驱动未公开数值分辨率'
               : '驱动分辨率：${resolutions.join('、').replaceAll(' x ', ' × ')} DPI';
-          final high = capabilities['high'] == true ? '可请求高画质' : '无高画质档';
+          final high = capabilities['high'] == true
+              ? '驱动接受高画质档'
+              : '画质以系统打印首选项为准';
           details = '$details\n$resolutionText · $high';
         }
         setState(() {
@@ -130,13 +135,16 @@ class _SettingsPanelState extends State<SettingsPanel> {
     dpi = TextEditingController(
       text: '${widget.bridge.config['printDpi'] ?? 300}',
     );
+    pickupLocation = TextEditingController();
     highPrintQuality = widget.bridge.config['highPrintQuality'] == true;
+    if (managedPrinters.isNotEmpty && printer != null) selectPrinter(printer!);
     loadPrinters();
   }
 
   @override
   void dispose() {
     dpi.dispose();
+    pickupLocation.dispose();
     super.dispose();
   }
 
@@ -144,17 +152,115 @@ class _SettingsPanelState extends State<SettingsPanel> {
     final name = printer;
     if (name == null) return;
     if (!printForm.currentState!.validate()) return;
-    final saved = await widget.perform('saveConfig', [
-      {
+    final resolution = int.parse(dpi.text.trim(), radix: 10);
+    final manageDevices =
+        addingPrinter ||
+        widget.bridge.config['photoPrinters'] is List ||
+        pickupLocation.text.trim().isNotEmpty;
+    final devices = [...managedPrinters];
+    if (manageDevices) {
+      final device = {
         'printer': name,
-        'printDpi': int.parse(dpi.text.trim(), radix: 10),
-        if (Platform.isWindows) 'highPrintQuality': highPrintQuality,
-      },
+        'location': pickupLocation.text.trim(),
+        'printDpi': resolution,
+        'highPrintQuality': highPrintQuality,
+        'autoPrint': dispatchEnabled,
+      };
+      final index = devices.indexWhere((entry) => entry['printer'] == name);
+      if (index < 0) {
+        devices.add(device);
+      } else {
+        devices[index] = device;
+      }
+    }
+    final saved = await widget.perform('saveConfig', [
+      if (manageDevices)
+        {'photoPrinters': devices}
+      else
+        {
+          'printer': name,
+          'printDpi': resolution,
+          if (Platform.isWindows) 'highPrintQuality': highPrintQuality,
+        },
     ]);
     if (saved && mounted) {
+      setState(() => addingPrinter = false);
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('打印设置已保存')));
     }
+  }
+
+  List<Json> get managedPrinters {
+    final config = widget.bridge.config;
+    final devices = config['photoPrinters'];
+    if (devices is List) {
+      return devices.map((entry) => Json.from(entry as Map)).toList();
+    }
+    final saved = config['printer'];
+    return [
+      if (saved is String && saved.isNotEmpty)
+        {
+          'printer': saved,
+          'location': '',
+          'printDpi': config['printDpi'] ?? 300,
+          'highPrintQuality': config['highPrintQuality'] == true,
+          'autoPrint': true,
+        },
+    ];
+  }
+
+  void selectPrinter(String value) {
+    printer = value;
+    printerStatus = null;
+    final device = managedPrinters
+        .where((entry) => entry['printer'] == value)
+        .firstOrNull;
+    if (device != null) {
+      dpi.text = '${device['printDpi']}';
+      pickupLocation.text = '${device['location']}';
+      dispatchEnabled = device['autoPrint'] == true;
+      highPrintQuality = device['highPrintQuality'] == true;
+    } else if (addingPrinter ||
+        widget.bridge.config['printer'] == null ||
+        widget.bridge.config['printer'] == '') {
+      highPrintQuality = epsonL8050Printers.contains(value);
+    }
+  }
+
+  Future<void> openPrinterPreferences(String name) async {
+    try {
+      await widget.bridge.call('printerPreferences', [name]);
+    } catch (error) {
+      if (!mounted) return;
+      await showAppMessage(
+        context,
+        title: '操作未完成',
+        message: appErrorMessage(error),
+      );
+    }
+  }
+
+  Future<void> removePrinter(String name) async {
+    final devices = managedPrinters
+        .where((entry) => entry['printer'] != name)
+        .toList();
+    final saved = await widget.perform('saveConfig', [
+      {'photoPrinters': devices},
+    ]);
+    if (!saved || !mounted) return;
+    setState(() {
+      addingPrinter = false;
+      printer = null;
+      printerStatus = null;
+      if (devices.isNotEmpty) selectPrinter(devices.first['printer'] as String);
+    });
+  }
+
+  Future<void> setDefaultPrinter() async {
+    if (printer == null) return;
+    await widget.perform('saveConfig', [
+      {'printer': printer},
+    ]);
   }
 
   List<Map<String, dynamic>> get scenicProfiles {
@@ -295,6 +401,39 @@ class _SettingsPanelState extends State<SettingsPanel> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (widget.bridge.canConfigureEngine)
+                      SwitchListTile(
+                        key: const ValueKey('print-engine-switch'),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('使用 Node 打印内核'),
+                        subtitle: Text(
+                          widget.bridge.useNodeEngine ==
+                                  widget.bridge.useNodeOnRestart
+                              ? widget.bridge.useNodeEngine
+                                    ? '当前使用 Node。关闭后重启，切换到 Dart。'
+                                    : '当前使用 Dart。开启后重启，切回 Node。'
+                              : widget.bridge.useNodeOnRestart
+                              ? '已保存。完全退出工作台后重新打开，将使用 Node 内核。'
+                              : '已保存。完全退出工作台后重新打开，将使用 Dart 内核。',
+                        ),
+                        value: widget.bridge.useNodeOnRestart,
+                        onChanged: !widget.bridge.canChangeEngine
+                            ? null
+                            : (value) async {
+                                try {
+                                  await widget.bridge.saveEnginePreference(
+                                    value,
+                                  );
+                                } catch (error) {
+                                  if (!context.mounted) return;
+                                  await showAppMessage(
+                                    context,
+                                    title: '保存打印内核失败',
+                                    message: appErrorMessage(error),
+                                  );
+                                }
+                              },
+                      ),
                     if (!widget.embedded) ...[
                       const Text(
                         '景区档案',
@@ -347,7 +486,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                         ],
                       ),
                       const Text(
-                        '所有景区的开头片和照片都由这台打印机打印，使用 6 寸相纸。',
+                        '启用自动派单的设备可并行打印，每份工单使用同一台 6 寸打印机。',
                         style: TextStyle(color: muted),
                       ),
                       if (printerError != null)
@@ -371,39 +510,102 @@ class _SettingsPanelState extends State<SettingsPanel> {
                           padding: EdgeInsets.only(top: 12),
                           child: Text('旧设置使用了多台打印机，请选择一台并保存。'),
                         ),
+                      if (widget.bridge.config['photoPrinters'] is List)
+                        for (final device in managedPrinters)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            selected:
+                                !addingPrinter && printer == device['printer'],
+                            title: Text('${device['printer']}'),
+                            subtitle: Text(
+                              [
+                                if ('${device['location']}'.isNotEmpty)
+                                  '${device['location']}',
+                                if (device['printer'] ==
+                                    widget.bridge.config['printer'])
+                                  '手动及试印默认',
+                                if ((widget.bridge.state['occupiedPrinters']
+                                            as List? ??
+                                        const [])
+                                    .contains(device['printer']))
+                                  '正在处理',
+                                if (widget
+                                        .bridge
+                                        .state['printerErrors']?[device['printer']]
+                                    case final String error)
+                                  error,
+                                device['autoPrint'] == true
+                                    ? '参与自动派单'
+                                    : '自动派单已停用',
+                              ].join(' · '),
+                            ),
+                            onTap: widget.bridge.busy
+                                ? null
+                                : () => setState(() {
+                                    addingPrinter = false;
+                                    selectPrinter(device['printer'] as String);
+                                  }),
+                            trailing: Wrap(
+                              children: [
+                                if (Platform.isWindows)
+                                  IconButton(
+                                    tooltip: '系统打印首选项 · ${device['printer']}',
+                                    icon: const Icon(Icons.settings_outlined),
+                                    onPressed: () => openPrinterPreferences(
+                                      device['printer'] as String,
+                                    ),
+                                  ),
+                                IconButton(
+                                  tooltip: '移出工作台 · ${device['printer']}',
+                                  icon: const Icon(Icons.remove_circle_outline),
+                                  onPressed: widget.bridge.busy
+                                      ? null
+                                      : () => removePrinter(
+                                          device['printer'] as String,
+                                        ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: widget.bridge.busy || loadingPrinters
+                              ? null
+                              : () => setState(() {
+                                  addingPrinter = true;
+                                  printer = null;
+                                  printerStatus = null;
+                                  pickupLocation.clear();
+                                  dpi.text = '300';
+                                  dispatchEnabled = true;
+                                }),
+                          icon: const Icon(Icons.add),
+                          label: const Text('添加打印机'),
+                        ),
+                      ),
                       const SizedBox(height: 16),
                       _PrinterDropdown(
                         value: printer,
-                        options: {...printers, ?printer}.toList(),
+                        options: addingPrinter
+                            ? printers
+                                  .where(
+                                    (name) => !managedPrinters.any(
+                                      (entry) => entry['printer'] == name,
+                                    ),
+                                  )
+                                  .toList()
+                            : widget.bridge.config['photoPrinters'] is List
+                            ? managedPrinters
+                                  .map((entry) => entry['printer'] as String)
+                                  .toList()
+                            : {...printers, ?printer}.toList(),
                         enabled: !widget.bridge.busy && !checkingPrinters,
-                        onChanged: (value) => setState(() {
-                          final savedPrinter = widget.bridge.config['printer'];
-                          if (value != printer &&
-                              (savedPrinter == null || savedPrinter == '')) {
-                            highPrintQuality = epsonL8050Printers.contains(
-                              value,
-                            );
-                          }
-                          printer = value;
-                          printerStatus = null;
-                        }),
+                        onChanged: (value) =>
+                            setState(() => selectPrinter(value)),
                         onOpenPreferences: widget.bridge.busy || printer == null
                             ? null
-                            : () async {
-                                try {
-                                  await widget.bridge.call(
-                                    'printerPreferences',
-                                    [printer],
-                                  );
-                                } catch (e) {
-                                  if (!context.mounted) return;
-                                  await showAppMessage(
-                                    context,
-                                    title: '操作未完成',
-                                    message: appErrorMessage(e),
-                                  );
-                                }
-                              },
+                            : () => openPrinterPreferences(printer!),
                       ),
                       const SizedBox(height: 24),
                       Align(
@@ -434,29 +636,72 @@ class _SettingsPanelState extends State<SettingsPanel> {
                       const SizedBox(height: 12),
                       Form(
                         key: printForm,
-                        child: TextFormField(
-                          key: const ValueKey('print-dpi-field'),
-                          controller: dpi,
-                          enabled: !widget.bridge.busy,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: '送打位图分辨率',
-                            suffixText: 'DPI',
-                          ),
-                          validator: (value) {
-                            final number = int.tryParse(
-                              value?.trim() ?? '',
-                              radix: 10,
-                            );
-                            if (number == null ||
-                                number < 72 ||
-                                number > 1200) {
-                              return '请输入 72–1200 之间的整数';
-                            }
-                            return null;
-                          },
+                        child: Column(
+                          children: [
+                            TextFormField(
+                              controller: pickupLocation,
+                              enabled: !widget.bridge.busy && printer != null,
+                              maxLength: 40,
+                              decoration: const InputDecoration(
+                                labelText: '取片位置',
+                              ),
+                              validator: (value) =>
+                                  (addingPrinter ||
+                                          widget.bridge.config['photoPrinters']
+                                              is List) &&
+                                      value?.trim().isNotEmpty != true
+                                  ? '请输入取片位置'
+                                  : null,
+                            ),
+                            TextFormField(
+                              key: const ValueKey('print-dpi-field'),
+                              controller: dpi,
+                              enabled: !widget.bridge.busy,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                labelText: '送打位图分辨率',
+                                suffixText: 'DPI',
+                              ),
+                              validator: (value) {
+                                final number = int.tryParse(
+                                  value?.trim() ?? '',
+                                  radix: 10,
+                                );
+                                if (number == null ||
+                                    number < 72 ||
+                                    number > 1200) {
+                                  return '请输入 72–1200 之间的整数';
+                                }
+                                return null;
+                              },
+                            ),
+                          ],
                         ),
                       ),
+                      if (addingPrinter ||
+                          widget.bridge.config['photoPrinters'] is List)
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('参与自动派单'),
+                          value: dispatchEnabled,
+                          onChanged: widget.bridge.busy || printer == null
+                              ? null
+                              : (value) =>
+                                    setState(() => dispatchEnabled = value),
+                        ),
+                      if (!addingPrinter &&
+                          widget.bridge.config['photoPrinters'] is List &&
+                          printer != null &&
+                          printer != widget.bridge.config['printer'])
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton(
+                            onPressed: widget.bridge.busy
+                                ? null
+                                : setDefaultPrinter,
+                            child: const Text('设为手动及试印默认'),
+                          ),
+                        ),
                       const SizedBox(height: 8),
                       const Text(
                         '默认 300 DPI。驱动决定实际输出分辨率。',

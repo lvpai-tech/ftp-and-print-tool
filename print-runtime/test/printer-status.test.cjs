@@ -14,6 +14,7 @@ const { normalizeConfig } = require('../src/config');
 const { runOnce } = require('../src/agent');
 const { createScheduler } = require('../src/scheduler');
 const { createHistory } = require('../src/history');
+const { watchAfterSubmit, recoveryQueueState } = require('../src/printer-status');
 
 function startServer(handler) {
   return new Promise((resolve) => {
@@ -391,8 +392,31 @@ test('CUPS 送打返回编号后才跟踪并增加进度，缺编号需要核对
 test('Windows 默认启用状态检查，自定义 macOS 命令保留显式配置', () => {
   const base = { base: 'http://127.0.0.1:1/api/operation', token: 't', command: ['x'] };
   const win = normalizeConfig(base, { platform: 'win32' });
-  assert.match(win.statusCommand.join(' '), /printer-status\.ps1 -Printer \{printer\}/);
+  assert.deepEqual(win.statusCommand, ['{winPrint}', 'status', '{printer}']);
   assert.equal(normalizeConfig(base, { platform: 'darwin' }).statusCommand, null);
   assert.equal(normalizeConfig({ ...base, statusCommand: null }, { platform: 'win32' }).statusCommand, null);
   assert.throws(() => normalizeConfig({ ...base, statusCommand: 'ps' }), /statusCommand必须是/);
+});
+
+test('Win32 逐张核对编号和文档名，正在转交的作业不能结束观察', async () => {
+  const env = setup([
+    { printer: 'Normal', jobs: ['PaperOut', 'Transferred, Printing'] },
+    { printer: 'Normal', jobs: ['PaperOut', 'Printed'] },
+  ]);
+  const documentName = 'lvpai-SIZE_6';
+  const options = { windowsJobId: 2, documentName, settleMs: 0 };
+  try {
+    const config = makeConfig('http://127.0.0.1', env);
+    assert.equal(await watchAfterSubmit(config, [config.printer], Date.now(), options), true);
+    assert.equal(lines(env.directory, 'probes.log').length, 2);
+    await assert.rejects(watchAfterSubmit(config, [config.printer], Date.now(), {
+      ...options, documentName: 'lvpai-unrelated',
+    }), /系统作业 2 的文档名称不匹配/);
+    const snapshot = { printerStatus: 'Normal', jobs: [{ id: 2, documentName, status: 'Transferred' }] };
+    assert.equal(recoveryQueueState(snapshot, documentName, 2), 'UNAVAILABLE');
+    snapshot.jobs[0].status = 'Transferred, Printing';
+    assert.equal(recoveryQueueState(snapshot, documentName, 2), 'ACTIVE');
+  } finally {
+    fs.rmSync(env.directory, { recursive: true, force: true });
+  }
 });

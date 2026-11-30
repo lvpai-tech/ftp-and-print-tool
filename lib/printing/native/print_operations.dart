@@ -1,0 +1,564 @@
+part of 'print_runtime.dart';
+
+Future<void> _writePrintZip(Archive archive, String target) =>
+    Isolate.run(() async {
+      final bytes = ZipEncoder().encode(archive, level: 0);
+      final temp = File('$target.${printUuid()}.tmp');
+      try {
+        await temp.writeAsBytes(bytes, flush: true);
+        await temp.rename(target);
+      } finally {
+        if (await temp.exists()) await temp.delete();
+      }
+    });
+
+extension _PrintOperations on NativePrintRuntime {
+  List<PrintJson> get _devices =>
+      _photoPrinters ??
+      [
+        if (_printer.isNotEmpty)
+          {
+            'printer': _printer,
+            'location': '',
+            'autoPrint': true,
+            'printDpi': _config['printDpi'],
+            'highPrintQuality': _config['highPrintQuality'],
+          },
+      ];
+
+  bool _matchesDates(PrintJson row) {
+    if (_query['printStatus'] != 'UNPRINTED') return false;
+    final from = DateTime.tryParse('${_query['createdFrom']}');
+    final to = DateTime.tryParse('${_query['createdTo']}');
+    if (from == null && to == null) return true;
+    final date = DateTime.tryParse('${row['createdAt']}');
+    return date != null &&
+        (from == null || !date.isBefore(from)) &&
+        (to == null || !date.isAfter(to));
+  }
+
+  void _clearPage() {
+    _page = {
+      'list': [],
+      'total': 0,
+      'pageNum': _query['pageNum'],
+      'pageSize': _query['pageSize'],
+    };
+    _issues = null;
+    _listError = _issuesError = '';
+  }
+
+  void _track(Future<dynamic> future) {
+    _reads.add(future);
+    unawaited(
+      future
+          .then<void>((_) {}, onError: (Object _) {})
+          .whenComplete(() => _reads.remove(future)),
+    );
+  }
+
+  void _refreshLater() {
+    if (_configured && !_locked && !_closed) _track(_refresh(quiet: true));
+  }
+
+  void _schedule() {
+    _listTimer?.cancel();
+    if (!_configured || _locked || _closed) return;
+    _listTimer = Timer.periodic(Duration(milliseconds: _ms('listRefreshMs')), (
+      _,
+    ) {
+      if (!_listing) _refreshLater();
+    });
+    _scheduleAuto();
+    _scheduleMonitor();
+  }
+
+  Map<String, String> _pageParams(PrintJson query) => {
+    'pageNum': '${query['pageNum']}',
+    'pageSize': '${query['pageSize']}',
+    if ('${query['createdFrom']}'.isNotEmpty)
+      'createdFrom': '${query['createdFrom']}',
+    if ('${query['createdTo']}'.isNotEmpty)
+      'createdTo': '${query['createdTo']}',
+  };
+
+  Future<void> _queryJobs(PrintJson patch) async {
+    final status = '${patch['printStatus'] ?? _query['printStatus']}'
+        .toUpperCase();
+    if (!const {
+      'ALL',
+      'PRINTED',
+      'UNPRINTED',
+      'FAILED',
+      'GENERATING',
+    }.contains(status)) {
+      throw StateError('打印状态筛选无效');
+    }
+    int number(String key, int upper) =>
+        (int.tryParse('${patch[key] ?? _query[key]}') ?? 1).clamp(1, upper);
+    final next = {
+      ..._query,
+      'printStatus': status,
+      'pageNum': number('pageNum', 0x7fffffff),
+      'pageSize': number('pageSize', 100),
+      'issuePage': number('issuePage', 0x7fffffff),
+      for (final key in ['createdFrom', 'createdTo'])
+        if (patch.containsKey(key)) key: '${patch[key] ?? ''}',
+    };
+    final changed = next.entries.any(
+      (entry) => _query[entry.key] != entry.value,
+    );
+    _query = next;
+    if (changed) _clearPage();
+    await _refresh();
+  }
+
+  Future<PrintJson> _fetchPage(
+    PrintJson query,
+    String status,
+    String token,
+  ) async {
+    final params = _pageParams(query);
+    final generating = status == 'GENERATING';
+    if (!generating) params['printStatus'] = status;
+    final route = generating ? '/generating' : '/jobs';
+    final page = printObject(
+      await _json('$route?${Uri(queryParameters: params).query}', token: token),
+      '打印任务列表响应不完整',
+    );
+    if (page['list'] is! List ||
+        page['total'] is! int ||
+        page['pageNum'] is! int ||
+        page['pageSize'] is! int ||
+        (page['list'] as List).any(
+          (row) =>
+              row is! PrintJson ||
+              (generating &&
+                  (row['receiptId'] is! String ||
+                      DateTime.tryParse('${row['submittedAt']}') == null)),
+        )) {
+      throw StateError('打印任务列表响应不完整');
+    }
+    return page;
+  }
+
+  Future<void> _refresh({bool quiet = false}) async {
+    if (!_configured || _locked || _closed) return;
+    final version = ++_queryVersion;
+    final query = _query;
+    final token = _token;
+    final store = _store;
+    final status = query['printStatus'] as String;
+    _listing = true;
+    _emit();
+    final exceptions = _refreshIssues(version, query, token);
+    try {
+      final page = await _fetchPage(query, status, token);
+      if (version != _queryVersion) return;
+      final rows = <PrintJson>[];
+      for (final entry in (page['list'] as List).cast<PrintJson>()) {
+        final locations = entry['status'] == 'PRINTED'
+            ? await store?.locations(printId(entry['id']), entry['attempt'])
+            : null;
+        rows.add({
+          ...entry,
+          if (locations != null && locations.isNotEmpty)
+            'pickupLocations': locations,
+        });
+      }
+      if (version != _queryVersion) return;
+      _page = {...page, 'list': rows};
+      _listError = '';
+    } catch (error) {
+      if (version != _queryVersion) return;
+      _listError = '$error';
+      _log(_listError, 'error');
+      if (!quiet) rethrow;
+    } finally {
+      await exceptions;
+      if (version == _queryVersion) {
+        _listing = false;
+        _startReconcile();
+        _emit();
+      }
+    }
+  }
+
+  Future<void> _refreshIssues(
+    int version,
+    PrintJson query,
+    String token,
+  ) async {
+    if (query['printStatus'] != 'UNPRINTED') return;
+    try {
+      final params = {...query, 'pageNum': query['issuePage'], 'pageSize': 10};
+      var page = await _fetchPage(params, 'EXCEPTIONS', token);
+      final last = max(1, ((page['total'] as int) / 10).ceil());
+      if (version != _queryVersion) return;
+      if ((params['pageNum'] as int) > last) {
+        page = await _fetchPage(
+          {...params, 'pageNum': last},
+          'EXCEPTIONS',
+          token,
+        );
+      }
+      if (version != _queryVersion) return;
+      _query['issuePage'] = page['pageNum'];
+      _issues = page;
+      _issuesError = '';
+    } catch (error) {
+      if (version == _queryVersion) _issuesError = '$error';
+    }
+  }
+
+  Future<PrintJson> _preview(String id) async {
+    final raw = printObject(await _json('/jobs/$id/preview'), '任务预览响应不完整');
+    if (printId(raw['id']) != id || raw['items'] is! List) {
+      throw StateError('任务预览响应不完整');
+    }
+    return {
+      'id': id,
+      'items': [
+        for (final (index, item)
+            in (raw['items'] as List).cast<PrintJson>().indexed)
+          {
+            ...item,
+            'index': index + 1,
+            'copies': item['copies'] ?? 1,
+            'label': item['label'] ?? item['kind'],
+          },
+      ],
+    };
+  }
+
+  static final _previewRoute = RegExp(
+    r'^/print-agents/jobs/[1-9]\d*/preview-files/',
+  );
+  static final _thumbnailRoute = RegExp(
+    r'^/print-agents/generating/[1-9]\d*/original-thumbnails/[1-9]\d*$',
+  );
+
+  Future<PrintJson> _previewImage(String url) async {
+    final uri = Uri.parse(url);
+    if (!_previewRoute.hasMatch(uri.path) &&
+        !_thumbnailRoute.hasMatch(uri.path)) {
+      throw StateError('预览地址无效');
+    }
+    final thumb = uri.queryParameters['thumbnail'] == 'true';
+    final detail = uri.queryParameters['preview'] == 'true';
+    final route = _previewRoute.hasMatch(uri.path) && (thumb || detail)
+        ? '${uri.path.replaceFirst('/preview-files/', '/preview-thumbnails/')}?width=${thumb ? 160 : 1200}'
+        : url;
+    final response = await api.image(_token, route);
+    return {
+      'contentType': response.mime,
+      'dataUrl': 'data:${response.mime};base64,${base64Encode(response.bytes)}',
+    };
+  }
+
+  Future<PrintJson> _zip(String id, String target) async {
+    if (!p.isAbsolute(target) || p.extension(target).toLowerCase() != '.zip') {
+      throw StateError('请选择 ZIP 保存路径');
+    }
+    final preview = await _preview(id);
+    final items = (preview['items'] as List).cast<PrintJson>();
+    if (items.isEmpty ||
+        items.any(
+          (item) =>
+              item['fileUrl'] is! String ||
+              !_previewRoute.hasMatch(item['fileUrl'] as String),
+        )) {
+      throw StateError('没有可下载的完整工单预览清单');
+    }
+    final token = _token;
+    final archive = Archive();
+    final deadline = Stopwatch()..start();
+    var completed = 0;
+    onZipProgress(0, items.length, false);
+    for (var i = 0; i < items.length; i += 3) {
+      final files = await Future.wait(
+        items.skip(i).take(3).map((item) async {
+          final image = await api.image(token, item['fileUrl'] as String);
+          final kind = '${item['kind']}'.replaceAll(
+            RegExp(r'[^\w\u4e00-\u9fff-]+'),
+            '_',
+          );
+          final ext = _extension(image.mime);
+          completed++;
+          if (deadline.elapsed < const Duration(minutes: 2)) {
+            onZipProgress(completed, items.length, false);
+          }
+          return ArchiveFile.noCompress(
+            '${'${item['index']}'.padLeft(2, '0')}-$kind$ext',
+            image.bytes.length,
+            image.bytes,
+          );
+        }),
+      ).timeout(const Duration(minutes: 2) - deadline.elapsed);
+      for (final file in files) {
+        archive.addFile(file);
+      }
+    }
+    onZipProgress(completed, items.length, true);
+    await _writePrintZip(archive, target);
+    return {'jobId': id, 'count': items.length, 'path': target};
+  }
+
+  String _extension(String mime) => switch (mime) {
+    'image/png' => '.png',
+    'image/webp' => '.webp',
+    _ => '.jpg',
+  };
+
+  Future<dynamic> _batch(String method, List<dynamic> args) {
+    const routes = {
+      'listBatchStations': ('', '', 0, 0, -1),
+      'listPhotoBatches': ('', 'query', 1, 0, -1),
+      'correctPhotoBatch': ('/corrections', 'station', 2, 0, 1),
+      'previewPhotoBatchSplit': ('/split-preview', 'query', 1, 0, -1),
+      'savePhotoBatchSplit': ('/splits', 'query', 2, 0, 1),
+      'movePhotoBatchPhoto': ('/moves', 'query', 2, 0, 1),
+      'removePhotoBatch': ('/removals', 'query', 2, 0, 1),
+      'getBatchPhotoCapture': ('/capture', 'photo', 2, 0, -1),
+      'removeBatchPhoto': ('/removals', 'photo', 3, 0, 2),
+    };
+    final route = routes[method];
+    if (route == null) throw StateError('不支持的打印操作');
+    final (suffix, type, scopeIndex, stationIndex, bodyIndex) = route;
+    final scope = args.elementAtOrNull(scopeIndex);
+    var token = _token;
+    if (scope != null) {
+      final requested = printObject(scope, '打印档案无效');
+      if (_personnel != null &&
+          requested['scenicId'] != _personnel!['scenicId']) {
+        throw StateError('机位不属于当前工作景区');
+      }
+      final profile = _allowed(_profiles)
+          .where((row) => row['id'] == requested['profileId'])
+          .firstOrNull;
+      if (profile == null ||
+          (requested['scenicId'] != null &&
+              !(profile['scenicIds'] as List).contains(
+                requested['scenicId'],
+              ))) {
+        throw StateError('机位所属景区的打印档案已变更，请重新打开取片批次');
+      }
+      token = _tokens[profile['id']]!;
+    }
+    const prefix = '/photo-batches/stations';
+    if (type.isEmpty) return _json(prefix, token: token);
+    final station = args[stationIndex];
+    final query = type == 'query' ? printObject(station, '批次时间范围无效') : null;
+    final id = printId(query == null ? station : query['stationId']);
+    final photo = type == 'photo' ? '/photos/${printId(args[1])}' : '';
+    final parameters = query == null
+        ? ''
+        : '?${Uri(queryParameters: {
+            for (final key in [
+              'from',
+              'to',
+              if (method == 'previewPhotoBatchSplit') ...['beforePhotoId', 'afterPhotoId'],
+            ]) key: query[key] as String,
+          }).query}';
+    return _json(
+      '$prefix/$id$photo$suffix$parameters',
+      token: token,
+      post: bodyIndex >= 0,
+      body: bodyIndex >= 0 ? args[bodyIndex] : null,
+      seconds:
+          const {
+            'correctPhotoBatch',
+            'savePhotoBatchSplit',
+            'removePhotoBatch',
+          }.contains(method)
+          ? 120
+          : 30,
+    );
+  }
+
+  void _scheduleMonitor() {
+    _monitorTimer?.cancel();
+    if (_closed ||
+        _locked ||
+        !_configured ||
+        _config['statusCommand'] == null ||
+        (!_auto && !_visible)) {
+      return;
+    }
+    void refresh() {
+      if (_mutating || _locked || _closed) return;
+      for (final device in _devices) {
+        final printer = device['printer'] as String;
+        if (_printing.containsKey(printer) ||
+            (!_visible && device['autoPrint'] != true)) {
+          continue;
+        }
+        _track(_probe(printer));
+      }
+    }
+
+    _monitorTimer = Timer.periodic(
+      Duration(seconds: _visible ? 5 : 15),
+      (_) => refresh(),
+    );
+    refresh();
+  }
+
+  Future<PrintJson> _probe(String printer, {bool manual = false}) {
+    if (!_devices.any((device) => device['printer'] == printer) ||
+        _config['statusCommand'] == null) {
+      throw StateError('当前打印档案未配置该队列的状态检查');
+    }
+    final existing = _probing[printer];
+    if (existing != null) return existing;
+    final config = _config;
+    final watch = Stopwatch()..start();
+    final future =
+        (() async {
+          PrintJson? raw;
+          try {
+            raw = await devices.probe(config, printer);
+          } catch (_) {}
+          if (_config != config || _closed || _locked) {
+            throw StateError('打印配置已变更，请重新检测');
+          }
+          final before = _printerStates[printer];
+          final description = NativePrintDevices.describe(raw);
+          final now = DateTime.now().millisecondsSinceEpoch;
+          final reading = {
+            'printer': printer,
+            'location': _devices.firstWhere(
+              (device) => device['printer'] == printer,
+            )['location'],
+            'profileId': _profile?['id'],
+            ...description,
+            'checkedAt': now,
+            'lastReadAt': raw != null ? now : before?['lastReadAt'],
+            'elapsedMs': watch.elapsedMilliseconds,
+            'reportedFlags': raw?['printerStatus'] ?? '',
+            'driver': raw?['driver'] ?? before?['driver'],
+            'portType': raw?['portType'] ?? before?['portType'],
+          };
+          _printerStates[printer] = reading;
+          final changed =
+              before?['status'] != reading['status'] ||
+              before?['reasonCode'] != reading['reasonCode'];
+          if (changed || manual) {
+            await _writeDiagnostic(reading, manual ? '手动重检' : '状态变化');
+          }
+          if (_auto &&
+              reading['status'] == 'ready' &&
+              const {'offline', 'fault'}.contains(before?['status'])) {
+            final retry = _retryAutoPrinter;
+            if (retry == null) {
+              _wakeAuto();
+            } else {
+              retry(printer);
+            }
+            await _writeDiagnostic(reading, '恢复派单检查');
+          }
+          _emit();
+          return reading;
+        })().whenComplete(() {
+          _probing.remove(printer);
+        });
+    _probing[printer] = future;
+    return future;
+  }
+
+  Directory get _diagnosticDirectory =>
+      Directory(p.join(runtime.path, 'printer-diagnostics'));
+  List<File> _diagnosticFiles() => !_diagnosticDirectory.existsSync()
+      ? []
+      : (_diagnosticDirectory
+            .listSync(followLinks: false)
+            .whereType<File>()
+            .where(
+              (file) =>
+                  RegExp(r'^\d{4}-\d{2}-\d{2}-\d{16}\.ndjson$')
+                      .hasMatch(p.basename(file.path)),
+            )
+            .toList()
+          ..sort((a, b) => a.path.compareTo(b.path)));
+
+  Future<void> _writeDiagnostic(PrintJson reading, String action) async {
+    try {
+      final now = DateTime.now().toUtc();
+      final day = now.toIso8601String().substring(0, 10);
+      final cutoff = now
+          .subtract(const Duration(days: 7))
+          .toIso8601String()
+          .substring(0, 10);
+      final directory = _diagnosticDirectory..createSync(recursive: true);
+      final files = _diagnosticFiles();
+      final line =
+          '\n${jsonEncode({
+            'at': now.toIso8601String(),
+            'action': action,
+            'adapter': 'Dart',
+            for (final key in ['printer', 'status', 'reasonCode', 'reportedFlags', 'driver', 'portType']) key: '${reading[key] ?? ''}'.replaceAll(RegExp(r'[\x00-\x1f\x7f]'), ' ').split('').take(160).join(),
+            'elapsedMs': reading['elapsedMs'],
+          })}\n';
+      final size = utf8.encode(line).length;
+      var total = files.fold(size, (sum, file) => sum + file.lengthSync());
+      while (files.isNotEmpty &&
+          (p.basename(files.first.path).substring(0, 10).compareTo(cutoff) <
+                  0 ||
+              total > 5 * 1024 * 1024)) {
+        final old = files.removeAt(0);
+        total -= old.lengthSync();
+        old.deleteSync();
+      }
+      final latest = files.lastOrNull;
+      final file =
+          latest != null &&
+              p.basename(latest.path).startsWith(day) &&
+              latest.lengthSync() + size <= 256 * 1024
+          ? latest
+          : File(
+              p.join(
+                directory.path,
+                '$day-${now.microsecondsSinceEpoch.toString().padLeft(16, '0')}.ndjson',
+              ),
+            );
+      file.writeAsStringSync(line, mode: FileMode.append);
+    } catch (_) {
+      _log('写入打印机诊断失败', 'warn');
+    }
+  }
+
+  String _diagnostics() {
+    final lines = <String>[
+      '生成于 ${DateTime.now().toUtc().toIso8601String()} · 自动打印${_auto ? '开启' : '关闭'}',
+    ];
+    String format(PrintJson row) =>
+        '${row['at'] ?? ''} 打印机「${row['printer']}」${row['action'] ?? '当前状态'}：${row['status']} ${row['reportedFlags'] ?? ''}';
+    lines.addAll(_printerStates.values.map(format));
+    final names = _devices.map((row) => row['printer']).toSet();
+    final cutoff = DateTime.now().subtract(const Duration(days: 7));
+    final recent = <String>[];
+    try {
+      for (final file in _diagnosticFiles().reversed) {
+        for (final line in file.readAsLinesSync().reversed.where(
+          (line) => line.isNotEmpty && line.length < 4096,
+        )) {
+          try {
+            final row = jsonDecode(line);
+            if (row is PrintJson &&
+                names.contains(row['printer']) &&
+                (DateTime.tryParse('${row['at']}')?.isAfter(cutoff) ?? false)) {
+              recent.add(format(row));
+            }
+          } on FormatException {
+            continue;
+          }
+          if (recent.length >= 100) break;
+        }
+        if (recent.length >= 100) break;
+      }
+    } catch (_) {
+      lines.add('历史诊断读取失败');
+    }
+    return [...lines, ...recent.reversed].join('\n');
+  }
+}

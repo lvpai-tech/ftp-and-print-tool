@@ -127,6 +127,7 @@ class ControlledBridge extends PrintBridge {
 class GeneratingQueueBridge extends ControlledBridge {
   bool pending = true;
   bool hasDetails = true;
+  String generationStatus = 'GENERATING';
   static const thumbnailBase =
       '/print-agents/generating/9007199254740994/original-thumbnails';
 
@@ -149,6 +150,15 @@ class GeneratingQueueBridge extends ControlledBridge {
                       'cardTail': '3893',
                       'submittedAt': '2026-11-21T01:20:00Z',
                       if (hasDetails) ...{
+                        'generationProgress': {
+                          'status': generationStatus,
+                          'completed': 5,
+                          'expected': 6,
+                          'issues': [
+                            if (generationStatus == 'UNKNOWN')
+                              '第 1 张 · 如幻未查到任务，需人工核对',
+                          ],
+                        },
                         'originalPhotoCount': 4,
                         'originalThumbnailUrls': [
                           '$thumbnailBase/101',
@@ -165,6 +175,43 @@ class GeneratingQueueBridge extends ControlledBridge {
               }
             : printPage,
       };
+    }
+    return super.call(method, args);
+  }
+}
+
+class OfflineTrialBridge extends ControlledBridge {
+  OfflineTrialBridge() {
+    setStatus('offline');
+  }
+
+  void setStatus(String status) {
+    snapshot['state'] = {
+      ...state,
+      'printerStates': <Json>[
+        {'printer': 'Epson', 'status': status},
+      ],
+    };
+    notifyListeners();
+  }
+
+  @override
+  Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
+    if (method == 'trialPrintItem') {
+      calls.add(method);
+      return printerStates.single['status'] == 'ready'
+          ? {'skipped': false}
+          : {'offlinePrinter': 'Epson', 'message': '打印机未就绪：Epson（离线）'};
+    }
+    if (method == 'refreshPrinterStatus') {
+      calls.add(method);
+      arguments[method] = args;
+      setStatus('ready');
+      return printerStates.single;
+    }
+    if (method == 'readPrinterDiagnostics') {
+      calls.add(method);
+      return 'Epson · WSD · 离线';
     }
     return super.call(method, args);
   }
@@ -205,6 +252,77 @@ Future<void> openCurrentPrintLocation(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('试印离线弹窗可只读重检，恢复后由用户重新试印', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = OfflineTrialBridge();
+    addTearDown(bridge.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Workstation(bridge: bridge, embedded: true, onBack: () {}),
+      ),
+    );
+    await openCurrentPrintLocation(tester);
+    expect(find.text('Epson · 离线'), findsOneWidget);
+    await tester.tap(find.byTooltip('查看照片'));
+    await tester.pumpAndSettle();
+    final trial = find.text('试打印当前张（实际出纸）');
+    await tester.tap(trial);
+    await tester.pumpAndSettle();
+    expect(find.text('打印机未就绪'), findsOneWidget);
+
+    await tester.tap(find.text('重新检测'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['refreshPrinterStatus'], ['Epson']);
+    expect(
+      bridge.calls.where((method) => method == 'trialPrintItem'),
+      hasLength(1),
+    );
+    expect(find.text('打印机已就绪'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    await tester.tap(trial);
+    await tester.pumpAndSettle();
+    expect(
+      bridge.calls.where((method) => method == 'trialPrintItem'),
+      hasLength(2),
+    );
+    expect(find.textContaining('试打印命令已受理'), findsOneWidget);
+  });
+
+  testWidgets('打印机状态可以复制专用诊断摘要', (tester) async {
+    final bridge = OfflineTrialBridge();
+    addTearDown(bridge.dispose);
+    Object? clipboardText;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboardText = (call.arguments as Map)['text'];
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Workstation(bridge: bridge, embedded: true, onBack: () {}),
+      ),
+    );
+    await openCurrentPrintLocation(tester);
+    await tester.tap(find.text('Epson · 离线'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('复制诊断'));
+    await tester.pumpAndSettle();
+    expect(clipboardText, 'Epson · WSD · 离线');
+    expect(find.text('打印机诊断已复制'), findsOneWidget);
+    expect(bridge.calls, isNot(contains('trialPrintItem')));
+    expect(bridge.calls, isNot(contains('printJobs')));
+  });
+
   testWidgets('打印点使用同一授权的点位名称，并在自动打印时只允许进入当前点', (tester) async {
     tester.view.physicalSize = const Size(375, 800);
     tester.view.devicePixelRatio = 1;
@@ -387,6 +505,7 @@ void main() {
       expect(find.text('小票 #9007199254740994'), findsOneWidget);
       expect(find.text('2026-11-21 09:20'), findsOneWidget);
       expect(find.text('AI 创意生成中'), findsOneWidget);
+      expect(find.text('创意已生成 5 / 6 张'), findsOneWidget);
       if (table) {
         final generatingStarts = queueColumns.values.map(
           (label) => tester.getTopLeft(find.text(label)).dx,
@@ -408,12 +527,21 @@ void main() {
       expect(find.text('打印本单'), findsNothing);
       expect(bridge.calls, ['queryJobs', ...List.filled(3, 'previewJobImage')]);
 
+      bridge.generationStatus = 'UNKNOWN';
+      await tester.tap(find.byTooltip('刷新生成中的任务'));
+      await tester.pumpAndSettle();
+      expect(find.text('创意已生成 5 / 6 张'), findsOneWidget);
+      expect(find.text('待核对'), findsOneWidget);
+      expect(find.text('第 1 张 · 如幻未查到任务，需人工核对'), findsOneWidget);
+      expect(find.text('打印本单'), findsNothing);
+
       if (width == 1280) {
         bridge.hasDetails = false;
         await tester.tap(find.byTooltip('刷新生成中的任务'));
         await tester.pumpAndSettle();
         expect(find.text('当前服务未提供打印明细'), findsOneWidget);
         expect(find.text('当前服务未提供原片预览'), findsOneWidget);
+        expect(find.text('当前服务未提供生成进度'), findsOneWidget);
       }
 
       bridge.pending = false;

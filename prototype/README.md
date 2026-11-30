@@ -4,7 +4,7 @@
 
 ## 运行
 
-在 `ftp-and-print-tool` 目录：
+在工作台仓库根目录运行（主仓检出路径为 `pc-tool/`）：
 
 ```bash
 flutter run -t lib/prototype/print_photos_ui_main.dart -d windows

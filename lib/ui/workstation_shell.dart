@@ -319,6 +319,10 @@ class _WorkstationShellState extends State<WorkstationShell> {
                           Workstation(
                             bridge: session.printBridge,
                             embedded: true,
+                            visible:
+                                module == WorkModule.print &&
+                                !session.workspaceLocked &&
+                                !session.closingWorkspace,
                             session: session,
                             onBack: () => setState(() => _module = null),
                           ),

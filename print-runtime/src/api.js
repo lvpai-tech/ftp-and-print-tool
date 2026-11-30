@@ -135,6 +135,14 @@ async function listGenerating(config, query) {
 
 const generatingThumbnailPath = /^\/print-agents\/generating\/([1-9]\d*)\/original-thumbnails\/[1-9]\d*$/;
 
+function retryGenerationImage(config, receiptId, taskId) {
+  if (![receiptId, taskId].every(id => typeof id === 'string' && /^[1-9]\d*$/.test(id))) {
+    throw new Error('生成任务编号无效');
+  }
+  return callJson(config, 'POST', `/print-agents/generating/${receiptId}/images/${taskId}/retry`,
+    undefined, AbortSignal.timeout(15000));
+}
+
 function validGeneratingDetails(row) {
   const fields = ['originalThumbnailUrls', 'originalPhotoCount', 'estimatedTotalSheets', 'estimatedContentSummary'];
   // 已部署的旧接口没有预览和明细；界面会明确标记该服务版本不提供这些信息。
@@ -177,10 +185,10 @@ async function previewJob(config, jobId, signal) {
   return callJson(config, 'GET', `/print-agents/jobs/${jobId}/preview`, undefined, signal);
 }
 
-/** @deprecated 兼容旧测试；正式路径用 listJobs + beginJob */
+/** 原子领取队首工单，自动派单轮到一台空闲设备时调用。 */
 async function claimJob(config) {
   const body = config.scenicIds && config.scenicIds.length ? { scenicIds: config.scenicIds } : {};
-  return callJson(config, 'POST', '/print-agents/jobs/claim', body);
+  return callJson(config, 'POST', '/print-agents/jobs/claim', body, AbortSignal.timeout(30000));
 }
 
 async function downloadFile(config, fileUrl, signal) {
@@ -250,6 +258,7 @@ module.exports = {
   fetchMe,
   listJobs,
   listGenerating,
+  retryGenerationImage,
   sendCrashReport,
   listBatchStations,
   listPhotoBatches,

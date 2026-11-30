@@ -12,17 +12,14 @@ const { fetchMe, listBatchStations, listPhotoBatches, correctPhotoBatch, removeB
   getBatchPhotoCapture, sendCrashReport, previewPhotoBatchSplit, savePhotoBatchSplit, movePhotoBatchPhoto,
   removePhotoBatch } = require('./api');
 const { CUPS_SOCKET } = require('./mac-printer');
+const { callWindowsPrinter } = require('./windows-printer');
 
 const execute = promisify(execFile);
 
 /** 查询真实系统打印机；失败显式上报，不返回假列表。 */
 async function listPrinters({ includeDrivers = false } = {}) {
   if (process.platform === 'win32') {
-    const { stdout } = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); ' +
-      'ConvertTo-Json -Compress -InputObject @(Get-Printer -ErrorAction Stop | Select-Object Name,DriverName)'],
-    { windowsHide: true, encoding: 'utf8', timeout: 20000 });
-    const printers = JSON.parse(stdout);
+    const printers = await callWindowsPrinter(['list']);
     return includeDrivers ? printers : printers.map(printer => printer.Name);
   }
   if (process.platform === 'darwin') {
@@ -80,6 +77,8 @@ async function serve({ input = process.stdin, send, configPath, root }) {
       transformSavedConfig: stripCredentials,
       authorizeRequest: personnel ? authorizeRequest : undefined,
       canTakeWork: () => !personnelLocked,
+      canPollPrinters: () => !personnelLocked && !closing && !mutating,
+      printerDiagnostics: true,
       transformRaw(raw) {
         const profiles = authorizedProfiles(raw);
         const selected = personnel && profiles.find(profile => (profile.scenicIds || []).includes(personnel.scenicId));
@@ -92,7 +91,8 @@ async function serve({ input = process.stdin, send, configPath, root }) {
   const read = readline.createInterface({ input, crlfDelay: Infinity });
   const mutations = new Set(['initialize', 'installPrintAuthorization', 'saveConfig', 'autoPrint', 'printJobs', 'continueJobs',
     'printPickupCardPdf',
-    'markUnprinted', 'confirmPrinted', 'recoverPrintJob', 'queryJobs', 'refreshJobs', 'trialPrintItem', 'downloadJobZip',
+    'markUnprinted', 'confirmPrinted', 'recoverPrintJob', 'queryJobs', 'refreshJobs', 'retryGenerationImage',
+    'trialPrintItem', 'downloadJobZip',
     'activateScenicProfile', 'deleteScenicProfile',
     'correctPhotoBatch', 'removeBatchPhoto', 'savePhotoBatchSplit', 'movePhotoBatchPhoto', 'removePhotoBatch']);
   function batchConfig(scope) {
@@ -126,6 +126,7 @@ async function serve({ input = process.stdin, send, configPath, root }) {
     }
     if (method === 'lockPersonnel') {
       personnelLocked = true;
+      bridge?.setPrinterStatusVisible(false);
       if (bridge) bridge.scheduler.stop();
       return { locked: true };
     }
@@ -157,17 +158,7 @@ async function serve({ input = process.stdin, send, configPath, root }) {
       const printer = String(args[0]);
       const status = await require('./printer-status').probePrinter(bridge.runtime.getConfig(), printer);
       if (process.platform !== 'win32') return status;
-      const { stdout } = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
-        "$ErrorActionPreference='Stop'",
-        'Add-Type -AssemblyName System.Drawing',
-        '$settings = [System.Drawing.Printing.PrinterSettings]::new()',
-        '$settings.PrinterName = $env:LVPAI_PRINTER_QUERY',
-        "if (!$settings.IsValid) { throw 'Invalid printer queue' }",
-        '@{ resolutions = @($settings.PrinterResolutions | Where-Object { $_.X -gt 0 -and $_.Y -gt 0 } | ForEach-Object { "$($_.X) x $($_.Y)" }); high = [bool]($settings.PrinterResolutions | Where-Object Kind -eq High | Select-Object -First 1) } | ConvertTo-Json -Compress',
-      ].join('; ')], {
-        windowsHide: true, timeout: 15000, env: { ...process.env, LVPAI_PRINTER_QUERY: printer },
-      });
-      return { ...status, capabilities: JSON.parse(stdout) };
+      return { ...status, capabilities: await callWindowsPrinter(['capabilities', printer]) };
     }
     if (method === 'printerPreferences') {
       if (process.platform !== 'win32') throw new Error('请在系统打印设置中调整打印机偏好');
@@ -218,9 +209,23 @@ async function serve({ input = process.stdin, send, configPath, root }) {
     if (personnel && !snapshot().configured && method !== 'sendCrashReport') {
       throw new Error('当前工作景区尚未开通打印');
     }
+    if (method === 'setPrinterStatusVisible') {
+      bridge.setPrinterStatusVisible(args[0] === true);
+      return null;
+    }
+    if (method === 'refreshPrinterStatus') return bridge.refreshPrinterStatus(args[0]);
+    if (method === 'readPrinterDiagnostics') return bridge.readPrinterDiagnostics();
+    if (method === 'trialPrintItem') {
+      try {
+        return await bridge.trialPrintItem(...args);
+      } catch (error) {
+        if (!error.offlinePrinter) throw error;
+        return { offlinePrinter: error.offlinePrinter, message: error.message };
+      }
+    }
     if (method === 'recoveryDetails') return bridge.scheduler.recoveryDetails(args[0]);
     if (method === 'recoverPrintJob') {
-      await bridge.scheduler.recoverPrintJob(args[0], args[1]);
+      await bridge.scheduler.recoverPrintJob(args[0], args[1], args[2]);
       return snapshot();
     }
     if (method === 'sendCrashReport') return sendCrashReport(batchConfig(), args[0]);
@@ -234,11 +239,21 @@ async function serve({ input = process.stdin, send, configPath, root }) {
     if (method === 'removePhotoBatch') return removePhotoBatch(batchConfig(args[2]), args[0], args[1]);
     if (method === 'getBatchPhotoCapture') return getBatchPhotoCapture(batchConfig(args[2]), args[0], args[1]);
     if (method === 'saveConfig') {
-      const { printer, printDpi, highPrintQuality } = args[0] || {};
+      const { printer, printDpi, highPrintQuality, photoPrinters } = args[0] || {};
+      if (photoPrinters !== undefined) {
+        if (!Array.isArray(photoPrinters)) throw new Error('照片打印机配置必须是列表');
+        const config = bridge.runtime.getConfig();
+        const current = new Set([config.printer, ...(config.photoPrinters || []).map(device => device.printer)]);
+        const available = new Set(await listPrinters());
+        if (photoPrinters.some(device => !available.has(device?.printer) && !current.has(device?.printer))) {
+          throw new Error('所选照片打印机已移除，请刷新并重新选择');
+        }
+      }
       await bridge.applyConfigPatch({
         ...(printer === undefined ? {} : { printer }),
         ...(printDpi === undefined ? {} : { printDpi }),
         ...(highPrintQuality === undefined ? {} : { highPrintQuality }),
+        ...(photoPrinters === undefined ? {} : { photoPrinters }),
       });
       return snapshot();
     }
@@ -257,7 +272,7 @@ async function serve({ input = process.stdin, send, configPath, root }) {
         send({ event: 'zipProgress', id: requestId, data }));
     }
     const methods = new Set(['printJobs', 'continueJobs', 'markUnprinted', 'confirmPrinted', 'queryJobs',
-      'refreshJobs', 'previewJob', 'previewJobImage', 'trialPrintItem']);
+      'refreshJobs', 'retryGenerationImage', 'previewJob', 'previewJobImage']);
     if (!methods.has(method)) throw new Error('不支持的操作');
     return bridge[method](...args);
   }
@@ -271,7 +286,9 @@ async function serve({ input = process.stdin, send, configPath, root }) {
       if (closing) throw new Error('代理正在退出');
       const stop = request.method === 'autoPrint' && request.args[0] === false;
       const mutation = !stop && (mutations.has(request.method) || request.method === 'shutdown');
-      if (mutation && (mutating || bridge?.scheduler.getState().printBusy)) {
+      const state = bridge?.scheduler.getState();
+      const canRecover = request.method === 'recoverPrintJob' && !state?.manualPrintBusy;
+      if (mutation && (mutating || (state?.printBusy && !canRecover))) {
         throw new Error('任务处理中，请等待完成；不能中断或重复送打');
       }
       if (mutation) { mutating = true; ownsMutation = true; }
@@ -288,6 +305,7 @@ async function serve({ input = process.stdin, send, configPath, root }) {
   });
   read.on('close', () => {
     // UI 异常退出时，停止接新单；已送打任务完成回写后才释放锁。
+    bridge?.setPrinterStatusVisible(false);
     if (bridge) bridge.scheduler.stop();
     const finish = () => {
       if (mutating || bridge?.scheduler.getState().printBusy) return setTimeout(finish, 250);

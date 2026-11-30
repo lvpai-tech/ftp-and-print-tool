@@ -24,26 +24,28 @@ function acquireLock(lockDir, options = {}) {
     tryCreate();
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
-    let stale = false;
+    const guard = path.join(dir, 'print-desktop.takeover');
+    const locked = () => Object.assign(new Error('已有打印服务在运行或正在启动'), { code: 'ELOCKED' });
+    let fd;
     try {
-      const existing = fs.readFileSync(lockPath, 'utf8');
-      const pid = Number((existing.split(/\r?\n/)[0] || '').trim());
-      if (!pid || !isPidAlive(pid)) stale = true;
-      else if (options.force) stale = true;
-    } catch {
-      stale = true;
-    }
-    if (!stale) {
-      const err = new Error(`已有实例在运行（锁文件：${lockPath}）`);
-      err.code = 'ELOCKED';
-      throw err;
+      fd = fs.openSync(guard, 'wx');
+    } catch (cause) {
+      if (cause.code === 'EEXIST') throw locked();
+      throw cause;
     }
     try {
-      fs.unlinkSync(lockPath);
-    } catch {
-      /* ignore */
+      // Dart 也会在独占创建后写入 PID。空锁可能刚被取得，不能当作陈旧锁。
+      if (fs.existsSync(lockPath)) {
+        const existing = fs.readFileSync(lockPath, 'utf8');
+        const pid = Number((existing.split(/\r?\n/)[0] || '').trim());
+        if (!Number.isSafeInteger(pid) || pid <= 0 || (isPidAlive(pid) && !options.force)) throw locked();
+        fs.unlinkSync(lockPath);
+      }
+      tryCreate();
+    } finally {
+      fs.closeSync(fd);
+      fs.unlinkSync(guard);
     }
-    tryCreate();
   }
 
   let released = false;

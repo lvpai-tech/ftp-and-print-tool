@@ -1,6 +1,6 @@
-# FTP 客户端发布与下载
+# 帧集快拍工作台发布与下载
 
-2026-11-19 实现版本为 `0.3.0+3`。FTP版本接口、管理发布页与CDN下载页已上线，安装包清单尚未发布。
+2026-11-19，`0.3.0+3` 的版本接口、管理发布页与 CDN 下载页已上线，当时安装包清单尚未发布。
 Windows生产通道ZIP已构建，SHA-256为`25a204f9b7b2fcdd3bef018727b6f66809d7cbd022fc3790f9996c5e2a2bbd6b`，
 大小12,285,212字节；当前EXE为NotSigned，正式分发前仍须按下文签名并重新打包校验。
 苹果端仍需在 Mac 上编译及真机验收。此文区分本地打包与线上发布；打包脚本不会上传任何文件。
@@ -12,10 +12,10 @@ SHA-256 后写入对应平台的 `latest.json`。旧安卓和打印端目录保�
 
 | 管理端产品 | platform | 分发文件 |
 | --- | --- | --- |
-| FTP Windows x64 / `FTP_WINDOWS_X64` | `windows-x64` | 完整 Release 的 ZIP |
-| FTP Mac Apple 芯片 / `FTP_MACOS_ARM64` | `macos-arm64` | Developer ID 签名、公证的 DMG |
-| FTP Mac Intel / `FTP_MACOS_X64` | `macos-x64` | Developer ID 签名、公证的 DMG |
-| FTP iOS / `FTP_IOS` | `ios` | App Store 或 TestFlight 官方链接 |
+| 帧集快拍工作台 · Windows x64 / `FTP_WINDOWS_X64` | `windows-x64` | 完整 Release 的 ZIP |
+| 帧集快拍工作台 · Mac Apple 芯片 / `FTP_MACOS_ARM64` | `macos-arm64` | Developer ID 签名、公证的 DMG |
+| 帧集快拍工作台 · Mac Intel / `FTP_MACOS_X64` | `macos-x64` | Developer ID 签名、公证的 DMG |
+| 帧集快拍工作台 · iPad / iPhone / `FTP_IOS` | `ios` | App Store 或 TestFlight 官方链接 |
 
 安装包按平台、环境隔离：
 
@@ -219,6 +219,6 @@ Flutter真实FTP测试准备见[客户端测试](README.md#测试)，未设置`F
 Java25 隔离源码副本的 common、operation `clean verify` 通过，operation 135 项测试中 4 项既有跳过。
 没有把这些结果作为全仓六模块、微信原生或完整阶段门禁通过证据。
 
-复制 `ftp-client` 到 Mac 可独立接续客户端；管理端及 Java 发布能力位于父仓，单独客户端源码包不包含它们。
+复制工作台源码到 Mac 后可独立接续开发。管理端及 Java 发布能力位于主仓。
 源码包不携带 SDK、缓存、FTP 账号、业务照片、签名证书或发布凭据。
 未完成项：苹果原生编译与真机验收、Windows 正式签名、后端/下载页部署、真实发布与下载验证。

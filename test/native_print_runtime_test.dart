@@ -1,0 +1,547 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lvpai_ftp_client/printing/native/print_api.dart';
+import 'package:lvpai_ftp_client/printing/native/print_devices.dart';
+import 'package:lvpai_ftp_client/printing/native/print_runtime.dart';
+import 'package:lvpai_ftp_client/printing/native/print_store.dart';
+import 'package:path/path.dart' as p;
+
+const profile = '00000000-0000-4000-8000-000000000001';
+final token = 'a' * 64;
+
+class TestPrinter extends NativePrintDevices {
+  TestPrinter() : super('', '');
+  final submitted = <String>[];
+  final jobs = <String, PrintJson>{};
+  final blocking = <String, Completer<void>>{};
+  final states = <String, String>{};
+  int? stopAtSubmission;
+
+  @override
+  Future<PrintJson> probe(
+    PrintJson config,
+    String printer, {
+    int? id,
+    bool capabilities = false,
+  }) async {
+    return {
+      'printer': printer,
+      'printerStatus': states[printer] ?? 'Normal',
+      'jobs': [?jobs[printer]],
+    };
+  }
+
+  @override
+  Future<int?> submit(
+    PrintJson config,
+    PrintJson sheet,
+    File file,
+    String printer,
+    String name,
+  ) async {
+    expect(await file.exists(), isTrue);
+    submitted.add(printer);
+    final id = submitted.length;
+    final interrupted = id == stopAtSubmission;
+    jobs[printer] = {
+      'id': id,
+      'documentName': name,
+      'status': interrupted ? 'Printing' : 'Complete',
+    };
+    await blocking[printer]?.future;
+    if (interrupted) throw StateError('中断发生在设备已受理后');
+    return id;
+  }
+
+  @override
+  Future<void> cancel(
+    PrintJson config,
+    String printer,
+    String document,
+    int? id,
+  ) async {}
+}
+
+class TestPrintServer {
+  TestPrintServer(this.server) {
+    server.listen(handle);
+  }
+  final HttpServer server;
+  final attempts = <String, int>{'1': 1, '2': 1, '3': 1};
+  final status = <String, String>{'1': 'QUEUED', '2': 'QUEUED', '3': 'QUEUED'};
+  final calls = <String>[];
+  final reported = <PrintJson>[];
+  bool rejectResult = false;
+  String get base => 'http://127.0.0.1:${server.port}/api/operation';
+
+  PrintJson job(String id, {bool preview = false}) => {
+    'id': id,
+    'attempt': attempts[id],
+    'status': status[id],
+    'completedSheets': 0,
+    'totalSheets': id == '1' ? 2 : 1,
+    'createdAt': '2026-11-27T02:00:00Z',
+    'cardTail': 'ABC001',
+    'items': [
+      {
+        'kind': 'ORIGINAL',
+        'copies': id == '1' ? 2 : 1,
+        'fileUrl':
+            '/print-agents/jobs/$id/${preview ? 'preview-files' : 'files'}/PHOTO/$id',
+      },
+    ],
+  };
+
+  Future<void> handle(HttpRequest request) async {
+    final response = request.response;
+    final path = request.uri.path.replaceFirst(
+      '/api/operation/print-agents',
+      '',
+    );
+    calls.add(path);
+    if (request.headers.value('X-Print-Agent-Token') != token) {
+      response.statusCode = 401;
+      await response.close();
+      return;
+    }
+    if (path.contains('/files/') || path.contains('/preview-files/')) {
+      response.headers.contentType = ContentType('image', 'jpeg');
+      response.add([255, 216, 255, 0, 255, 217]);
+      await response.close();
+      return;
+    }
+    Object? data;
+    if (path == '/me') {
+      expect(request.headers.value('Authorization'), 'Bearer staff-token');
+      data = {'scenicId': '1', 'scenicName': '测试景区', 'scenicCode': 'test'};
+    } else if (path == '/jobs') {
+      final filter = request.uri.queryParameters['printStatus'];
+      final list = [
+        for (final id in status.keys)
+          if (filter == 'ALL' ||
+              filter == 'UNPRINTED' && status[id] == 'QUEUED' ||
+              filter == 'PRINTED' && status[id] == 'PRINTED')
+            job(id),
+      ];
+      data = {'list': list, 'pageNum': 1, 'pageSize': 20, 'total': list.length};
+    } else if (path == '/jobs/claim') {
+      await request.drain<void>();
+      final id = status.keys.where((id) => status[id] == 'QUEUED').firstOrNull;
+      if (id != null) {
+        status[id] = 'CLAIMED';
+        data = job(id);
+      }
+    } else if (RegExp(r'^/jobs/\d+/begin$').hasMatch(path)) {
+      final id = path.split('/')[2];
+      expect(status[id], 'QUEUED');
+      status[id] = 'CLAIMED';
+      data = job(id);
+    } else if (path.endsWith('/preview')) {
+      data = job(path.split('/')[2], preview: true);
+    } else if (path.endsWith('/recover')) {
+      final id = path.split('/')[2];
+      final body =
+          jsonDecode(await utf8.decoder.bind(request).join()) as PrintJson;
+      expect(body['attempt'], attempts[id]);
+      status[id] = 'CLAIMED';
+      data = job(id);
+    } else if (path.endsWith('/result')) {
+      final id = path.split('/')[2];
+      final body =
+          jsonDecode(await utf8.decoder.bind(request).join()) as PrintJson;
+      expect(body['attempt'], attempts[id]);
+      if (rejectResult) {
+        response.statusCode = 503;
+        response.write(
+          jsonEncode({'code': 503, 'message': 'retry', 'data': null}),
+        );
+        await response.close();
+        return;
+      }
+      reported.add({'id': id, ...body});
+      status[id] = body['status'] as String;
+      data = {'status': status[id]};
+    } else {
+      response.statusCode = 404;
+    }
+    response.headers.contentType = ContentType.json;
+    response.write(jsonEncode({'code': response.statusCode, 'data': data}));
+    await response.close();
+  }
+}
+
+Future<void> waitFor(bool Function() condition) async {
+  final deadline = Stopwatch()..start();
+  while (!condition()) {
+    if (deadline.elapsed > const Duration(seconds: 8)) fail('打印运行状态未在时限内更新');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+void main() {
+  late Directory directory;
+  late File config;
+  late TestPrintServer backend;
+  late TestPrinter device;
+  late NativePrintRuntime runtime;
+  late PrintJson snapshot;
+  NativePrintRuntime create() => NativePrintRuntime(
+    configFile: config,
+    base: backend.base,
+    devices: device,
+    onSnapshot: (value) => snapshot = value,
+    onZipProgress: (_, _, _) {},
+  );
+  Future<void> start() => runtime.start(
+    {profile: token},
+    {'token': 'staff-token', 'scenicId': '1'},
+  );
+  PrintJson state() => snapshot['state'] as PrintJson;
+  Future<void> clearRuntime() async {
+    for (final blocker in device.blocking.values.where(
+      (blocker) => !blocker.isCompleted,
+    )) {
+      blocker.complete();
+    }
+    await runtime.call('lockPersonnel', []);
+    await waitFor(() => state()['printBusy'] != true);
+    await runtime.close();
+  }
+
+  setUp(() async {
+    directory = await Directory.systemTemp.createTemp('lvpai-dart-print-test-');
+    backend = TestPrintServer(
+      await HttpServer.bind(InternetAddress.loopbackIPv4, 0),
+    );
+    config = File(p.join(directory.path, 'config.json'));
+    device = TestPrinter();
+    snapshot = {'state': <String, dynamic>{}};
+    await savePrintJson(config, {
+      'printer': 'A',
+      'scenicProfiles': [
+        {
+          'id': profile,
+          'scenicIds': ['1'],
+          'scenicName': '景区',
+        },
+      ],
+      'activeScenicProfileId': profile,
+      'resultRetries': 1,
+      'listRefreshMs': 100,
+      'printerPollMs': 1,
+      'printerSheetSettleMs': 1,
+      'printerWatchMaxMs': 90,
+      'printerSettleMs': 1,
+      'command': NativePrintDevices.windowsPrint,
+      'statusCommand': NativePrintDevices.windowsStatus,
+      'photoPrinters': [
+        for (final name in ['A', 'B'])
+          {
+            'printer': name,
+            'location': '$name 取片',
+            'printDpi': 300,
+            'highPrintQuality': false,
+            'autoPrint': true,
+          },
+      ],
+    });
+    runtime = create();
+  });
+
+  tearDown(() async {
+    try {
+      await clearRuntime();
+    } finally {
+      await backend.server.close(force: true);
+      await directory.delete(recursive: true);
+    }
+  });
+
+  test('试印只送一张，缺纸时手动打印等待确认且不领单', () async {
+    await start();
+    await runtime.call('refreshJobs', []);
+    device.states['A'] = 'PaperOut';
+    final blocked = await runtime.call('printJobs', [
+      ['1'],
+    ]) as PrintJson;
+    expect(blocked['needConfirm'], isTrue);
+    expect(backend.calls, isNot(contains('/jobs/1/begin')));
+    device.states.remove('A');
+    final preview = await runtime.call('previewJob', ['1']) as PrintJson;
+    await runtime.call('trialPrintItem', [(preview['items'] as List).single]);
+    expect(device.submitted, ['A']);
+    expect(backend.reported, isEmpty);
+    final zip = File(p.join(directory.path, 'photos.zip'));
+    await runtime.call('downloadJobZip', ['1', zip.path]);
+    expect(await zip.length(), greaterThan(20));
+  });
+
+  test('双设备同时工作，已报告进度和本机取片位置可读', () async {
+    await start();
+    device.blocking['A'] = Completer<void>();
+    device.blocking['B'] = Completer<void>();
+    await runtime.call('autoPrint', [true]);
+    await waitFor(
+      () =>
+          device.submitted.toSet().length == 2 ||
+          (state()['printerErrors'] as Map).isNotEmpty,
+    );
+    expect(state()['printerErrors'], isEmpty, reason: '${backend.calls}');
+    expect(device.submitted.toSet(), hasLength(2));
+    expect(state()['occupiedPrinters'], containsAll(['A', 'B']));
+    device.blocking['B']!.complete();
+    await waitFor(() => backend.reported.length == 2);
+    expect(backend.status['1'], 'CLAIMED');
+    device.blocking['A']!.complete();
+    await waitFor(() => backend.reported.length == 3);
+    await runtime.call('autoPrint', [false]);
+    await waitFor(() => state()['printBusy'] == false);
+    await runtime.call('queryJobs', [
+      {'printStatus': 'PRINTED'},
+    ]);
+    final rows = (state()['jobPage']['list'] as List).cast<PrintJson>();
+    expect(rows, hasLength(3));
+    expect(rows.firstWhere((row) => row['id'] == '1')['pickupLocations'], [
+      containsPair('sheets', 2),
+    ]);
+    expect(device.submitted, hasLength(4));
+  });
+
+  test('断网后跨重启只回写结果一次，逐张记录沿用 v1', () async {
+    await start();
+    await runtime.call('refreshJobs', []);
+    backend.rejectResult = true;
+    await expectLater(
+      runtime.call('printJobs', [
+        ['1'],
+      ]),
+      throwsA(isA<StateError>()),
+    );
+    await waitFor(() => state()['printBusy'] == false);
+    final store = NativePrintStore(
+      Directory(p.join(directory.path, '.runtime')),
+      backend.base,
+      profile,
+    );
+    await store.load();
+    expect(store.records['1']?['version'], 1);
+    expect(store.records['1']?['result']['status'], 'PRINTED');
+    expect(device.submitted, ['A', 'A']);
+    await runtime.call('lockPersonnel', []);
+    await waitFor(() => state()['printBusy'] == false);
+    await runtime.close();
+    backend.rejectResult = false;
+    runtime = create();
+    await start();
+    await waitFor(
+      () => backend.reported.length == 1 && state()['printBusy'] != true,
+    );
+    expect(device.submitted, ['A', 'A']);
+    expect(backend.status['1'], 'PRINTED');
+    expect(state()['recoveryJobs'], isEmpty);
+  });
+
+  test('跨设备续打保留原队列进度，活动作业阻止重复送打', () async {
+    await start();
+    await runtime.call('refreshJobs', []);
+    device.stopAtSubmission = 2;
+    await expectLater(
+      runtime.call('printJobs', [
+        ['1'],
+      ]),
+      throwsA(isA<StateError>()),
+    );
+    await waitFor(
+      () => state()['listBusy'] == false && state()['printBusy'] == false,
+    );
+    final review = await runtime.call('recoveryDetails', ['1']) as PrintJson;
+    expect(review['completedSheets'], 1);
+    expect((review['sheets'] as List).last['state'], 'UNCERTAIN');
+    await expectLater(
+      runtime.call('recoverPrintJob', [
+        '1',
+        [1],
+        'B',
+      ]),
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          contains('系统打印队列'),
+        ),
+      ),
+    );
+    await waitFor(
+      () => state()['listBusy'] == false && state()['printBusy'] == false,
+    );
+    expect(device.submitted, ['A', 'A']);
+    device.jobs.remove('A');
+    await runtime.call('recoverPrintJob', [
+      '1',
+      [1],
+      'B',
+    ]);
+    expect(device.submitted, ['A', 'A', 'B']);
+    expect(backend.reported.single['completedSheets'], 2);
+    await runtime.call('queryJobs', [
+      {'printStatus': 'PRINTED'},
+    ]);
+    final locations =
+        (state()['jobPage']['list'] as List).single['pickupLocations'];
+    expect(locations, [
+      {'printer': 'A', 'location': 'A 取片', 'sheets': 1},
+      {'printer': 'B', 'location': 'B 取片', 'sheets': 1},
+    ]);
+  });
+
+  test('Node 和 Dart 双向锁定并读回逐张恢复记录', () async {
+    final workingDirectory = Directory.current.path;
+    final root = Directory(p.join(directory.path, '.runtime'));
+    final script = p.join(
+      workingDirectory,
+      'print-runtime',
+      'src',
+      'print-recovery.js',
+    );
+    final nodeLock = p.join(
+      workingDirectory,
+      'print-runtime',
+      'src',
+      'single-instance.js',
+    );
+    final dartStore = NativePrintStore(root, backend.base, profile);
+    await dartStore.load();
+    await dartStore.save({
+      'id': '1',
+      'attempt': 1,
+      'version': 1,
+      'sheets': [
+        {
+          'kind': 'ORIGINAL',
+          'fileUrl': '/print-agents/jobs/1/files/PHOTO/1',
+          'state': 'UNCERTAIN',
+          'printer': 'A',
+          'location': 'A 取片',
+          'documentName': 'lvpai-one',
+          'spoolId': 12,
+        },
+      ],
+    });
+    final lock = NativePrintLock(root);
+    await lock.acquire();
+    try {
+      final result = await Process.run('node', [
+        '-e',
+        r"""
+        const {acquireLock} = require(process.argv[1]);
+        try { acquireLock(process.argv[2]); process.exit(2); }
+        catch (error) { console.log(error.code); }
+      """,
+        nodeLock,
+        root.path,
+      ]);
+      expect(result.exitCode, 0, reason: result.stderr as String);
+      expect((result.stdout as String).trim(), 'ELOCKED');
+    } finally {
+      await lock.release();
+    }
+    final process = await Process.start('node', [
+      '-e',
+      r"""
+      const {acquireLock} = require(process.argv[1]);
+      const {createPrintRecovery} = require(process.argv[2]);
+      const [, , , lockDir, base, activeScenicProfileId] = process.argv;
+      acquireLock(lockDir);
+      const store = createPrintRecovery({lockDir,base,activeScenicProfileId});
+      let record = store.jobs.get('1');
+      if (store.error || record.sheets[0].spoolId !== 12) process.exit(2);
+      record = store.mark(record, 0, { state: 'DONE' });
+      store.seal(record, { attempt:1, status:'PRINTED', completedSheets:1 });
+      console.log('ready');
+      process.stdin.resume();
+      process.stdin.on('end', () => process.exit(0));
+    """,
+      nodeLock,
+      script,
+      root.path,
+      backend.base,
+      profile,
+    ]);
+    try {
+      final stderr = process.stderr.transform(utf8.decoder).join();
+      final first = await process.stdout
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .first
+          .timeout(const Duration(seconds: 10));
+      expect(first, 'ready');
+      await expectLater(lock.acquire(), throwsA(isA<StateError>()));
+      final loaded = NativePrintStore(root, backend.base, profile);
+      await loaded.load();
+      expect(loaded.records['1']?['result']['status'], 'PRINTED');
+      expect(await loaded.locations('1', 1), [
+        {'printer': 'A', 'location': 'A 取片', 'sheets': 1},
+      ]);
+      await process.stdin.close();
+      expect(
+        await process.exitCode.timeout(const Duration(seconds: 10)),
+        0,
+        reason: await stderr,
+      );
+    } finally {
+      process.kill();
+      await process.exitCode;
+    }
+  }, skip: !const bool.fromEnvironment('VALIDATE_NODE_INTEROP'));
+
+  test('Dart 首次开通授权保存 Node 可读取的配置且不落盘凭据', () async {
+    await config.delete();
+    await start();
+    expect(snapshot['configured'], isFalse);
+    await runtime.call('installPrintAuthorization', [
+      {'id': profile, 'token': token, 'scenicId': '1'},
+    ]);
+    expect(snapshot['configured'], isTrue);
+    final text = await config.readAsString();
+    expect(text, isNot(contains(token)));
+    final saved = jsonDecode(text) as PrintJson;
+    expect(saved['activeScenicProfileId'], profile);
+    expect(saved['command'], isA<List>());
+    expect(saved['autoPrint'], isFalse);
+    if (const bool.fromEnvironment('VALIDATE_NODE_INTEROP')) {
+      final module = p.join(
+        Directory.current.path,
+        'print-runtime',
+        'src',
+        'config.js',
+      );
+      final result = await Process.run('node', [
+        '-e',
+        r"""
+        const {normalizeConfig} = require(process.argv[1]);
+        const fs = require('node:fs');
+        const raw = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+        const config = normalizeConfig({...raw, token:'test', scenicProfiles:
+          raw.scenicProfiles.map((profile) => ({...profile, token:'test'}))});
+        console.log(config.activeScenicProfileId);
+      """,
+        module,
+        config.path,
+      ]);
+      expect(result.exitCode, 0, reason: result.stderr as String);
+      expect((result.stdout as String).trim(), profile);
+    }
+  });
+
+  test('已有活动锁时拒绝启动第二内核', () async {
+    await start();
+    final other = create();
+    await expectLater(
+      other.start({profile: token}, null),
+      throwsA(isA<StateError>()),
+    );
+  });
+}

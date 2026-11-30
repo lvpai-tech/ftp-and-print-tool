@@ -155,6 +155,7 @@ class _Observation {
 class FolderUploader extends ChangeNotifier {
   static const manualImportPrefix = 'lvpai-import-';
   static const importStagingPrefix = '.$manualImportPrefix';
+  static const listeningMessage = '正在监听 · 文件稳定后自动上传';
   final Directory storage;
   final Duration scanInterval, stableFor, retryDelay;
   final Future<bool> Function(File) validateImage;
@@ -675,7 +676,7 @@ class FolderUploader extends ChangeNotifier {
       }
       _journal = journal;
       running = true;
-      message = '正在监听 · 文件稳定后自动上传';
+      message = listeningMessage;
       watcherNotice = '';
       try {
         _events = absolute
@@ -788,7 +789,7 @@ class FolderUploader extends ChangeNotifier {
     }
     if (!running) return;
     _directoryReadable = true;
-    message = '正在监听 · 文件稳定后自动上传';
+    message = listeningMessage;
     if (!_initialized) {
       // 首次快照先固定忽略集合，防止初始化途中新增照片被当作历史图。
       final baseline = <String, String>{};

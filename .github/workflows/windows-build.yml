@@ -129,7 +129,7 @@ jobs:
           foreach ($pass in 1,2) {
             $install = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010' -WindowStyle Hidden -Wait -PassThru
             if ($install.ExitCode -ne 0) { throw "Setup failed on pass $pass ($($install.ExitCode))" }
-            foreach ($file in 'lvpai_ftp_client.exe', 'data/app.so', 'flutter_windows.dll', 'vcruntime140.dll', 'print-runtime/node.exe', 'print-runtime/src/flutter-bridge.cjs') {
+            foreach ($file in 'lvpai_ftp_client.exe', 'lvpai_print_win32.exe', 'data/app.so', 'flutter_windows.dll', 'vcruntime140.dll', 'print-runtime/node.exe', 'print-runtime/src/flutter-bridge.cjs') {
               if (-not (Test-Path -LiteralPath (Join-Path $app $file) -PathType Leaf)) {
                 throw "Installation is missing $file"
               }

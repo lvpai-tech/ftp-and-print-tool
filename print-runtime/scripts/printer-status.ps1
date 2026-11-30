@@ -6,6 +6,13 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $device = Get-Printer -Name $Printer
+$portName = [string]$device.PortName
+$portType = switch -Wildcard ($portName) {
+  'WSD-*' { 'WSD'; break }
+  'USB*' { 'USB'; break }
+  'IP_*' { 'TCP/IP'; break }
+  default { '' }
+}
 $jobs = @(Get-PrintJob -PrinterName $Printer | ForEach-Object {
   [pscustomobject]@{
     id = [int]$_.Id
@@ -16,6 +23,8 @@ $jobs = @(Get-PrintJob -PrinterName $Printer | ForEach-Object {
 })
 [pscustomobject]@{
   printer = [string]$device.Name
+  driver = [string]$device.DriverName
+  portType = $portType
   printerStatus = [string]$device.PrinterStatus
   jobs = $jobs
 } | ConvertTo-Json -Compress -Depth 4
