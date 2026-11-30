@@ -8,6 +8,7 @@ import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
 
 import '../../workstation_result_error.dart';
+import '../pickup_cards/layout.dart';
 import 'print_api.dart';
 import 'print_devices.dart';
 import 'print_store.dart';
@@ -92,6 +93,7 @@ class NativePrintRuntime {
     'refreshJobs',
     'downloadJobZip',
     'printPickupCardPdf',
+    'registerPickupCardPaper',
     'correctPhotoBatch',
     'savePhotoBatchSplit',
     'movePhotoBatchPhoto',
@@ -328,12 +330,31 @@ class NativePrintRuntime {
       case 'listPrinterDrivers':
         return devices.listDrivers();
       case 'checkPickupCardPaper':
-        return devices.checkPickupCardPaper(first as String);
+        final paper = args.length == 1
+            ? PickupPaper.legacy
+            : PickupPaper.checked(
+                args.elementAtOrNull(1),
+                args.elementAtOrNull(2),
+              );
+        return devices.checkPickupCardPaper(first as String, paper);
+      case 'registerPickupCardPaper':
+        if (_personnel == null) throw StateError('请先登录工作台');
+        final paper = PickupPaper.checked(
+          args.elementAtOrNull(1),
+          args.elementAtOrNull(2),
+        );
+        return devices.registerPickupCardPaper(first as String, paper);
       case 'printerPreferences':
         return devices.preferences(first as String);
       case 'printPickupCardPdf':
         if (_personnel == null) throw StateError('请先登录工作台');
-        return devices.pickup(first as String, args[1] as String);
+        final paper = args.length == 2
+            ? PickupPaper.legacy
+            : PickupPaper.checked(
+                args.elementAtOrNull(2),
+                args.elementAtOrNull(3),
+              );
+        return devices.pickup(first as String, args[1] as String, paper);
       case 'installPrintAuthorization':
         return _install(printObject(first, '打印设备凭据无效'));
     }

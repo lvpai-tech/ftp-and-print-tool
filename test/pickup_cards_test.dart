@@ -1,6 +1,9 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lvpai_ftp_client/printing/pickup_cards/layout.dart';
+import 'package:lvpai_ftp_client/printing/pickup_cards/layout_dialog.dart';
 import 'package:lvpai_ftp_client/printing/pickup_cards/page.dart';
 import 'package:lvpai_ftp_client/printing/print_bridge.dart';
 import 'package:lvpai_ftp_client/ui/workstation_home.dart';
@@ -13,6 +16,8 @@ class _PickupAccount extends WorkstationAccount {
 
   String? pending;
   String? printer;
+  String? layout;
+  Map<String, Object>? paper;
   final requests = <Map<String, Object>>[];
   bool ready = false;
 
@@ -27,6 +32,22 @@ class _PickupAccount extends WorkstationAccount {
       'partCount': 1,
     },
   };
+
+  Map<String, dynamic> get response => {
+    ...batch,
+    if (paper != null) 'paper': paper,
+  };
+
+  @override
+  Future<String?> pickupCardLayout(String userId, String scenicId) async =>
+      layout;
+
+  @override
+  Future<void> rememberPickupCardLayout(
+    String userId,
+    String scenicId,
+    String layout,
+  ) async => this.layout = layout;
 
   @override
   Future<String?> pendingPickupExport(String userId, String scenicId) async =>
@@ -55,19 +76,24 @@ class _PickupAccount extends WorkstationAccount {
   }) async {
     expect(scenicId, '42');
     if (post) {
+      expect(suffix, '/layout');
       requests.add(body!);
       if (requests.length == 1) throw StateError('提交结果待确认');
+      final layout = body['layout'] as Map<String, Object>;
+      paper = {
+        for (final key in ['widthMm', 'heightMm']) key: layout[key]!,
+      };
       ready = true;
-      return batch;
+      return response;
     }
     if (suffix.isEmpty) {
       return {
-        'exports': [if (ready) batch],
+        'exports': [if (ready) response],
       };
     }
     expect(suffix, '/QR-TEST-001/PDF');
     return {
-      ...batch,
+      ...response,
       'files': [
         {'partNo': 1, 'fileName': 'QR-TEST-001.pdf', 'sizeBytes': 100},
       ],
@@ -82,7 +108,10 @@ class _PickupBridge extends PrintBridge {
 
   List<String> drivers = [];
   bool paperAvailable = true;
+  String paperRegistration = 'registered';
   String? preferencesPrinter;
+  List<dynamic>? paperArguments;
+  final registrations = <List<dynamic>>[];
   Map<String, String> queues = {
     '卡纸打印机 A': 'Other Label Driver',
     '卡纸打印机 B': 'Other Label Driver',
@@ -92,8 +121,14 @@ class _PickupBridge extends PrintBridge {
   Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
     if (method == 'listPrinterDrivers') return drivers;
     if (method == 'checkPickupCardPaper') {
-      expect(queues.containsKey(args.single), isTrue);
+      expect(queues.containsKey(args.first), isTrue);
+      paperArguments = args;
       return paperAvailable;
+    }
+    if (method == 'registerPickupCardPaper') {
+      expect(queues.containsKey(args.first), isTrue);
+      registrations.add(args);
+      return paperRegistration;
     }
     if (method == 'printerPreferences') {
       preferencesPrinter = args.single as String;
@@ -111,6 +146,69 @@ class _PickupBridge extends PrintBridge {
 
 void main() {
   for (final width in [375.0, 1280.0]) {
+    testWidgets('排版画布在 ${width.toInt()} px 使用草稿试打和保存', (tester) async {
+      await tester.binding.setSurfaceSize(Size(width, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      PickupLayout? sample;
+      PickupLayout? saved;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => showDialog<PickupLayout>(
+                  context: context,
+                  builder: (_) => PickupLayoutDialog(
+                    initial: PickupLayout.standard,
+                    codesOnly: true,
+                    scenicCode: 'TEST',
+                    onSave: (draft) async {
+                      saved = draft;
+                    },
+                    onTest: (draft) async {
+                      sample = draft;
+                      return '受控试打';
+                    },
+                  ),
+                ),
+                child: const Text('打开'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextField, '纸张长度'), '125.5');
+      await tester.tap(find.text('试打一张'));
+      await tester.pumpAndSettle();
+      expect(sample!.paper.height, 125.5);
+      expect(saved, isNull);
+      expect(find.text('受控试打'), findsOneWidget);
+
+      final element = find.widgetWithText(ListTile, '条形码');
+      await tester.ensureVisible(element);
+      await tester.tap(element);
+      await tester.pumpAndSettle();
+      final height = find.widgetWithText(TextField, '条形码高度');
+      await tester.scrollUntilVisible(
+        height,
+        155,
+        scrollable: find
+            .descendant(
+              of: find.byType(SingleChildScrollView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.enterText(height, '15');
+      await tester.tap(find.text('应用排版'));
+      await tester.pumpAndSettle();
+      expect(saved![PickupElement.barcode].height, 15);
+      expect(saved!.paper.height, 125.5);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('更多操作在 ${width.toInt()} px 打开取片码入口', (tester) async {
       await tester.binding.setSurfaceSize(Size(width, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -159,6 +257,7 @@ void main() {
         await tester.tap(find.text(label));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump();
       }
 
       await tester.pumpWidget(page(const ValueKey('original')));
@@ -180,33 +279,43 @@ void main() {
 
       bridge.queues = {'柜台标签机': 'Zenpert 4T530', '照片机': 'EPSON L8050 Series'};
       await tapInDialog('刷新检测');
-      expect(find.text('Zenpert 4T530 队列：柜台标签机'), findsOneWidget);
+      expect(find.text('打开系统打印设置'), findsNothing);
       await tapInDialog('请选择系统打印队列');
-      bridge.paperAvailable = false;
       await tapInDialog('柜台标签机');
-      expect(find.textContaining('当前队列缺少 54 × 90 mm 纸型'), findsOneWidget);
+      expect(bridge.paperArguments, isNull);
+      expect(find.text('打开打印首选项'), findsNothing);
+      bridge.paperRegistration = 'unsupported';
       expect(
         tester
             .widget<FilledButton>(find.widgetWithText(FilledButton, '保存打印机'))
             .onPressed,
-        isNull,
+        isNotNull,
       );
-      await tapInDialog('打开打印首选项');
-      expect(bridge.preferencesPrinter, '柜台标签机');
-      bridge.paperAvailable = true;
-      await tapInDialog('刷新检测');
-      expect(find.text('已检测到 54 × 90 mm 纸型。'), findsOneWidget);
       await tester.tap(find.text('保存打印机'));
       await tester.pumpAndSettle();
       expect(account.printer, '柜台标签机');
+      expect(bridge.registrations.single, ['柜台标签机', 80, 120]);
+      expect(find.textContaining('未接受 80 × 120 mm'), findsOneWidget);
 
       account.ready = true;
       await tester.pumpWidget(page(const ValueKey('reopened')));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('下载或打印'));
+      await tester.scrollUntilVisible(
+        find.text('下载或打印'),
+        140,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
       await tapInDialog('下载或打印');
+      bridge.paperAvailable = false;
       await tapInDialog('选择打印机');
       expect(find.text('柜台标签机'), findsOneWidget);
+      expect(bridge.paperArguments, ['柜台标签机', 54, 90]);
+      await tapInDialog('打开打印首选项');
+      expect(bridge.preferencesPrinter, '柜台标签机');
+      bridge.paperAvailable = true;
+      await tapInDialog('刷新检测');
+      expect(find.text('可按 54 × 90 mm 打印。'), findsOneWidget);
       bridge.queues.remove('柜台标签机');
       await tapInDialog('刷新检测');
       expect(
@@ -220,7 +329,49 @@ void main() {
     }, skip: !Platform.isWindows);
   }
 
-  testWidgets('取片卡保留原请求号，PDF 就绪后可选专用打印队列', (tester) async {
+  testWidgets('应用排版自动配置唯一 Zenpert，拒绝新纸型时保留排版', (tester) async {
+    final account = _PickupAccount();
+    final bridge = _PickupBridge()
+      ..queues = {'标签柜台': 'Zenpert 4T530', '照片机': 'EPSON L8050 Series'};
+    const scenic = (id: '42', name: '测试景区', code: 'TEST');
+    final session = WorkstationSession(bridge, account: account)
+      ..identity = const WorkstationIdentity('7', '测试人员', 'operator', [scenic])
+      ..scenic = scenic;
+    addTearDown(session.dispose);
+    addTearDown(bridge.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: PickupCardsPage(session: session, visible: true)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> saveWidth(String width) async {
+      await tester.tap(find.text('排版设置'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.enterText(find.widgetWithText(TextField, '纸张宽度'), width);
+      await tester.tap(find.text('应用排版'));
+      await tester.pumpAndSettle();
+    }
+
+    await saveWidth('80');
+    expect(account.printer, '标签柜台');
+    expect(bridge.registrations.single, ['标签柜台', 80, 120]);
+    expect(find.textContaining('登记 80 × 120 mm 纸型'), findsOneWidget);
+    expect(find.byType(Dialog), findsNothing);
+
+    bridge.queues['标签柜台 2'] = 'Zenpert 4T530';
+    bridge.paperRegistration = 'unsupported';
+    await saveWidth('125');
+    expect(bridge.registrations.last, ['标签柜台', 125, 120]);
+    expect(jsonDecode(account.layout!)['widthMm'], 125);
+    expect(find.textContaining('未接受 125 × 120 mm'), findsOneWidget);
+    expect(find.textContaining('已保存 125 × 120 mm'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, skip: !Platform.isWindows);
+
+  testWidgets('待确认时可编辑排版，PDF 重试和送打仍用原请求纸型', (tester) async {
     final account = _PickupAccount();
     final bridge = _PickupBridge();
     const scenic = (id: '42', name: '测试景区', code: 'TEST');
@@ -235,17 +386,50 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.text('排版设置'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('卡面预览 · 80 × 120 mm'), findsOneWidget);
+    final width = find.widgetWithText(TextField, '纸张宽度');
+    await tester.enterText(width, '91.5');
+    await tester.tap(find.text('应用排版'));
+    await tester.pumpAndSettle();
+    expect(jsonDecode(account.layout!)['widthMm'], 91.5);
+    expect(find.textContaining('尺寸 91.5 × 120 mm'), findsOneWidget);
     await tester.tap(find.text('生成 PDF'));
     await tester.pumpAndSettle();
     expect(account.pending, isNotNull);
     expect(find.text('提交结果待确认'), findsOneWidget);
+    final originalPending = account.pending;
+    expect(
+      tester
+          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '排版设置'))
+          .onPressed,
+      isNotNull,
+    );
+    await tester.tap(find.text('排版设置'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.enterText(width, '88');
+    await tester.tap(find.text('应用排版'));
+    await tester.pumpAndSettle();
+    expect(jsonDecode(account.layout!)['widthMm'], 88);
+    expect(account.pending, originalPending);
+    expect(find.textContaining('尺寸 88 × 120 mm'), findsOneWidget);
+    expect(find.textContaining('将沿用本次提交的 91.5 × 120 mm 排版'), findsOneWidget);
     await tester.tap(find.text('核对并重试生成 PDF'));
     await tester.pumpAndSettle();
     expect(account.pending, isNull);
     expect(account.requests.last, account.requests.first);
+    expect((account.requests.last['layout'] as Map)['widthMm'], 91.5);
 
     if (Platform.isWindows || Platform.isMacOS) {
-      await tester.ensureVisible(find.text('下载或打印'));
+      await tester.scrollUntilVisible(
+        find.text('下载或打印'),
+        140,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
       await tester.tap(find.text('下载或打印'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
@@ -271,6 +455,9 @@ void main() {
         isNotNull,
       );
       expect(find.text('卡纸打印机 B'), findsOneWidget);
+      if (Platform.isWindows) {
+        expect(bridge.paperArguments, ['卡纸打印机 B', 91.5, 120]);
+      }
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
     }

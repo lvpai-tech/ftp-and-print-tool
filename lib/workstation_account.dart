@@ -195,6 +195,22 @@ class WorkstationAccount {
   Future<String?> pendingPickupExport(String userId, String scenicId) =>
       _withStorage(() => _storage.read(key: '$_key:cards:$userId:$scenicId'));
 
+  Future<String?> pickupCardLayout(String userId, String scenicId) =>
+      _withStorage(
+        () => _storage.read(key: '$_key:pickup-layout:$userId:$scenicId'),
+      );
+
+  Future<void> rememberPickupCardLayout(
+    String userId,
+    String scenicId,
+    String layout,
+  ) => _withStorage(
+    () => _storage.write(
+      key: '$_key:pickup-layout:$userId:$scenicId',
+      value: layout,
+    ),
+  );
+
   Future<String?> preferredPickupPrinter() =>
       _withStorage(() => _storage.read(key: '$_key:pickup-printer'));
 

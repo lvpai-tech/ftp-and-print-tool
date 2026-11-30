@@ -9,6 +9,8 @@ import 'package:path/path.dart' as path;
 import '../../ui/workstation_form_dialog.dart';
 import '../../workstation_session.dart';
 import 'api.dart';
+import 'layout.dart';
+import 'layout_dialog.dart';
 import 'printer_dialog.dart';
 
 class PickupCardsPage extends StatefulWidget {
@@ -35,9 +37,12 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
   final _quantity = TextEditingController(text: '2');
   List<PickupExport> _exports = [];
   PickupExportRequest? _pending;
+  PickupLayout _layout = PickupLayout.standard;
   Timer? _poll;
   String? _error, _listError, _message, _printer;
   bool _restored = false;
+  bool _layoutReady = false;
+  bool _layoutLoading = true;
   bool _codesOnly = false;
   bool _busy = false;
   bool _refreshing = false;
@@ -46,6 +51,7 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
   void initState() {
     super.initState();
     unawaited(_restore());
+    unawaited(_restoreLayout());
     unawaited(_refresh());
     _poll = Timer.periodic(const Duration(seconds: 4), (_) {
       if (widget.visible && _exports.any((batch) => batch.active)) {
@@ -63,9 +69,114 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
 
   String _describe(Object error) => switch (error) {
     StateError(:final message) => message,
-    TypeError() || FormatException() => '取片卡数据格式无效，请刷新或联系管理员',
+    FormatException(:final message) => message,
+    TypeError() => '取片卡数据格式无效，请刷新或联系管理员',
     _ => '$error',
   };
+
+  Future<void> _restoreLayout() async {
+    try {
+      final layout = await _api.restoreLayout();
+      if (mounted) {
+        setState(() {
+          _layout = layout;
+          _layoutReady = true;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() => _error = '读取排版失败。可重新编辑并应用排版。${_describe(error)}');
+      }
+    } finally {
+      if (mounted) setState(() => _layoutLoading = false);
+    }
+  }
+
+  Future<void> _configureLayout() => _perform(() async {
+    final saved = await showDialog<PickupLayout>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PickupLayoutDialog(
+        initial: _layout,
+        codesOnly: _codesOnly,
+        scenicCode: _scenic.code,
+        onSave: _api.rememberLayout,
+        onTest: _testPrint,
+      ),
+    );
+    if (saved == null || !mounted) return;
+    setState(() {
+      _layout = saved;
+      _layoutReady = true;
+      _message = '已保存 ${saved.paper.label} 取片卡排版。';
+    });
+    if (Platform.isWindows) await _prepareSavedPaper(saved.paper);
+  });
+
+  Future<void> _prepareSavedPaper(PickupPaper paper) async {
+    final bridge = widget.session.printBridge;
+    final account = widget.session.account!;
+    final preferred = await account.preferredPickupPrinter();
+    if (!await _connectPrinter()) return;
+    final queues = (await bridge.call('listPrinters', [true]) as List)
+        .cast<Map>();
+    if (!mounted || !widget.visible) return;
+    final zenpertQueues = queues
+        .where(
+          (row) =>
+              (row['DriverName'] as String).toLowerCase() ==
+              pickupZenpertDriver,
+        )
+        .map((row) => row['Name'] as String)
+        .toSet();
+    final printer =
+        preferred ?? (zenpertQueues.length == 1 ? zenpertQueues.single : null);
+    if (printer == null || !queues.any((row) => row['Name'] == printer)) {
+      setState(() => _message = '已保存 ${paper.label} 排版。请在「配置取片卡打印机」中选择队列。');
+      return;
+    }
+    await _registerPaper(
+      printer,
+      paper,
+      layoutSaved: true,
+      remember: preferred == null,
+    );
+  }
+
+  Future<void> _registerPaper(
+    String printer,
+    PickupPaper paper, {
+    bool layoutSaved = false,
+    bool remember = false,
+  }) async {
+    final result = await widget.session.printBridge.run(
+      'registerPickupCardPaper',
+      [printer, paper.width, paper.height],
+    );
+    final message = switch (result) {
+      'listed' => '「$printer」已支持 ${paper.label}，可以试打。',
+      'registered' => '已为「$printer」登记 ${paper.label} 纸型，可以试打。',
+      'custom' => '「$printer」可按 ${paper.label} 自定义尺寸试打。',
+      'unsupported' => throw StateError(
+        '「$printer」未接受 ${paper.label}。请核对打印首选项中的纸型后重新保存。',
+      ),
+      _ => throw StateError('无法确认纸型配置结果，请重新保存。'),
+    };
+    if (remember) await widget.session.account!.rememberPickupPrinter(printer);
+    if (!mounted) return;
+    setState(() {
+      _printer = printer;
+      _message = layoutSaved ? '排版已保存。$message' : message;
+    });
+  }
+
+  Future<String?> _testPrint(PickupLayout layout) => _sendPdf(
+    '取片卡试打样张.pdf',
+    layout.paper,
+    sample: true,
+    write: (file) async =>
+        file.writeAsBytes(await _api.sample(layout, _codesOnly), flush: true),
+  );
 
   Future<void> _restore() async {
     try {
@@ -136,7 +247,8 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
     }
     await _perform(() async {
       final request =
-          _pending ?? PickupExportRequest(count, _codesOnly, format);
+          _pending ??
+          PickupExportRequest(count, _codesOnly, format, layout: _layout);
       await _api.remember(request);
       if (!mounted) return;
       setState(() => _pending = request);
@@ -251,27 +363,39 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
     if (mounted) setState(() => _message = '已保存到 ${target.path}');
   }
 
-  Future<String?> _choosePrinter({String? fileName}) async {
+  Future<bool> _connectPrinter() async {
     final session = widget.session;
     final bridge = session.printBridge;
     if (!bridge.connected) await session.startPrinting();
-    if (!mounted || !widget.visible) return null;
+    if (!mounted || !widget.visible) return false;
     if (!bridge.connected) throw StateError(bridge.error ?? '请先启动打印服务');
+    return true;
+  }
+
+  Future<String?> _choosePrinter({
+    required PickupPaper paper,
+    String? fileName,
+    bool sample = false,
+  }) async {
+    if (!await _connectPrinter() || !mounted) return null;
+    final session = widget.session;
     final preferred =
         _printer ?? await session.account!.preferredPickupPrinter();
     if (!mounted || !widget.visible) return null;
     return showDialog<String>(
       context: context,
       builder: (_) => PickupPrinterDialog(
-        bridge: bridge,
+        bridge: session.printBridge,
         printer: preferred,
         fileName: fileName,
+        paper: paper,
+        sample: sample,
       ),
     );
   }
 
   Future<void> _configurePrinter() => _perform(() async {
-    final printer = await _choosePrinter();
+    final printer = await _choosePrinter(paper: _layout.paper);
     if (printer == null || !mounted) return;
     await widget.session.account!.rememberPickupPrinter(printer);
     if (!mounted) return;
@@ -279,39 +403,60 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
       _printer = printer;
       _message = '已保存取片卡打印机「$printer」。';
     });
+    if (Platform.isWindows) await _registerPaper(printer, _layout.paper);
   });
 
   Future<void> _print(PickupExport batch, PickupFile file) async {
     final session = widget.session;
+    final message = await _sendPdf(
+      file.name,
+      batch.paper,
+      write: (target) => _api.download(batch, file, target),
+    );
+    if (message == null) return;
+    if (mounted) {
+      setState(() => _message = message);
+    } else {
+      session.report(message);
+    }
+  }
+
+  Future<String?> _sendPdf(
+    String filename,
+    PickupPaper paper, {
+    required Future<void> Function(File) write,
+    bool sample = false,
+  }) async {
+    final session = widget.session;
     final bridge = session.printBridge;
-    final printer = await _choosePrinter(fileName: file.name);
-    if (printer == null || !mounted) return;
+    final printer = await _choosePrinter(
+      fileName: filename,
+      paper: paper,
+      sample: sample,
+    );
+    if (printer == null || !mounted) return null;
     _printer = printer;
     final temporary = await Directory.systemTemp.createTemp('lvpai-pickup-');
     try {
-      final pdf = File(path.join(temporary.path, file.name));
-      await _api.download(batch, file, pdf);
+      final pdf = File(path.join(temporary.path, filename));
+      await write(pdf);
       if (!mounted ||
           !widget.visible ||
           session.personnelToken == null ||
           session.updating) {
-        return;
+        return null;
       }
       final result = await bridge.run('printPickupCardPdf', [
         printer,
         pdf.path,
+        paper.width,
+        paper.height,
       ]);
       if (result is! Map || result['submitted'] != true) {
         throw StateError('未收到送打确认，请核对系统队列和已出卡片后再决定是否补打');
       }
       final jobId = result['jobId'];
-      final message =
-          '已提交到「$printer」${jobId == null ? '' : ' · $jobId'}，请核对出纸。';
-      if (mounted) {
-        setState(() => _message = message);
-      } else {
-        session.report(message);
-      }
+      return '${sample ? '样卡' : '取片卡'}已提交到「$printer」${jobId == null ? '' : ' · $jobId'}，请核对出纸。';
     } finally {
       await temporary.delete(recursive: true);
     }
@@ -321,7 +466,12 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final pending = _pending;
-    final generating = _restored && !_busy && !_refreshing;
+    final paper = _layout.paper;
+    final generating =
+        _restored &&
+        (pending != null || _layoutReady) &&
+        !_busy &&
+        !_refreshing;
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
@@ -344,7 +494,20 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
                           '${_scenic.name} · 卡片设置',
                           style: theme.textTheme.titleLarge,
                         ),
-                        const Text('PDF 每页一张，尺寸 54 × 90 mm。完整卡面沿用运营后台背景设置。'),
+                        Text(
+                          _layoutLoading
+                              ? '正在读取取片卡排版…'
+                              : _layoutReady
+                              ? 'PDF 每页一张，尺寸 ${paper.label}。完整卡面沿用运营后台背景设置。'
+                              : '请应用一份有效排版后再生成取片卡。',
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _busy || _layoutLoading || !_restored
+                              ? null
+                              : _configureLayout,
+                          icon: const Icon(Icons.dashboard_customize_outlined),
+                          label: const Text('排版设置'),
+                        ),
                         SizedBox(
                           width: 200,
                           child: TextField(
@@ -373,6 +536,11 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
                           title: const Text('仅打印识别码'),
                           subtitle: const Text('预印卡纸用，保留太阳码、条形码和编号。'),
                         ),
+                        if (pending != null)
+                          Text(
+                            '上一笔提交待确认。重试将沿用本次提交的 '
+                            '${(pending.layout?.paper ?? PickupPaper.legacy).label} 排版。',
+                          ),
                         Wrap(
                           spacing: 8,
                           runSpacing: 8,
@@ -460,7 +628,8 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '${batch.batchNo} · ${batch.format.code} · ${batch.quantity} 张',
+                            '${batch.batchNo} · ${batch.format.code} · ${batch.quantity} 张'
+                            '${batch.format == PickupFormat.pdf ? ' · ${batch.paper.label}' : ''}',
                           ),
                           Text(
                             batch.statusLabel,

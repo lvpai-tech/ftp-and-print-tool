@@ -8,6 +8,9 @@ import '../../ui/app_dialogs.dart';
 import '../../ui/dropdown_field.dart';
 import '../../ui/workstation_form_dialog.dart';
 import '../print_bridge.dart';
+import 'layout.dart';
+
+const pickupZenpertDriver = 'zenpert 4t530';
 
 class PickupPrinterDialog extends StatefulWidget {
   const PickupPrinterDialog({
@@ -15,18 +18,21 @@ class PickupPrinterDialog extends StatefulWidget {
     required this.bridge,
     this.printer,
     this.fileName,
+    this.paper = PickupPaper.legacy,
+    this.sample = false,
   });
 
   final PrintBridge bridge;
   final String? printer;
   final String? fileName;
+  final PickupPaper paper;
+  final bool sample;
 
   @override
   State<PickupPrinterDialog> createState() => _PickupPrinterDialogState();
 }
 
 class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
-  static const _zenpertDriver = 'zenpert 4t530';
   static final _driverPage = Uri.https(
     'www.bartendersoftware.com',
     '/cn/resources/printer-drivers/zenpert/zenpert-4t530',
@@ -65,7 +71,8 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
         for (final row in result.cast<Map>()) {
           final name = row['Name'] as String;
           queues.add(name);
-          if ((row['DriverName'] as String).toLowerCase() == _zenpertDriver) {
+          if ((row['DriverName'] as String).toLowerCase() ==
+              pickupZenpertDriver) {
             zenpertQueues.add(name);
           }
         }
@@ -73,7 +80,7 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
             zenpertQueues.isNotEmpty ||
             (await widget.bridge.call('listPrinterDrivers') as List)
                 .cast<String>()
-                .any((name) => name.toLowerCase() == _zenpertDriver);
+                .any((name) => name.toLowerCase() == pickupZenpertDriver);
       } else {
         queues.addAll(result.cast<String>());
       }
@@ -92,12 +99,17 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
   }
 
   Future<({bool available, String? error})>? _checkPaper(String? printer) =>
-      Platform.isWindows && printer != null ? _readPaper(printer) : null;
+      Platform.isWindows && widget.fileName != null && printer != null
+      ? _readPaper(printer)
+      : null;
 
   Future<({bool available, String? error})> _readPaper(String printer) async {
     try {
-      final supported =
-          await widget.bridge.call('checkPickupCardPaper', [printer]) as bool;
+      final supported = await widget.bridge.call('checkPickupCardPaper', [
+        printer,
+        widget.paper.width,
+        widget.paper.height,
+      ]) as bool;
       return (available: supported, error: null);
     } catch (error) {
       return (available: false, error: appErrorMessage(error));
@@ -121,9 +133,7 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
 
   String? get _status {
     if (_loading) return null;
-    if (_zenpertQueues.isNotEmpty) {
-      return 'Zenpert 4T530 队列：${_zenpertQueues.join('、')}';
-    }
+    if (_zenpertQueues.isNotEmpty) return null;
     if (_driverInstalled == true) {
       return 'Zenpert 4T530 驱动已安装。请连接打印机，在 Windows 添加队列后刷新。';
     }
@@ -148,6 +158,7 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
     AsyncSnapshot<({bool available, String? error})> paper,
   ) {
     final file = widget.fileName;
+    final size = widget.paper.label;
     final choice = _queues.contains(_choice) ? _choice : null;
     final error = _launchError ?? _readError;
     final checkingPaper = paper.connectionState == ConnectionState.waiting;
@@ -155,15 +166,20 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
     final canConfirm =
         !_loading &&
         choice != null &&
-        (!Platform.isWindows || paperResult?.available == true);
+        (file == null || !Platform.isWindows || paperResult?.available == true);
     return WorkstationFormDialog(
-      title: file == null ? '配置取片卡打印机' : '确认打印取片卡',
+      title: file == null
+          ? '配置取片卡打印机'
+          : widget.sample
+          ? '确认试打取片卡'
+          : '确认打印取片卡',
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 12,
         children: [
           if (file != null) Text(file),
-          const Text('请选择标签打印机。请装入 54 × 90 mm 卡纸，按原尺寸每页打印一张。'),
+          if (file != null) Text('请装入 $size 卡纸，每页打印一张。'),
+          if (widget.sample) const Text('只打印一张排版样卡，不分配正式取片码。'),
           if (_loading) const LinearProgressIndicator(),
           if (_status case final status?) Text(status),
           if (error != null)
@@ -189,45 +205,47 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
             ),
           if (!_loading && choice != null && Platform.isWindows)
             if (checkingPaper)
-              const Text('正在检查 54 × 90 mm 纸型…')
+              Text('正在检查 $size 纸型…')
             else if (paperResult case final result?)
               Text(
                 result.error ??
                     (result.available
-                        ? '已检测到 54 × 90 mm 纸型。'
-                        : '当前队列缺少 54 × 90 mm 纸型。请在打印首选项里添加该尺寸，再返回刷新。'),
+                        ? '可按 $size 打印。'
+                        : '打印机未接受 $size。请核对打印首选项后刷新。'),
               ),
-          Wrap(
-            spacing: 6,
-            runSpacing: 4,
-            children: [
-              if (Platform.isWindows && _driverInstalled != true && !_loading)
-                TextButton(
-                  onPressed: () => _open(_driverPage, '无法打开 Zenpert 官方驱动页。'),
-                  child: const Text('下载 Zenpert 驱动'),
+          if (file != null || _zenpertQueues.isEmpty)
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                if (Platform.isWindows && _driverInstalled != true && !_loading)
+                  TextButton(
+                    onPressed: () => _open(_driverPage, '无法打开 Zenpert 官方驱动页。'),
+                    child: const Text('下载 Zenpert 驱动'),
+                  ),
+                if (Platform.isWindows &&
+                    (_queues.isEmpty || _zenpertQueues.isEmpty))
+                  TextButton(
+                    onPressed: () =>
+                        _open(_printerSettings, '请在 Windows 设置中打开「打印机和扫描仪」。'),
+                    child: const Text('打开系统打印设置'),
+                  ),
+                if (!_loading &&
+                    choice != null &&
+                    paperResult?.available == false)
+                  TextButton(
+                    onPressed: () => _launch(() async {
+                      await widget.bridge.call('printerPreferences', [choice]);
+                    }),
+                    child: const Text('打开打印首选项'),
+                  ),
+                TextButton.icon(
+                  onPressed: _loading ? null : _refresh,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('刷新检测'),
                 ),
-              if (Platform.isWindows)
-                TextButton(
-                  onPressed: () =>
-                      _open(_printerSettings, '请在 Windows 设置中打开「打印机和扫描仪」。'),
-                  child: const Text('打开系统打印设置'),
-                ),
-              if (!_loading &&
-                  choice != null &&
-                  paperResult?.available == false)
-                TextButton(
-                  onPressed: () => _launch(() async {
-                    await widget.bridge.call('printerPreferences', [choice]);
-                  }),
-                  child: const Text('打开打印首选项'),
-                ),
-              TextButton.icon(
-                onPressed: _loading ? null : _refresh,
-                icon: const Icon(Icons.refresh),
-                label: const Text('刷新检测'),
-              ),
-            ],
-          ),
+              ],
+            ),
         ],
       ),
       actions: [
@@ -237,7 +255,13 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
         ),
         FilledButton(
           onPressed: canConfirm ? () => Navigator.pop(context, choice) : null,
-          child: Text(file == null ? '保存打印机' : '送打此卷'),
+          child: Text(
+            file == null
+                ? '保存打印机'
+                : widget.sample
+                ? '送打一张样卡'
+                : '送打此卷',
+          ),
         ),
       ],
     );

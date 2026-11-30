@@ -1,23 +1,137 @@
 # Bundled Windows PowerShell adapter for WinRT PDF rendering and the selected driver.
-param([switch]$CheckPaper)
+param([switch]$CheckPaper, [switch]$RegisterPaper)
 
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -ne 5) { throw 'Windows PowerShell 5 is required for WinRT' }
-if (-not $CheckPaper -and (-not $env:LVPAI_PICKUP_PDF -or -not (Test-Path -LiteralPath $env:LVPAI_PICKUP_PDF -PathType Leaf))) { exit 22 }
+if (-not ($CheckPaper -or $RegisterPaper) -and (-not $env:LVPAI_PICKUP_PDF -or -not (Test-Path -LiteralPath $env:LVPAI_PICKUP_PDF -PathType Leaf))) { exit 22 }
 
 Add-Type -AssemblyName System.Drawing
-$width = 54 / 25.4 * 100
-$height = 90 / 25.4 * 100
+[double]$widthMm = 54
+[double]$heightMm = 90
+if ($env:LVPAI_PICKUP_WIDTH_MM -or $env:LVPAI_PICKUP_HEIGHT_MM) {
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $style = [Globalization.NumberStyles]::Float
+    if (-not [double]::TryParse($env:LVPAI_PICKUP_WIDTH_MM, $style, $culture, [ref]$widthMm) -or
+        -not [double]::TryParse($env:LVPAI_PICKUP_HEIGHT_MM, $style, $culture, [ref]$heightMm) -or
+        [double]::IsNaN($widthMm) -or [double]::IsNaN($heightMm) -or
+        $widthMm -lt 30 -or $widthMm -gt 300 -or $heightMm -lt 30 -or $heightMm -gt 400) { exit 23 }
+}
+$width = $widthMm / 25.4 * 100
+$height = $heightMm / 25.4 * 100
+if ([string]::IsNullOrWhiteSpace($env:LVPAI_PICKUP_PRINTER)) { exit 23 }
 $settings = [System.Drawing.Printing.PrinterSettings]::new()
 $settings.PrinterName = $env:LVPAI_PICKUP_PRINTER
 if (-not $settings.IsValid) {
-    if ($CheckPaper) { exit 23 }
+    if ($CheckPaper -or $RegisterPaper) { exit 23 }
     exit 21
 }
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class PickupPaperDriver {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PrinterDefaults {
+        public IntPtr DataType, DevMode;
+        public int Access;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct FormInfo {
+        public int Flags;
+        public string Name;
+        public int Width, Height, Left, Top, Right, Bottom;
+    }
+
+    [DllImport("kernel32.dll")] private static extern IntPtr GlobalLock(IntPtr handle);
+    [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(IntPtr handle);
+    [DllImport("kernel32.dll")] private static extern IntPtr GlobalFree(IntPtr handle);
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateDC(string driver, string device, string port, IntPtr mode);
+    [DllImport("gdi32.dll")] private static extern int GetDeviceCaps(IntPtr dc, int index);
+    [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr dc);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode)]
+    private static extern bool OpenPrinter(string queue, out IntPtr printer, ref PrinterDefaults defaults);
+    [DllImport("winspool.drv")] private static extern bool ClosePrinter(IntPtr printer);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode)]
+    private static extern bool GetForm(IntPtr printer, string name, int level, IntPtr buffer, int length, out int needed);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode)]
+    private static extern bool AddForm(IntPtr printer, int level, ref FormInfo form);
+
+    public static bool Matches(string queue, IntPtr handle, double width, double height) {
+        const int dpiX = 88, dpiY = 90, physicalWidth = 110, physicalHeight = 111;
+        if (handle == IntPtr.Zero) return false;
+        IntPtr mode = GlobalLock(handle);
+        try {
+            if (mode == IntPtr.Zero) return false;
+            IntPtr dc = CreateDC("WINSPOOL", queue, null, mode);
+            if (dc == IntPtr.Zero) return false;
+            try {
+                int x = GetDeviceCaps(dc, dpiX), y = GetDeviceCaps(dc, dpiY);
+                return x > 0 && y > 0 &&
+                    Math.Abs(100.0 * GetDeviceCaps(dc, physicalWidth) / x - width) <= 2 &&
+                    Math.Abs(100.0 * GetDeviceCaps(dc, physicalHeight) / y - height) <= 2;
+            } finally { DeleteDC(dc); }
+        } finally {
+            if (mode != IntPtr.Zero) GlobalUnlock(handle);
+            GlobalFree(handle);
+        }
+    }
+
+    public static bool Register(string queue, string name, int width, int height) {
+        const int administerAndUse = 0xC, printerForm = 2;
+        IntPtr printer;
+        var defaults = new PrinterDefaults { Access = administerAndUse };
+        if (!OpenPrinter(queue, out printer, ref defaults)) return false;
+        try {
+            var form = new FormInfo { Flags = printerForm, Name = name, Width = width,
+                Height = height, Right = width, Bottom = height };
+            AddForm(printer, 1, ref form);
+            int needed;
+            GetForm(printer, name, 1, IntPtr.Zero, 0, out needed);
+            if (needed <= 0) return false;
+            IntPtr buffer = Marshal.AllocHGlobal(needed);
+            try {
+                if (!GetForm(printer, name, 1, buffer, needed, out needed)) return false;
+                var saved = (FormInfo)Marshal.PtrToStructure(buffer, typeof(FormInfo));
+                return saved.Width == width && saved.Height == height;
+            } finally { Marshal.FreeHGlobal(buffer); }
+        } finally { ClosePrinter(printer); }
+    }
+}
+'@
+
+$pageSettings = $settings.DefaultPageSettings
+$pageSettings.Landscape = $false
+function Test-PaperSize($Candidate) {
+    $pageSettings.PaperSize = $Candidate
+    $mode = $settings.GetHdevmode($pageSettings)
+    return [PickupPaperDriver]::Matches($settings.PrinterName, $mode, $width, $height)
+}
+
 $paper = $settings.PaperSizes | Where-Object {
     [Math]::Abs($_.Width - $width) -le 2 -and [Math]::Abs($_.Height - $height) -le 2
-} | Select-Object -First 1
-if ($null -eq $paper) { exit 21 }
+} | Sort-Object { [Math]::Abs($_.Width - $width) + [Math]::Abs($_.Height - $height) } |
+    Where-Object { Test-PaperSize $_ } | Select-Object -First 1
+if ($null -eq $paper) {
+    $paper = [System.Drawing.Printing.PaperSize]::new('Zhenji Pickup', [int]$width, [int]$height)
+    if (-not (Test-PaperSize $paper)) { exit 21 }
+    if ($RegisterPaper) {
+        $formWidth = [int]($widthMm * 1000)
+        $formHeight = [int]($heightMm * 1000)
+        $invariant = [Globalization.CultureInfo]::InvariantCulture
+        $formName = 'Zhenji {0}x{1}mm' -f ($formWidth / 1000).ToString($invariant), ($formHeight / 1000).ToString($invariant)
+        if ([PickupPaperDriver]::Register($settings.PrinterName, $formName, $formWidth, $formHeight)) {
+            Write-Output 'registered'
+        } else {
+            Write-Output 'custom'
+        }
+    }
+} elseif ($RegisterPaper) {
+    Write-Output 'listed'
+}
+if ($RegisterPaper) { exit 0 }
 if ($CheckPaper) { exit 0 }
 
 Add-Type -AssemblyName System.Runtime.WindowsRuntime

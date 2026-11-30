@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import '../../workstation_account.dart';
+import 'layout.dart';
 
 enum PickupFormat {
   pdf('PDF', 'pdf'),
@@ -14,7 +16,7 @@ enum PickupFormat {
 }
 
 class PickupExportRequest {
-  PickupExportRequest(this.quantity, this.codesOnly, this.format)
+  PickupExportRequest(this.quantity, this.codesOnly, this.format, {this.layout})
     : id = List.generate(
         16,
         (_) => _random.nextInt(256),
@@ -27,19 +29,28 @@ class PickupExportRequest {
     : quantity = json['quantity'] as int,
       codesOnly = json['codesOnly'] as bool,
       format = _format(json['format']),
+      layout = json['layout'] == null
+          ? null
+          : PickupLayout.fromJson(json['layout'] as Map<String, dynamic>),
       id = json['requestId'] as String;
 
   static final _random = Random.secure();
   final int quantity;
   final bool codesOnly;
   final PickupFormat format;
+  final PickupLayout? layout;
   final String id;
 
-  Map<String, Object> get fields => {
+  Map<String, Object> get exportFields => {
     'quantity': quantity,
     'codesOnly': codesOnly,
     'format': format.code,
     'requestId': id,
+  };
+
+  Map<String, Object> get fields => {
+    ...exportFields,
+    if (layout != null) 'layout': layout!.fields,
   };
 }
 
@@ -55,6 +66,9 @@ class PickupExport {
     Map<String, dynamic> summary,
   ) : batchNo = batch['batchNo'] as String,
       quantity = batch['quantity'] as int,
+      paper = batch['paper'] == null
+          ? PickupPaper.legacy
+          : PickupPaper.fromJson(batch['paper'] as Map<String, dynamic>),
       format = _format(summary['format']),
       status = summary['status'] as String,
       prepared = summary['prepared'] as int,
@@ -64,6 +78,7 @@ class PickupExport {
 
   final String batchNo, status;
   final PickupFormat format;
+  final PickupPaper paper;
   final int quantity, prepared, completedParts, partCount;
   final String? error;
 
@@ -113,6 +128,16 @@ class PickupCardsApi {
     return saved == null ? null : PickupExportRequest.restore(saved);
   }
 
+  Future<PickupLayout> restoreLayout() async {
+    final saved = await account.pickupCardLayout(userId, scenicId);
+    return saved == null
+        ? PickupLayout.standard
+        : PickupLayout.fromJson(jsonDecode(saved) as Map<String, dynamic>);
+  }
+
+  Future<void> rememberLayout(PickupLayout layout) => account
+      .rememberPickupCardLayout(userId, scenicId, jsonEncode(layout.fields));
+
   Future<void> remember(PickupExportRequest? request) =>
       account.rememberPickupExport(
         userId,
@@ -128,15 +153,45 @@ class PickupCardsApi {
         .toList();
   }
 
-  Future<PickupExport> submit(PickupExportRequest request) async =>
-      PickupExport.fromJson(
-        await account.requestPickupCards(
-          scenicId,
-          '',
-          body: {'scenicId': scenicId, ...request.fields},
-          post: true,
-        ),
-      );
+  Future<PickupExport> submit(PickupExportRequest request) async {
+    final layout = request.layout;
+    final export = {'scenicId': scenicId, ...request.exportFields};
+    final batch = PickupExport.fromJson(
+      await account.requestPickupCards(
+        scenicId,
+        layout == null ? '' : '/layout',
+        body: layout == null
+            ? export
+            : {'export': export, 'layout': layout.fields},
+        post: true,
+      ),
+    );
+    if (layout != null && !batch.paper.matches(layout.paper)) {
+      throw const FormatException('后台返回的批次纸型与提交的排版不符');
+    }
+    return batch;
+  }
+
+  Future<Uint8List> sample(PickupLayout layout, bool codesOnly) async {
+    final response = await account.requestPickupCards(
+      scenicId,
+      '/layout/preview',
+      body: {'layout': layout.fields, 'codesOnly': codesOnly},
+      post: true,
+    );
+    final paper = PickupPaper.fromJson(
+      response['paper'] as Map<String, dynamic>,
+    );
+    if (!paper.matches(layout.paper)) {
+      throw const FormatException('试打样张纸型与当前排版不符');
+    }
+    final bytes = base64Decode(response['pdf'] as String);
+    if (bytes.length < 5 ||
+        ascii.decode(bytes.sublist(0, 5), allowInvalid: true) != '%PDF-') {
+      throw const FormatException('后台未返回有效的试打 PDF');
+    }
+    return bytes;
+  }
 
   Future<PickupExport> retry(PickupExport batch) async => PickupExport.fromJson(
     await account.requestPickupCards(scenicId, batch.route, post: true),
@@ -144,7 +199,11 @@ class PickupCardsApi {
 
   Future<List<PickupFile>> files(PickupExport batch) async {
     final result = await account.requestPickupCards(scenicId, batch.route);
-    if (!PickupExport.fromJson(result).ready) {
+    final details = PickupExport.fromJson(result);
+    if (!details.paper.matches(batch.paper)) {
+      throw const FormatException('批次纸型信息已变化，请刷新导出记录');
+    }
+    if (!details.ready) {
       throw StateError('文件仍在生成或已过期，请刷新导出记录');
     }
     final files = (result['files'] as List)

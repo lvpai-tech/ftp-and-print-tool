@@ -90,7 +90,7 @@ async function serve({ input = process.stdin, send, configPath, root }) {
   }
   const read = readline.createInterface({ input, crlfDelay: Infinity });
   const mutations = new Set(['initialize', 'installPrintAuthorization', 'saveConfig', 'autoPrint', 'printJobs', 'continueJobs',
-    'printPickupCardPdf',
+    'printPickupCardPdf', 'registerPickupCardPaper',
     'markUnprinted', 'confirmPrinted', 'recoverPrintJob', 'queryJobs', 'refreshJobs', 'retryGenerationImage',
     'trialPrintItem', 'downloadJobZip',
     'activateScenicProfile', 'deleteScenicProfile',
@@ -116,7 +116,7 @@ async function serve({ input = process.stdin, send, configPath, root }) {
     if (method === 'checkPickupCardPaper') {
       if (process.platform !== 'win32') throw new Error('当前平台不支持读取 Windows 纸型');
       if (typeof args[0] !== 'string' || !args[0]) throw new Error('请选择取片卡打印机');
-      return require('./pickup-card-print').checkPickupCardPaper(root, args[0]);
+      return require('./pickup-card-print').checkPickupCardPaper(root, ...args);
     }
     if (method === 'initialize') {
       if (initialized) return snapshot();
@@ -150,16 +150,25 @@ async function serve({ input = process.stdin, send, configPath, root }) {
     if (personnelLocked && method !== 'shutdown' && !(method === 'autoPrint' && args[0] === false)) {
       throw new Error('工作台人员会话已锁定');
     }
+    if (method === 'registerPickupCardPaper') {
+      if (!personnel) throw new Error('请先登录工作台');
+      if (process.platform !== 'win32') throw new Error('当前平台不支持登记 Windows 纸型');
+      const [printer, width, height] = args;
+      if (typeof printer !== 'string' || !(await listPrinters()).includes(printer)) {
+        throw new Error('所选打印机已移除，请刷新并重新选择');
+      }
+      return require('./pickup-card-print').registerPickupCardPaper(root, printer, width, height);
+    }
     if (method === 'printPickupCardPdf') {
       if (!personnel) throw new Error('请先登录工作台');
-      const [printer, file] = args;
+      const [printer, file, width, height] = args;
       if (typeof printer !== 'string' || !(await listPrinters()).includes(printer)) {
         throw new Error('所选打印机已移除，请刷新并重新选择');
       }
       if (typeof file !== 'string' || !path.isAbsolute(file) || path.extname(file).toLowerCase() !== '.pdf') {
         throw new Error('缺少本次下载的取片卡 PDF');
       }
-      return require('./pickup-card-print').printPickupCardPdf(root, printer, file);
+      return require('./pickup-card-print').printPickupCardPdf(root, printer, file, width, height);
     }
     if (method === 'printerStatus') {
       if (!bridge) throw new Error('请先连接景区');

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../pickup_cards/layout.dart';
 import 'cups.dart';
 import 'print_api.dart';
 
@@ -360,31 +361,37 @@ class NativePrintDevices {
     }
   }
 
-  Future<ProcessResult> _runWindowsPickup(String printer, [String? filename]) =>
-      _run(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-File',
-          p.join(root, 'scripts', 'print-pickup-card.ps1'),
-          if (filename == null) '-CheckPaper',
-        ],
-        environment: {
-          'LVPAI_PICKUP_PRINTER': printer,
-          'LVPAI_PICKUP_PDF': filename ?? '',
-        },
-        timeout: filename == null
-            ? const Duration(seconds: 20)
-            : const Duration(minutes: 15),
-      );
+  Future<ProcessResult> _runWindowsPickup(
+    String printer,
+    PickupPaper paper, {
+    String? filename,
+    bool register = false,
+  }) => _run(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      p.join(root, 'scripts', 'print-pickup-card.ps1'),
+      if (filename == null) register ? '-RegisterPaper' : '-CheckPaper',
+    ],
+    environment: {
+      'LVPAI_PICKUP_PRINTER': printer,
+      'LVPAI_PICKUP_PDF': filename ?? '',
+      'LVPAI_PICKUP_WIDTH_MM': '${paper.width}',
+      'LVPAI_PICKUP_HEIGHT_MM': '${paper.height}',
+    },
+    timeout: filename == null
+        ? const Duration(seconds: 20)
+        : const Duration(minutes: 15),
+  );
 
-  Future<bool> checkPickupCardPaper(String printer) async {
+  Future<bool> checkPickupCardPaper(String printer, PickupPaper paper) async {
     if (!Platform.isWindows) throw StateError('当前平台不支持读取 Windows 纸型');
     if (printer.isEmpty) throw StateError('请选择取片卡打印机');
-    final result = await _runWindowsPickup(printer);
+    final result = await _runWindowsPickup(printer, paper);
     return switch (result.exitCode) {
       0 => true,
       21 => false,
@@ -392,7 +399,29 @@ class NativePrintDevices {
     };
   }
 
-  Future<PrintJson> pickup(String printer, String filename) async {
+  Future<String> registerPickupCardPaper(
+    String printer,
+    PickupPaper paper,
+  ) async {
+    if (!Platform.isWindows) throw StateError('当前平台不支持登记 Windows 纸型');
+    if (!(await list(false)).contains(printer)) {
+      throw StateError('所选打印机已移除，请刷新并重新选择');
+    }
+    final result = await _runWindowsPickup(printer, paper, register: true);
+    return switch ((result.exitCode, (result.stdout as String).trim())) {
+      (0, final status)
+          when const {'listed', 'registered', 'custom'}.contains(status) =>
+        status,
+      (21, _) => 'unsupported',
+      _ => throw StateError('无法配置所选打印机的纸型，请检查系统队列后重试'),
+    };
+  }
+
+  Future<PrintJson> pickup(
+    String printer,
+    String filename,
+    PickupPaper paper,
+  ) async {
     if (!p.isAbsolute(filename) ||
         p.extension(filename).toLowerCase() != '.pdf') {
       throw StateError('缺少本次下载的取片卡 PDF');
@@ -410,10 +439,14 @@ class NativePrintDevices {
     }
     const unknown = '送打结果无法确认，请核对系统队列和已出卡片后再决定是否补打';
     if (Platform.isWindows) {
-      final result = await _runWindowsPickup(printer, filename);
-      if (result.exitCode == 21) throw StateError('所选打印机未提供 54 × 90 mm 纸型');
+      final result = await _runWindowsPickup(
+        printer,
+        paper,
+        filename: filename,
+      );
+      if (result.exitCode == 21) throw StateError('所选打印机未提供 ${paper.label} 纸型');
       if (result.exitCode == 22) {
-        throw StateError('无法读取取片卡 PDF，或页面尺寸不是 54 × 90 mm');
+        throw StateError('无法读取取片卡 PDF，或页面尺寸不是 ${paper.label}');
       }
       if (result.exitCode != 0) throw StateError(unknown);
       return {'submitted': true};
@@ -438,14 +471,21 @@ class NativePrintDevices {
         .trim()
         .split(RegExp(r'\s+'))
         .map((value) => value.replaceFirst(RegExp(r'^\*'), ''));
+    final dimensions = RegExp(
+      r'(?:^|_)(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)(?:mm)?$',
+      caseSensitive: false,
+    );
     final media =
-        sizes
-            .where(
-              RegExp(r'(?:^|_)54x90(?:mm)?$', caseSensitive: false).hasMatch,
-            )
-            .firstOrNull ??
-        (sizes.contains('Custom') ? 'Custom.54x90mm' : null);
-    if (media == null) throw StateError('所选打印机未提供 54 × 90 mm 或自定义纸型');
+        sizes.where((size) {
+          final match = dimensions.firstMatch(size);
+          return match != null &&
+              (double.parse(match[1]!) - paper.width).abs() < .1 &&
+              (double.parse(match[2]!) - paper.height).abs() < .1;
+        }).firstOrNull ??
+        (sizes.contains('Custom')
+            ? 'Custom.${paper.width}x${paper.height}mm'
+            : null);
+    if (media == null) throw StateError('所选打印机未提供 ${paper.label} 或自定义纸型');
     final result = await _run('/usr/bin/lp', [
       '-d',
       printer,
@@ -465,9 +505,7 @@ class NativePrintDevices {
       filename,
     ], environment: PrintCups.environment);
     if (result.exitCode != 0) throw StateError(unknown);
-    return {
-      'submitted': true,
-      'jobId': '$printer-${PrintCups.jobId(result.stdout as String, printer)}',
-    };
+    final jobId = PrintCups.jobId(result.stdout as String, printer);
+    return {'submitted': true, 'jobId': '$printer-$jobId'};
   }
 }
