@@ -70,6 +70,19 @@ async function processClaimedJob(config, job, hooks = {}) {
   let completedSheets = record ? record.sheets.filter(sheet => sheet.state === 'DONE').length : startAt;
   let printerSummary = '';
   const fileCache = new Map();
+  const downloads = new AbortController();
+  let prefetch;
+
+  async function loadFile(item) {
+    const cached = fileCache.get(item.fileUrl);
+    if (cached) return cached;
+    const { buffer, contentType } = await downloadFile(config, item.fileUrl, downloads.signal);
+    const extension = contentType.includes('png') ? '.png' : '.jpg';
+    const file = path.join(directory, `${fileCache.size}-${item.kind}${extension}`);
+    await fs.promises.writeFile(file, buffer);
+    fileCache.set(item.fileUrl, file);
+    return file;
+  }
 
   const sheetSettleMs =
     config.printerSheetSettleMs != null
@@ -81,15 +94,11 @@ async function processClaimedJob(config, job, hooks = {}) {
       const item = sheets[index];
       if (record?.sheets[index].state === 'DONE') continue;
       const printer = resolvePrinter(config, item.kind, skipPrint);
-      let cached = fileCache.get(item.fileUrl);
-      if (!cached) {
-        const { buffer, contentType } = await downloadFile(config, item.fileUrl);
-        const extension = contentType.includes('png') ? '.png' : '.jpg';
-        const file = path.join(directory, `${fileCache.size}-${item.kind}${extension}`);
-        fs.writeFileSync(file, buffer);
-        cached = { file };
-        fileCache.set(item.fileUrl, cached);
+      if (prefetch) {
+        await prefetch;
+        prefetch = undefined;
       }
+      const file = await loadFile(item);
       let verified = skipPrint;
       if (skipPrint) {
         usedPrinters.push({ kind: item.kind, printer: `${printer || 'dry'}(skip-print)` });
@@ -99,7 +108,7 @@ async function processClaimedJob(config, job, hooks = {}) {
         if (record) record = recovery.beforeSubmit(record, index, printer, item.kind, config.location);
         const documentName = record?.sheets[index].documentName;
         const windowsScript = config.command.some(part => /(?:^|[\\/])print-image\.ps1$/i.test(part));
-        const { cupsJobId, windowsJobId } = await runPrintCommand(config, item, cached.file, printer, documentName)
+        const { cupsJobId, windowsJobId } = await runPrintCommand(config, item, file, printer, documentName)
           .catch((error) => {
             if (record && error.beforeSubmission) {
               record = recovery.mark(record, index, { state: 'READY', documentName: undefined });
@@ -112,6 +121,13 @@ async function processClaimedJob(config, job, hooks = {}) {
         if (checkPrinter) {
           try {
             if (requireCupsJobId && cupsJobId == null) throw new Error('系统已受理，但未返回可核对的 CUPS 作业编号');
+            let nextIndex = index + 1;
+            while (record?.sheets[nextIndex]?.state === 'DONE') nextIndex += 1;
+            const next = sheets[nextIndex];
+            if (next && !fileCache.has(next.fileUrl)) {
+              // A failed prefetch leaves the normal download available when the next sheet is due.
+              prefetch = loadFile(next).catch(() => {});
+            }
             verified = await watchAfterSubmit(config, [printer], submittedAt, {
               ...hooks.watchOptions,
               settleMs: sheetSettleMs,
@@ -159,6 +175,7 @@ async function processClaimedJob(config, job, hooks = {}) {
     printerSummary = summarizePrinters(record && !skipPrint
       ? record.sheets.filter(sheet => sheet.printer) : usedPrinters);
   } catch (error) {
+    downloads.abort();
     const progress =
       totalSheets > 0 ? `（已完成${completedSheets}/${totalSheets}张，待继续）` : '';
     const reason = `${error.message}${progress}`.slice(0, 480);
@@ -188,6 +205,8 @@ async function processClaimedJob(config, job, hooks = {}) {
       totalSheets,
     };
   } finally {
+    downloads.abort();
+    await prefetch;
     fs.rmSync(directory, { recursive: true, force: true });
   }
 

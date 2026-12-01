@@ -394,7 +394,10 @@ class NativePrintRuntime {
       case 'trialPrintItem':
         return _trial(printObject(first, '试打印条目无效'), args.elementAtOrNull(1));
       case 'previewJob':
-        return _preview(printId(first));
+        return _preview(
+          printId(first),
+          reprint: args.elementAtOrNull(1) == true,
+        );
       case 'previewJobImage':
         return _previewImage(first as String);
       case 'downloadJobZip':

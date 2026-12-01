@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 const { normalizeConfig } = require('../src/config');
 const { runOnce } = require('../src/agent');
 const { createScheduler } = require('../src/scheduler');
@@ -100,6 +101,97 @@ function photoJobServer(jobId, items, results) {
 
 const SIZE6 = { kind: 'SIZE_6', copies: 1, label: '6寸', fileUrl: '/print-agents/jobs/1/files/PHOTO/1' };
 const ORIGINAL = { kind: 'ORIGINAL', copies: 1, label: '原片', fileUrl: '/print-agents/jobs/1/files/PHOTO/2' };
+
+test('观察当前张时预取下一张，下载失败只在轮到该张时停止', async () => {
+  const env = setup([
+    { printer: 'Normal' },
+    { printer: 'Normal', jobs: ['Printing'] },
+    { printer: 'Normal', jobs: ['Complete'] },
+  ]);
+  let started;
+  const nextDownload = new Promise(resolve => { started = resolve; });
+  const requests = [];
+  const { server, origin } = await startServer(async (request, response) => {
+    if (request.url.endsWith('/claim')) return json(response, { id: '700', items: [SIZE6, ORIGINAL] });
+    if (request.url.includes('/files/')) {
+      requests.push(request.url);
+      if (request.url.endsWith('/2')) {
+        started(lines(env.directory, 'printed.log'));
+        response.statusCode = 503;
+      }
+      response.setHeader('Content-Type', 'image/jpeg');
+      return response.end('img');
+    }
+    await body(request);
+    return json(response, { id: '700' });
+  });
+  try {
+    let duringWatch;
+    const result = await runOnce(makeConfig(origin, env), {
+      watchOptions: {
+        async sleep() {
+          duringWatch ??= await Promise.race([nextDownload, delay(500, false, { ref: false })]);
+          await delay(1);
+        },
+      },
+    });
+    assert.deepEqual(duringWatch, ['SIZE_6']);
+    assert.deepEqual(lines(env.directory, 'printed.log'), ['SIZE_6']);
+    assert.deepEqual(requests, [SIZE6, ORIGINAL, ORIGINAL].map(item => '/api/operation' + item.fileUrl));
+    assert.equal(result.state, 'FAILED');
+    assert.equal(result.completedSheets, 1);
+    assert.match(result.reason, /HTTP 503/);
+  } finally {
+    server.close();
+    fs.rmSync(env.directory, { recursive: true, force: true });
+  }
+});
+
+test('当前张报缺纸时取消未完成的预取，不送打下一张', async () => {
+  const env = setup([
+    { printer: 'Normal' },
+    { printer: 'Normal', jobs: ['Printing'] },
+    { printer: 'PaperOut' },
+  ]);
+  let started;
+  let closed;
+  const nextDownload = new Promise(resolve => { started = resolve; });
+  const downloadClosed = new Promise(resolve => { closed = resolve; });
+  const { server, origin } = await startServer(async (request, response) => {
+    if (request.url.endsWith('/claim')) return json(response, { id: '700', items: [SIZE6, ORIGINAL] });
+    if (request.url.includes('/files/')) {
+      response.setHeader('Content-Type', 'image/jpeg');
+      if (request.url.endsWith('/2')) {
+        response.once('close', () => closed(true));
+        response.write('partial');
+        started(true);
+        return;
+      }
+      return response.end('img');
+    }
+    await body(request);
+    return json(response, { id: '700' });
+  });
+  try {
+    let duringWatch;
+    const result = await runOnce(makeConfig(origin, env), {
+      watchOptions: {
+        async sleep() {
+          duringWatch = await Promise.race([nextDownload, delay(500, false, { ref: false })]);
+        },
+      },
+    });
+    assert.equal(duringWatch, true);
+    assert.equal(await Promise.race([downloadClosed, delay(1000, false, { ref: false })]), true);
+    assert.deepEqual(lines(env.directory, 'printed.log'), ['SIZE_6']);
+    assert.equal(result.completedSheets, 0);
+    assert.match(result.reason, /缺纸.*核对实物/);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(env.directory, { recursive: true, force: true });
+  }
+});
 
 test('送打前缺纸→FAILED，不调用打印命令', async () => {
   const env = setup([{ printer: 'PaperOut' }]);
@@ -356,6 +448,54 @@ test('手动打印仅缺纸→needConfirm；确认 ignorePaperOut 后可领单�
   } finally {
     scheduler.stop();
     server.close();
+    fs.rmSync(env.directory, { recursive: true, force: true });
+  }
+});
+
+test('手工重打按选片接口领取新单，下载和回写均使用新单', async () => {
+  const env = setup([{ printer: 'Normal' }, { printer: 'Normal', jobs: ['Complete, Retained'] }]);
+  const downloads = [];
+  const results = [];
+  const selections = [];
+  const { server, origin } = await startServer(async (request, response) => {
+    const { pathname } = new URL(request.url, origin);
+    if (pathname.endsWith('/jobs')) {
+      return json(response, { list: [{ id: '802', status: 'PRINTED', totalSheets: 3 }] });
+    }
+    if (pathname.endsWith('/jobs/802/begin-selection')) {
+      selections.push(await body(request));
+      return json(response, {
+        id: '803', attempt: 1, status: 'CLAIMED', completedSheets: 0, totalSheets: 1,
+        items: [{ ...SIZE6, fileUrl: '/print-agents/jobs/803/files/PHOTO/3' }],
+      });
+    }
+    if (pathname.includes('/files/')) {
+      downloads.push(pathname.split('/jobs/')[1]);
+      return response.end(Buffer.from('img'));
+    }
+    if (pathname.endsWith('/jobs/803/result')) {
+      results.push(await body(request));
+      return json(response, { id: '803' });
+    }
+    response.statusCode = 404;
+    return response.end('{}');
+  });
+  const scheduler = createScheduler({
+    config: makeConfig(origin, env), history: createHistory(5), autoPrint: false, log() {},
+  });
+  try {
+    await scheduler.refreshJobs();
+    const selection = { revision: 'a'.repeat(64), indexes: [2],
+      reprintRequestId: '00000000-0000-4000-8000-000000000001' };
+    await scheduler.printJobIds(['802'], { selection });
+    assert.deepEqual(selections, [selection]);
+    assert.deepEqual(downloads, ['803/files/PHOTO/3']);
+    assert.deepEqual(lines(env.directory, 'printed.log'), ['SIZE_6']);
+    assert.equal(results[0].status, 'PRINTED');
+    assert.equal(results[0].completedSheets, 1);
+  } finally {
+    scheduler.stop();
+    await new Promise(resolve => server.close(resolve));
     fs.rmSync(env.directory, { recursive: true, force: true });
   }
 });

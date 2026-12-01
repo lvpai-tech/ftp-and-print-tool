@@ -18,6 +18,7 @@ class TestPrinter extends NativePrintDevices {
   final jobs = <String, PrintJson>{};
   final blocking = <String, Completer<void>>{};
   final states = <String, String>{};
+  Future<void> Function()? firstObservation;
   int? stopAtSubmission;
 
   @override
@@ -27,6 +28,11 @@ class TestPrinter extends NativePrintDevices {
     int? id,
     bool capabilities = false,
   }) async {
+    if (submitted.length == 1) {
+      final observe = firstObservation;
+      firstObservation = null;
+      await observe?.call();
+    }
     return {
       'printer': printer,
       'printerStatus': states[printer] ?? 'Normal',
@@ -74,6 +80,9 @@ class TestPrintServer {
   final status = <String, String>{'1': 'QUEUED', '2': 'QUEUED', '3': 'QUEUED'};
   final calls = <String>[];
   final reported = <PrintJson>[];
+  final selections = <PrintJson>[];
+  bool distinctPhotos = false;
+  void Function()? onSecondDownload;
   bool rejectResult = false;
   String get base => 'http://127.0.0.1:${server.port}/api/operation';
 
@@ -88,10 +97,16 @@ class TestPrintServer {
     'items': [
       {
         'kind': 'ORIGINAL',
-        'copies': id == '1' ? 2 : 1,
+        'copies': id == '1' && !distinctPhotos ? 2 : 1,
         'fileUrl':
             '/print-agents/jobs/$id/${preview ? 'preview-files' : 'files'}/PHOTO/$id',
       },
+      if (id == '1' && distinctPhotos)
+        {
+          'kind': 'CREATIVE',
+          'fileUrl':
+              '/print-agents/jobs/$id/${preview ? 'preview-files' : 'files'}/PHOTO/4',
+        },
     ],
   };
 
@@ -108,6 +123,12 @@ class TestPrintServer {
       return;
     }
     if (path.contains('/files/') || path.contains('/preview-files/')) {
+      if (path.endsWith('/PHOTO/4')) {
+        onSecondDownload?.call();
+        response.statusCode = 503;
+        await response.close();
+        return;
+      }
       response.headers.contentType = ContentType('image', 'jpeg');
       response.add([255, 216, 255, 0, 255, 217]);
       await response.close();
@@ -139,8 +160,31 @@ class TestPrintServer {
       expect(status[id], 'QUEUED');
       status[id] = 'CLAIMED';
       data = job(id);
+    } else if (path == '/jobs/1/begin-selection') {
+      final selection =
+          jsonDecode(await utf8.decoder.bind(request).join()) as PrintJson;
+      selections.add(selection);
+      final reprint = selection.containsKey('reprintRequestId');
+      expect(status['1'], reprint ? 'PRINTED' : 'QUEUED');
+      final id = reprint ? '9' : '1';
+      status[id] = 'CLAIMED';
+      attempts[id] = 2;
+      data = {
+        ...job(id),
+        'totalSheets': 1,
+        'items': [
+          {
+            'kind': 'ORIGINAL',
+            'copies': 1,
+            'fileUrl': '/print-agents/jobs/$id/files/PHOTO/5',
+          },
+        ],
+      };
     } else if (path.endsWith('/preview')) {
-      data = job(path.split('/')[2], preview: true);
+      data = {
+        ...job(path.split('/')[2], preview: true),
+        'selectionRevision': 'a' * 64,
+      };
     } else if (path.endsWith('/recover')) {
       final id = path.split('/')[2];
       final body =
@@ -277,6 +321,65 @@ void main() {
     final zip = File(p.join(directory.path, 'photos.zip'));
     await runtime.call('downloadJobZip', ['1', zip.path]);
     expect(await zip.length(), greaterThan(20));
+  });
+
+  test('Dart 内核按选片领取，重打新单只下载和送打选中张', () async {
+    backend.status['1'] = 'PRINTED';
+    await start();
+    final preview = await runtime.call('previewJob', ['1', true]) as PrintJson;
+    expect(preview['selectionRevision'], 'a' * 64);
+    final selection = {
+      'revision': preview['selectionRevision'],
+      'indexes': [1],
+      'reprintRequestId': '00000000-0000-4000-8000-000000000001',
+    };
+    await runtime.call('printJobs', [
+      ['1'],
+      {'selection': selection},
+    ]);
+    expect(backend.selections.single, selection);
+    expect(backend.calls.where((path) => path.contains('/files/')), [
+      '/jobs/9/files/PHOTO/5',
+    ]);
+    expect(backend.reported.single, containsPair('id', '9'));
+    expect(backend.reported.single, containsPair('status', 'PRINTED'));
+    expect(device.submitted, ['A']);
+    expect(backend.status['1'], 'PRINTED');
+  });
+
+  test('观察当前张时预取下一张，失败时保留当前张进度', () async {
+    await savePrintJson(config, {
+      ...jsonDecode(await config.readAsString()) as PrintJson,
+      'printerWatchMaxMs': 3000,
+    });
+    backend.distinctPhotos = true;
+    final downloadStarted = Completer<List<String>>();
+    backend.onSecondDownload = () {
+      if (!downloadStarted.isCompleted) {
+        downloadStarted.complete(List.of(device.submitted));
+      }
+    };
+    List<String>? duringWatch;
+    device.firstObservation = () async {
+      duringWatch = await downloadStarted.future.timeout(
+        const Duration(milliseconds: 500),
+        onTimeout: () => [],
+      );
+    };
+    await start();
+    await runtime.call('refreshJobs', []);
+    await runtime.call('printJobs', [
+      ['1'],
+    ]);
+    expect(duringWatch, ['A']);
+    expect(device.submitted, ['A']);
+    expect(
+      backend.calls.where((path) => path.endsWith('/files/PHOTO/4')),
+      hasLength(2),
+    );
+    expect(backend.reported.single, containsPair('completedSheets', 1));
+    expect(backend.reported.single, containsPair('status', 'FAILED'));
+    expect(backend.reported.single['reason'], contains('HTTP 503'));
   });
 
   test('双设备同时工作，已报告进度和本机取片位置可读', () async {

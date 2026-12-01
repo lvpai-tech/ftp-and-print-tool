@@ -10,7 +10,7 @@ import '../print_bridge.dart';
 import 'design.dart';
 
 /// 与 Electron 列表一致：最多 2 行并发、每行最多 3 张非开头片缩略图。
-class _ThumbScheduler {
+class PrintThumbnailQueue {
   static var active = 0;
   static final _queue = <Future<void> Function()>[];
 
@@ -86,7 +86,7 @@ class _JobThumbnailCache {
     final pending = _inflight[key];
     if (pending != null) return pending;
     final future =
-        _ThumbScheduler.run(
+        PrintThumbnailQueue.run(
               () => originalUrls == null
                   ? _download(bridge, key.jobId)
                   : _downloadOriginals(

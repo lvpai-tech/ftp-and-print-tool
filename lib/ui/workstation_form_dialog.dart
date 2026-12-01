@@ -9,6 +9,7 @@ class WorkstationFormDialog extends StatelessWidget {
     this.titleLeading,
     this.width = 460,
     this.canClose = true,
+    this.scrollContent = true,
   });
 
   final String title;
@@ -17,6 +18,7 @@ class WorkstationFormDialog extends StatelessWidget {
   final Widget? titleLeading;
   final double width;
   final bool canClose;
+  final bool scrollContent;
 
   @override
   Widget build(BuildContext context) {
@@ -71,11 +73,16 @@ class WorkstationFormDialog extends StatelessWidget {
             ),
           ),
           Flexible(
-            child: SingleChildScrollView(
-              primary: false,
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-              child: content,
-            ),
+            child: scrollContent
+                ? SingleChildScrollView(
+                    primary: false,
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+                    child: content,
+                  )
+                : Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+                    child: content,
+                  ),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),

@@ -227,6 +227,7 @@ async function createRuntime(options = {}) {
     const result = await scheduler.printJobIds(ids || [], {
       paperOutConfirm: true,
       ignorePaperOut: Boolean(options && options.ignorePaperOut),
+      selection: options?.selection,
     });
     if (result && result.needConfirm) {
       return {
@@ -294,10 +295,13 @@ async function createRuntime(options = {}) {
   /** 打前核对：拉条目清单（不含图片字节）。 */
   async function previewJob(jobId, signal) {
     const { previewJob } = require('./api');
-    const job = await previewJob(runtime.getConfig(), jobId, signal);
+    const reprint = signal === true;
+    const job = await previewJob(runtime.getConfig(), jobId, reprint ? undefined : signal, reprint);
     if (!job || !job.id) throw new Error('任务预览失败：未返回任务');
     return {
       id: String(job.id),
+      selectionRevision: job.selectionRevision,
+      totalSheets: job.totalSheets,
       items: (job.items || []).map((item, index) => ({
         index: index + 1,
         kind: item.kind || '',

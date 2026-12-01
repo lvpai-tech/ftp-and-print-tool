@@ -29,6 +29,7 @@ class NativePrintApi {
     Object? body,
     String method = 'GET',
     Duration timeout = const Duration(seconds: 30),
+    HttpClient? client,
   }) async {
     final path = Uri.tryParse(route);
     if (path == null ||
@@ -40,11 +41,14 @@ class NativePrintApi {
         )) {
       throw StateError('打印请求地址无效');
     }
-    final client = HttpClient();
+    final connection = client ?? HttpClient();
     try {
       return await (() async {
         final bearer = personnelFor(route, token);
-        final request = await client.openUrl(method, Uri.parse('$base$route'));
+        final request = await connection.openUrl(
+          method,
+          Uri.parse('$base$route'),
+        );
         request.followRedirects = false;
         request.headers.set('X-Print-Agent-Token', token);
         if (bearer != null) {
@@ -63,7 +67,7 @@ class NativePrintApi {
         return read(response, bytes.takeBytes());
       })().timeout(timeout);
     } finally {
-      client.close(force: true);
+      connection.close(force: true);
     }
   }
 
@@ -107,8 +111,15 @@ class NativePrintApi {
     timeout: timeout,
   );
 
-  Future<({Uint8List bytes, String mime})> image(String token, String route) =>
-      _request(token, route, (response, bytes) {
+  Future<({Uint8List bytes, String mime})> image(
+    String token,
+    String route, {
+    HttpClient? client,
+  }) {
+    return _request(
+      token,
+      route,
+      (response, bytes) {
         if (response.statusCode != 200) {
           throw HttpException('下载打印图片失败（HTTP ${response.statusCode}）');
         }
@@ -140,5 +151,9 @@ class NativePrintApi {
           throw StateError('打印服务未返回有效图片');
         }
         return (bytes: bytes, mime: mime);
-      }, timeout: const Duration(seconds: 45));
+      },
+      timeout: const Duration(seconds: 45),
+      client: client,
+    );
+  }
 }

@@ -211,13 +211,18 @@ extension _PrintOperations on NativePrintRuntime {
     }
   }
 
-  Future<PrintJson> _preview(String id) async {
-    final raw = printObject(await _json('/jobs/$id/preview'), '任务预览响应不完整');
+  Future<PrintJson> _preview(String id, {bool reprint = false}) async {
+    final raw = printObject(
+      await _json('/jobs/$id/preview${reprint ? '?reprint=true' : ''}'),
+      '任务预览响应不完整',
+    );
     if (printId(raw['id']) != id || raw['items'] is! List) {
       throw StateError('任务预览响应不完整');
     }
     return {
       'id': id,
+      'selectionRevision': raw['selectionRevision'],
+      'totalSheets': raw['totalSheets'],
       'items': [
         for (final (index, item)
             in (raw['items'] as List).cast<PrintJson>().indexed)

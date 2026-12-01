@@ -15,6 +15,7 @@ import 'support/mock_workstation_credentials.dart';
 class ControlledBridge extends PrintBridge {
   final calls = <String>[];
   final arguments = <String, List<dynamic>>{};
+  bool askPaperConfirmation = false;
   ControlledBridge({bool configured = true}) {
     connected = true;
     snapshot = {
@@ -56,6 +57,10 @@ class ControlledBridge extends PrintBridge {
   Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
     calls.add(method);
     arguments[method] = args;
+    if (method == 'printJobs' && askPaperConfirmation) {
+      askPaperConfirmation = false;
+      return {'needConfirm': true, 'message': '驱动报告缺纸'};
+    }
     if (method == 'listPrinters') {
       const printer = '真实系统适配的测试替身';
       if (args.isNotEmpty && args.first == true) {
@@ -77,6 +82,8 @@ class ControlledBridge extends PrintBridge {
     if (method == 'previewJob') {
       return {
         'id': '${args.first}',
+        'selectionRevision': 'a' * 64,
+        'totalSheets': 3,
         'items': [
           {
             'kind': 'COVER',
@@ -252,6 +259,55 @@ Future<void> openCurrentPrintLocation(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('已打印列表重打开选片，短窗口可清空、全选和提交', (tester) async {
+    tester.view.physicalSize = const Size(740, 430);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = ControlledBridge()..askPaperConfirmation = true;
+    addTearDown(bridge.dispose);
+    final state = bridge.state;
+    final job = {...bridge.jobs.single, 'status': 'PRINTED'};
+    state['jobQuery'] = {'printStatus': 'PRINTED'};
+    state['jobPage'] = {
+      'list': [job],
+      'pageNum': 1,
+      'total': 1,
+    };
+    bridge.snapshot['state'] = state;
+    await tester.pumpWidget(
+      MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
+    );
+    await openCurrentPrintLocation(tester);
+    await tester.tap(find.widgetWithText(OutlinedButton, '重新打印'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['previewJob'], [job['id'], true]);
+    final selectAll = find.byWidgetPredicate(
+      (widget) => widget is Checkbox && widget.semanticLabel == '全选',
+    );
+    await tester.tap(selectAll);
+    await tester.pumpAndSettle();
+    final empty = find.widgetWithText(FilledButton, '打印 0 张');
+    expect(tester.widget<FilledButton>(empty).onPressed, isNull);
+    await tester.tap(selectAll);
+    await tester.pumpAndSettle();
+    expect(find.text('已选 3 / 3 张'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '打印 3 张'));
+    await tester.pumpAndSettle();
+    final firstSelection =
+        (bridge.arguments['printJobs']![1] as Map)['selection'];
+    await tester.tap(find.text('已核实，继续打印'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final args = bridge.arguments['printJobs']!;
+    expect(args.first, [job['id']]);
+    final selection = (args[1] as Map)['selection'] as Map;
+    expect((args[1] as Map)['ignorePaperOut'], isTrue);
+    expect(selection, firstSelection);
+    expect(selection['indexes'], [0, 1, 2]);
+    expect(selection['reprintRequestId'], matches(RegExp(r'^[0-9a-f-]{36}$')));
+  });
+
   testWidgets('试印离线弹窗可只读重检，恢复后由用户重新试印', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
@@ -956,8 +1012,34 @@ void main() {
     await openCurrentPrintLocation(tester);
     await tester.tap(find.text('打印本单'));
     await tester.pumpAndSettle();
+    expect(bridge.arguments['printJobs'], isNull);
+    expect(find.text('已选 3 / 3 张'), findsOneWidget);
+    final selectionDialog = find.byType(WorkstationFormDialog);
+    final fullPreview = find.descendant(
+      of: selectionDialog,
+      matching: find.byIcon(Icons.open_in_full),
+    );
+    await tester.tap(fullPreview.at(1));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['previewJobImage'], [
+      '/print-agents/jobs/${job['id']}/preview-files/PHOTO/2?preview=true',
+    ]);
+    await tester.tap(find.byTooltip('关闭弹窗').last);
+    await tester.pumpAndSettle();
+    expect(find.text('已选 3 / 3 张'), findsOneWidget);
+    await tester.tap(find.text('原片'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 2 / 3 张 · 本单跳过 1 张'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '打印 2 张'));
+    await tester.pumpAndSettle();
     expect(bridge.arguments['printJobs'], [
       [job['id']],
+      {
+        'selection': {
+          'revision': 'a' * 64,
+          'indexes': [0, 2],
+        },
+      },
     ]);
 
     state['printBusy'] = true;

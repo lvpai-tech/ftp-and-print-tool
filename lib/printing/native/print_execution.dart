@@ -193,6 +193,15 @@ extension _PrintExecution on NativePrintRuntime {
   ) async {
     final list = ids.map(printId).toSet().toList();
     if (list.isEmpty) throw StateError('请先勾选要打印的任务');
+    final selection = options is PrintJson && options['selection'] != null
+        ? printObject(options['selection'], '打印选片无效')
+        : null;
+    final chosen = selection?['indexes'];
+    if (selection != null &&
+        (continuing || list.length != 1 || chosen is! List || chosen.isEmpty)) {
+      throw StateError('请在单张工单中选择要打印的照片');
+    }
+    final reprint = selection?['reprintRequestId'] != null;
     final rows = {for (final row in _rows) '${row['id']}': row};
     for (final id in list) {
       final row = rows[id];
@@ -205,7 +214,8 @@ extension _PrintExecution on NativePrintRuntime {
             count >= total) {
           throw StateError('工单 $id 无可继续打印的已确认进度');
         }
-      } else if (row != null && row['status'] != 'QUEUED') {
+      } else if (row != null &&
+          row['status'] != (reprint ? 'PRINTED' : 'QUEUED')) {
         throw StateError('工单 $id 当前状态无法直接打印');
       }
     }
@@ -234,22 +244,40 @@ extension _PrintExecution on NativePrintRuntime {
           'mode': continuing ? 'continue' : 'begin',
         };
       }
+      final route = selection != null
+          ? 'begin-selection'
+          : (continuing ? 'continue' : 'begin');
       for (final id in list) {
-        if (_locked || generation != _dispatchVersion) break;
+        if (_locked || generation != _dispatchVersion) {
+          if (selection != null) throw StateError('打印设置已变化，请刷新后重试');
+          break;
+        }
         await _ready(config, printer, ignorePaper: ignore);
-        if (_locked || generation != _dispatchVersion) break;
+        if (_locked || generation != _dispatchVersion) {
+          if (selection != null) throw StateError('打印设置已变化，请刷新后重试');
+          break;
+        }
         final job = printObject(
           await _json(
-            '/jobs/$id/${continuing ? 'continue' : 'begin'}',
+            '/jobs/$id/$route',
             post: true,
             token: token,
+            body: selection,
           ),
           '领取工单响应不完整，请核对工单',
         );
-        _validateClaim(job, id);
+        final targetId = reprint ? printId(job['id']) : id;
+        _validateClaim(job, targetId);
+        if ((reprint && targetId == id) ||
+            (chosen is List && job['totalSheets'] != chosen.length)) {
+          throw StateError('领取结果与选片不符，请核对打印队列');
+        }
+        final row = rows[id];
         await _execute(
           job,
-          rows[id],
+          reprint && row != null
+              ? {...row, 'createdAt': job['createdAt']}
+              : row,
           config,
           token,
           ignorePaper: ignore,
@@ -649,24 +677,34 @@ extension _PrintExecution on NativePrintRuntime {
     progress();
     Directory? directory;
     final files = <String, File>{};
+    HttpClient? prefetchClient;
+    Future<void>? prefetch;
     try {
       PrintJson? failure;
       try {
-        directory = await Directory.systemTemp.createTemp('lvpai-dart-print-');
+        final temp = await Directory.systemTemp.createTemp('lvpai-dart-print-');
+        directory = temp;
+        Future<File> loadFile(String url, {HttpClient? client}) async {
+          final cached = files[url];
+          if (cached != null) return cached;
+          final image = await api.image(token, url, client: client);
+          final file = await File(
+            p.join(temp.path, '${files.length}${_extension(image.mime)}'),
+          ).writeAsBytes(image.bytes);
+          files[url] = file;
+          return file;
+        }
+
         for (var index = 0; index < manifest.length; index++) {
           final sheet = _sheets(record)[index];
           if (sheet['state'] == 'DONE') continue;
           if (sheet['state'] != 'READY') throw StateError('有照片待核对，请先核对纸面');
-          final url = sheet['fileUrl'] as String;
-          if (files[url] == null) {
-            final image = await api.image(token, url);
-            files[url] = await File(
-              p.join(
-                directory.path,
-                '${files.length}${_extension(image.mime)}',
-              ),
-            ).writeAsBytes(image.bytes);
+          if (prefetch != null) {
+            await prefetch;
+            prefetch = null;
+            prefetchClient = null;
           }
+          final file = await loadFile(sheet['fileUrl'] as String);
           await _ready(config, printer, ignorePaper: ignorePaper);
           final name = 'lvpai-${sheet['kind']}-${printUuid()}';
           record = _changedSheet(record, index, {
@@ -679,13 +717,7 @@ extension _PrintExecution on NativePrintRuntime {
           await store.save(record);
           final int? spool;
           try {
-            spool = await devices.submit(
-              config,
-              sheet,
-              files[url]!,
-              printer,
-              name,
-            );
+            spool = await devices.submit(config, sheet, file, printer, name);
           } on PrintSubmissionError catch (error) {
             if (error.beforeSubmission) {
               record = _changedSheet(record, index, {
@@ -702,6 +734,26 @@ extension _PrintExecution on NativePrintRuntime {
           }
           bool verified;
           try {
+            if (config['statusCommand'] != null) {
+              final currentSheets = _sheets(record);
+              var next = index + 1;
+              while (next < currentSheets.length &&
+                  currentSheets[next]['state'] == 'DONE') {
+                next++;
+              }
+              if (next < currentSheets.length &&
+                  currentSheets[next]['state'] == 'READY') {
+                final url = currentSheets[next]['fileUrl'] as String;
+                if (!files.containsKey(url)) {
+                  prefetchClient = HttpClient();
+                  // An unsuccessful prefetch leaves the normal download available.
+                  prefetch = loadFile(
+                    url,
+                    client: prefetchClient,
+                  ).then<void>((_) {}, onError: (Object _, StackTrace _) {});
+                }
+              }
+            }
             verified = await _watch(config, printer, name, spool, ignorePaper);
           } catch (error) {
             try {
@@ -729,6 +781,9 @@ extension _PrintExecution on NativePrintRuntime {
           completed,
           '$error（已完成 $completed/${manifest.length} 张）',
         );
+      } finally {
+        prefetchClient?.close(force: true);
+        await prefetch;
       }
       final result = failure ?? _result(record, 'PRINTED', completed);
       await store.seal(record, result);

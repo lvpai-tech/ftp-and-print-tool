@@ -171,6 +171,10 @@ async function beginJob(config, jobId) {
   return callJson(config, 'POST', `/print-agents/jobs/${jobId}/begin`);
 }
 
+async function beginSelectedJob(config, jobId, selection) {
+  return callJson(config, 'POST', `/print-agents/jobs/${jobId}/begin-selection`, selection);
+}
+
 /** 继续打印：FAILED 且有分张进度时占单，客户端从 completedSheets 起打剩余。 */
 async function continueJob(config, jobId) {
   return callJson(config, 'POST', `/print-agents/jobs/${jobId}/continue`);
@@ -181,8 +185,9 @@ async function recoverJob(config, jobId, attempt) {
 }
 
 /** 打前核对：只读条目清单，不占单。 */
-async function previewJob(config, jobId, signal) {
-  return callJson(config, 'GET', `/print-agents/jobs/${jobId}/preview`, undefined, signal);
+async function previewJob(config, jobId, signal, reprint = false) {
+  return callJson(config, 'GET', `/print-agents/jobs/${jobId}/preview${reprint ? '?reprint=true' : ''}`,
+    undefined, signal);
 }
 
 /** 原子领取队首工单，自动派单轮到一台空闲设备时调用。 */
@@ -271,6 +276,7 @@ module.exports = {
   getBatchPhotoCapture,
   generatingThumbnailPath,
   beginJob,
+  beginSelectedJob,
   continueJob,
   recoverJob,
   previewJob,

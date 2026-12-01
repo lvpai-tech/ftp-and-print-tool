@@ -17,6 +17,7 @@ import 'ui/preview_dialog.dart';
 import 'ui/print_locations_page.dart';
 import 'ui/print_log_dialog.dart';
 import 'ui/print_recovery_dialog.dart';
+import 'ui/print_selection_dialog.dart';
 import 'ui/printer_status.dart';
 import 'ui/settings_panel.dart';
 
@@ -136,7 +137,10 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         if (agreed) {
           return await perform(method, [
             args.first,
-            {'ignorePaperOut': true},
+            {
+              if (args.elementAtOrNull(1) case final Map options) ...options,
+              'ignorePaperOut': true,
+            },
           ]);
         }
         return false;
@@ -1493,8 +1497,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     }
     final canPrint = _JobAction.print.supports(job);
     final canResume = _JobAction.resume.supports(job);
-    if (canPrint || canResume) {
-      final action = canPrint ? _JobAction.print : _JobAction.resume;
+    final canReprint = job['status'] == 'PRINTED';
+    if (canPrint || canResume || canReprint) {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1508,8 +1512,22 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 borderRadius: BorderRadius.all(Radius.circular(8)),
               ),
             ),
-            onPressed: bridge.busy ? null : () => _applyJobAction(action, [id]),
-            child: Text(canPrint ? '打印本单' : '续打'),
+            onPressed: bridge.busy
+                ? null
+                : canResume
+                ? () => _applyJobAction(_JobAction.resume, [id])
+                : () => showDialog<void>(
+                    context: context,
+                    barrierDismissible: false,
+                    builder: (_) => PrintSelectionDialog(
+                      bridge: bridge,
+                      jobId: id,
+                      cardTail: '${job['cardTail'] ?? ''}'.trim(),
+                      reprint: canReprint,
+                      perform: perform,
+                    ),
+                  ),
+            child: Text(canResume ? '续打' : (canReprint ? '重新打印' : '打印本单')),
           ),
           if (canResume) _exceptionMenu(job, id, compact: true),
         ],

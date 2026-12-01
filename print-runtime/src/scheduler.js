@@ -1,6 +1,6 @@
 'use strict';
 
-const { listJobs, listGenerating, claimJob, beginJob, continueJob, recoverJob, previewJob, reportResult,
+const { listJobs, listGenerating, claimJob, beginJob, beginSelectedJob, continueJob, recoverJob, previewJob, reportResult,
   requeueJobs, confirmPrintedJobs } = require('./api');
 const { processClaimedJob, expandSheets } = require('./agent');
 const { createPrintRecovery, matchesSheets, readRecoveryQueue } = require('./print-recovery');
@@ -506,11 +506,20 @@ function createScheduler(options = {}) {
   async function runPrintPipeline(ids, mode, printOptions = {}, queueRows = jobPage.list) {
     const generation = stopBatchGeneration;
     const canTakeWork = () => (options.canTakeWork?.() ?? true) && generation === stopBatchGeneration;
-    if (!canTakeWork()) return [];
+    const selection = printOptions.selection;
+    if (!canTakeWork()) {
+      if (selection) throw new Error('当前无法领取打印任务，请刷新后重试');
+      return [];
+    }
     const list = (ids || []).map((id) => String(id)).filter(Boolean);
     if (!list.length) {
       throw new Error(mode === 'continue' ? '请先勾选要继续打印的任务' : '请先勾选要打印的任务');
     }
+    if (selection && (mode !== 'begin' || list.length !== 1 ||
+        !Array.isArray(selection.indexes) || !selection.indexes.length)) {
+      throw new Error('请在单张工单中选择要打印的照片');
+    }
+    const reprint = Boolean(selection?.reprintRequestId);
     if (isPrinting()) throw new Error('正在打印中，请稍候');
     if (recoverySync) await recoverySync;
     assertNoRecovery(list);
@@ -518,7 +527,7 @@ function createScheduler(options = {}) {
       throw new Error('默认打印机有出纸待核对，请先处理其中断工单');
     }
 
-    const rows = mode === 'continue'
+    const rows = mode === 'continue' || reprint
       ? [...queueRows, ...(printIssues?.list || []), ...localPrintIssues.values()]
       : queueRows;
     const byId = new Map(rows.map((row) => [String(row.id), row]));
@@ -537,6 +546,8 @@ function createScheduler(options = {}) {
         if (total > 0 && completed >= total) {
           throw new Error(`任务 ${id} 进度已满，请「确认已打印」或「标记未打印」`);
         }
+      } else if (reprint) {
+        if (status && status !== 'PRINTED') throw new Error(`任务 ${id} 当前状态无法重打`);
       } else {
         if (status === 'FAILED' || status === 'PRINTED') {
           if (status === 'FAILED' && completed > 0) {
@@ -587,22 +598,36 @@ function createScheduler(options = {}) {
     const targetConfig = device ? { ...config, ...device } : config;
     try {
       for (const id of list) {
-        if (!canTakeWork()) break;
+        if (!canTakeWork()) {
+          if (selection) throw new Error('打印设置已变化，请刷新后重试');
+          break;
+        }
         currentJob = { id, items: [] };
         emit();
-        const job = mode === 'continue' ? await continueJob(config, id) : await beginJob(config, id);
+        const job = selection ? await beginSelectedJob(config, id, selection)
+          : mode === 'continue' ? await continueJob(config, id) : await beginJob(config, id);
+        if (selection && (job?.status !== 'CLAIMED' || !Number.isInteger(job.attempt) || job.attempt < 1 ||
+            !/^[1-9]\d*$/.test(String(job.id)) || (String(job.id) === id) === reprint ||
+            job.totalSheets !== selection.indexes.length ||
+            expandSheets(job.items || []).length !== selection.indexes.length)) {
+          throw new Error('领取结果与选片不符，请核对打印队列');
+        }
+        const original = byId.get(id);
+        const row = reprint && original
+          ? { ...original, id: String(job.id), createdAt: job.createdAt }
+          : original;
         currentJob = {
           id: job.id,
           items: job.items || [],
           printer: targetConfig.printer,
-          row: printingRow(byId.get(id), job, device),
+          row: printingRow(row, job, device),
         };
         emit();
         const result = await processClaimedJob(targetConfig, job, {
           skipPrint: Boolean(config.skipPrint),
           ignorePaperOut,
           recovery,
-          row: byId.get(id),
+          row,
           onItemPrinted: updateCurrentProgress,
         });
         results.push(result);
