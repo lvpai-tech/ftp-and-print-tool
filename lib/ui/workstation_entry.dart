@@ -28,6 +28,7 @@ class _WorkstationEntryState extends State<WorkstationEntry>
   bool _changing = false;
   String? _notice;
   bool _locked = false;
+  bool _androidReconnect = false;
 
   @override
   void initState() {
@@ -35,7 +36,9 @@ class _WorkstationEntryState extends State<WorkstationEntry>
     WidgetsBinding.instance.addObserver(this);
     unawaited(_refresh());
     _poll = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (_identity != null || _locked) unawaited(_refresh());
+      if (_identity != null || _locked || _androidReconnect) {
+        unawaited(_refresh());
+      }
     });
   }
 
@@ -53,6 +56,7 @@ class _WorkstationEntryState extends State<WorkstationEntry>
       if (_locked) await _lock(_notice ?? '请重新验证工作台会话');
       final next = await account.restore();
       if (!mounted) return;
+      _androidReconnect = false;
       final previous = _identity;
       if (next == null && previous != null) {
         await _lock('登录已失效，请重新登录。');
@@ -72,6 +76,16 @@ class _WorkstationEntryState extends State<WorkstationEntry>
       }
     } catch (error) {
       if (!mounted) return;
+      if (session.uploadsOnly &&
+          error is WorkstationAccountError &&
+          error.temporarilyUnavailable) {
+        // Keep the durable queue available. Each upload still requires
+        // server authorization, and revocation takes the normal lock path.
+        _androidReconnect = true;
+        setState(() => _notice = error.message);
+        return;
+      }
+      _androidReconnect = false;
       final message = error is WorkstationAccountError
           ? error.message
           : '无法读取或验证工作台会话，请重试';
@@ -257,7 +271,24 @@ class _WorkstationEntryState extends State<WorkstationEntry>
                   ),
                 ],
               ),
-              body: TransferPage(embedded: true, session: session),
+              body: Column(
+                children: [
+                  if (_androidReconnect && _notice != null)
+                    MaterialBanner(
+                      content: Text(_notice!),
+                      actions: [
+                        TextButton(
+                          onPressed: _refresh,
+                          child: const Text('重试'),
+                        ),
+                      ],
+                    ),
+                  Expanded(
+                    key: const ValueKey('android-transfer'),
+                    child: TransferPage(embedded: true, session: session),
+                  ),
+                ],
+              ),
             )
           else
             WorkstationShell(

@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../photo_normalizer.dart';
 import '../profile_store.dart';
 import '../workstation_storage.dart';
+import 'android_folder_watch.dart';
 import 'cos_upload.dart';
 import 'folder_access.dart';
 import 'folder_uploader.dart';
@@ -60,6 +61,23 @@ class StationUpload extends ChangeNotifier {
          preparationSlots: preparationSlots,
        ) {
     uploader.addListener(_changed);
+    if (manualImportOnly && Platform.isAndroid) {
+      androidWatch = AndroidFolderWatch(
+        settingsFile: File(
+          p.join(
+            support.path,
+            'android-watch',
+            '${ProfileStore.uploadKey(profile)}.json',
+          ),
+        ),
+        inbox: _managed,
+        canReceive: () => running,
+        onStaged: uploader.scanNow,
+        onChanged: _changed,
+      );
+    } else {
+      androidWatch = null;
+    }
   }
 
   CosUploadProfile profile;
@@ -67,6 +85,7 @@ class StationUpload extends ChangeNotifier {
   final FolderUploader uploader;
   final String? Function()? personnelToken;
   final bool manualImportOnly;
+  late final AndroidFolderWatch? androidWatch;
   final Directory _managed;
   final UploadFolders _folders;
   final bool _legacyRecursive;
@@ -151,7 +170,10 @@ class StationUpload extends ChangeNotifier {
     if (uploader.sourcesNeedingOrder.isNotEmpty) return '待确认顺序';
     if (failures > 0 || uploader.issues.isNotEmpty) return '有异常';
     if (uploading) return '上传中';
-    if (uploader.running) return manualImportOnly ? '待导入' : '监听中';
+    if (androidWatch?.problem != null) return '收图目录不可用';
+    if (uploader.running) {
+      return manualImportOnly && androidWatch?.enabled != true ? '待导入' : '监听中';
+    }
     if (legacy && !enabled) return '待恢复旧目录';
     if (!hasFolder) return '待选择目录';
     return '已暂停';
@@ -217,6 +239,17 @@ class StationUpload extends ChangeNotifier {
   }
 
   Future<PickedUploadFolder?> chooseFolder() => _access.chooseUploadFolder();
+
+  Future<void> changeAndroidFolder(String tree) => _run(() async {
+    await _ensureManaged();
+    await androidWatch!.changeFolder(tree);
+  }, propagate: true);
+
+  Future<void> setAndroidListening(bool listening) =>
+      _run(() => androidWatch!.setEnabled(listening), propagate: true);
+
+  Future<void> scanExistingAndroidPhotos() =>
+      _run(() => androidWatch!.includeExisting(), propagate: true);
 
   Future<void> changeFolder(PickedUploadFolder picked) => _run(
     () => _folders.change(() async {
@@ -345,6 +378,7 @@ class StationUpload extends ChangeNotifier {
         reviewExistingDuplicates: !managed && _scanExisting,
         watchFileEvents: !manualImportOnly,
       );
+      await androidWatch?.resume();
     } on PlatformException catch (error) {
       await _releaseFolder();
       if (error.code != 'FOLDER_ACCESS') rethrow;
@@ -368,6 +402,7 @@ class StationUpload extends ChangeNotifier {
 
   Future<void> _stop() async {
     try {
+      await androidWatch?.suspend();
       if (uploader.requiresStop) await uploader.stop();
     } finally {
       await _releaseFolder();

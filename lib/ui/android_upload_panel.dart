@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import '../auto_upload/android_folder_watch.dart';
 import '../auto_upload/station_upload.dart';
 import 'app_dialogs.dart';
 import 'card_tail_dialog.dart';
@@ -14,10 +15,12 @@ class AndroidUploadPanel extends StatefulWidget {
     super.key,
     required this.station,
     required this.batchTimeline,
+    required this.backgroundUploadRunning,
   });
 
   final StationUpload station;
   final Widget batchTimeline;
+  final bool backgroundUploadRunning;
 
   @override
   State<AndroidUploadPanel> createState() => _AndroidUploadPanelState();
@@ -55,10 +58,23 @@ class _AndroidUploadPanelState extends State<AndroidUploadPanel> {
     await widget.station.importPhotos(paths.map(File.new).toList());
   });
 
+  Future<void> _chooseFolder() => _perform(() async {
+    final tree = await widget.station.androidWatch!.pick();
+    if (tree != null && mounted) await widget.station.changeAndroidFolder(tree);
+  });
+
+  Future<void> _toggleListening(bool start) => _perform(() async {
+    if (start) {
+      await androidUploadChannel.invokeMethod<void>('requestNotifications');
+    }
+    await widget.station.setAndroidListening(start);
+  });
+
   @override
   Widget build(BuildContext context) {
     final station = widget.station;
     final uploader = station.uploader;
+    final watch = station.androidWatch;
     final busy = _working || station.busy;
     final duplicate = uploader.duplicateReviewSource;
     return CustomScrollView(
@@ -78,6 +94,51 @@ class _AndroidUploadPanelState extends State<AndroidUploadPanel> {
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   Text('${station.status} · 待处理 ${station.pending} 张'),
+                  if (watch != null) ...[
+                    Text(
+                      watch.name == null
+                          ? '尚未选择收图文件夹'
+                          : '收图文件夹 · ${watch.name}',
+                    ),
+                    if (watch.enabled)
+                      Text(
+                        widget.backgroundUploadRunning
+                            ? '切换应用或锁屏时继续收图'
+                            : '后台服务未运行，请保持工作台在前台',
+                      ),
+                    if (watch.problem case final problem?) Text(problem),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: busy ? null : _chooseFolder,
+                          icon: const Icon(Icons.folder_open_outlined),
+                          label: Text(
+                            watch.name == null ? '选择收图文件夹' : '更换收图文件夹',
+                          ),
+                        ),
+                        if (watch.name != null) ...[
+                          FilledButton.tonal(
+                            onPressed:
+                                busy || (!station.running && !watch.enabled)
+                                ? null
+                                : () => _toggleListening(!watch.enabled),
+                            child: Text(watch.enabled ? '暂停监听' : '开始监听'),
+                          ),
+                          OutlinedButton(
+                            onPressed:
+                                busy || !watch.enabled || !station.running
+                                ? null
+                                : () => _perform(
+                                    station.scanExistingAndroidPhotos,
+                                  ),
+                            child: const Text('补扫已有照片'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
                   const Text('支持 JPEG 和 PNG。请先确认原片，再确认本批结束照。'),
                   Wrap(
                     spacing: 8,

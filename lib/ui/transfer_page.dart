@@ -2,12 +2,13 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show mapEquals;
-import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter/services.dart' show MethodCall, PlatformException;
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../auto_upload/android_folder_watch.dart';
 import '../auto_upload/cos_upload.dart';
 import '../auto_upload/station_photo_batches.dart';
 import '../auto_upload/station_upload.dart';
@@ -75,14 +76,26 @@ class _TransferPageState extends State<TransferPage>
   bool _activeReported = false, _uploadingReported = false;
   String? _error;
   Future<void> _stationChanges = Future.value();
+  bool _androidServiceRunning = false;
+  bool _androidServiceRequested = false;
+  bool _androidServiceConfirmed = false;
+  bool _androidServiceStopping = false;
+  bool _androidReady = false;
 
   bool get _uploadsOnly => widget.session?.uploadsOnly == true;
+  bool get _android => _uploadsOnly && Platform.isAndroid;
+  bool get _canRun => _foreground || (_android && _androidServiceRunning);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.session?.updateUploads = _pauseForUpdate;
+    if (_android) {
+      _foreground =
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+      androidUploadChannel.setMethodCallHandler(_androidServiceEvent);
+    }
     unawaited(_load());
   }
 
@@ -96,6 +109,13 @@ class _TransferPageState extends State<TransferPage>
     if (!_loading) setState(() => _loading = true);
     try {
       await widget.session?.checkUploadStorage?.call();
+      if (_android) {
+        _androidServiceRunning =
+            await androidUploadChannel.invokeMethod<bool>(
+              'uploadServiceRunning',
+            ) ==
+            true;
+      }
       final api = _api;
       if (api == null) throw StateError('上传服务地址无效，请联系管理员');
       await _store.migrateUploads(api);
@@ -128,11 +148,12 @@ class _TransferPageState extends State<TransferPage>
     _pausedForUpdate = paused;
     await Future.wait(
       _stations.values.map(
-        (station) => paused || (_uploadsOnly && !_foreground)
+        (station) => paused || (_uploadsOnly && !_canRun)
             ? station.suspendForUpdate()
             : station.resume(),
       ),
     );
+    if (_android) _updateAndroidService();
   });
 
   Future<void> _stopOtherStations() => _changeStations(() async {
@@ -208,7 +229,7 @@ class _TransferPageState extends State<TransferPage>
           starts.add(
             previous.replaceProfile(
               profile,
-              start: _foreground && !_pausedForUpdate,
+              start: _canRun && !_pausedForUpdate,
             ),
           );
         }
@@ -231,12 +252,16 @@ class _TransferPageState extends State<TransferPage>
             : () => widget.session?.personnelToken,
       )..addListener(_refresh);
       _stations[profile.stationId] = station;
-      if (_foreground && !_pausedForUpdate) starts.add(station.restore());
+      if (_canRun && !_pausedForUpdate) starts.add(station.restore());
     }
     _error = null;
     _loading = false;
     _refresh();
     await Future.wait(starts);
+    if (_android && mounted) {
+      _androidReady = true;
+      _updateAndroidService();
+    }
   });
 
   void _refresh() {
@@ -267,26 +292,81 @@ class _TransferPageState extends State<TransferPage>
       _uploadingReported = uploading;
       widget.onUploadingChanged?.call(uploading);
     }
+    if (_android) _updateAndroidService();
     setState(() {});
+  }
+
+  void _updateAndroidService() {
+    if (!_androidReady) return;
+    final needed =
+        !_pausedForUpdate &&
+        _stations.values.any(
+          (station) =>
+              station.running &&
+              (station.androidWatch?.enabled == true || station.pending > 0),
+        );
+    if (!needed) {
+      _androidServiceRequested = false;
+      if (_androidServiceRunning && !_androidServiceStopping) {
+        _androidServiceStopping = true;
+        unawaited(_androidCommand('stopUploadService'));
+      }
+    } else if (_androidServiceRunning && !_androidServiceConfirmed) {
+      _androidServiceConfirmed = true;
+      unawaited(_androidCommand('confirmUploadService'));
+    } else if (_foreground &&
+        !_androidServiceRunning &&
+        !_androidServiceRequested) {
+      _androidServiceRequested = true;
+      unawaited(_androidCommand('startUploadService'));
+    }
+  }
+
+  Future<void> _androidCommand(String method) async {
+    try {
+      await androidUploadChannel.invokeMethod<void>(method);
+    } on PlatformException {
+      // The panel reports whether the native foreground service is running.
+    }
+  }
+
+  Future<void> _androidServiceEvent(MethodCall call) async {
+    if (!mounted || call.method != 'uploadServiceChanged') return;
+    final running = call.arguments == true;
+    if (running == _androidServiceRunning) return;
+    _androidServiceRunning = running;
+    _androidServiceConfirmed = false;
+    _androidServiceStopping = false;
+    _refresh();
+    if (!_foreground) _syncAndroidLifecycle();
+  }
+
+  void _syncAndroidLifecycle() {
+    unawaited(
+      _changeStations(() async {
+        if (!mounted || _pausedForUpdate) return;
+        final resume = _canRun;
+        await Future.wait([
+          for (final station in _stations.values)
+            if (!_removing.contains(station))
+              resume ? station.resume() : station.suspend(),
+        ]);
+      }),
+    );
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_uploadsOnly) {
+    if (_android) {
       if (state == AppLifecycleState.inactive) return;
       final foreground = state == AppLifecycleState.resumed;
       if (_foreground == foreground) return;
       _foreground = foreground;
-      unawaited(
-        _changeStations(() async {
-          if (!mounted || _pausedForUpdate || _foreground != foreground) return;
-          await Future.wait([
-            for (final station in _stations.values)
-              if (!_removing.contains(station))
-                foreground ? station.resume() : station.suspend(),
-          ]);
-        }),
-      );
+      if (foreground) {
+        _androidServiceRequested = false;
+        _updateAndroidService();
+      }
+      if (!_androidServiceRunning) _syncAndroidLifecycle();
       return;
     }
     if (!Platform.isIOS) return;
@@ -303,6 +383,10 @@ class _TransferPageState extends State<TransferPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.session?.updateUploads = null;
+    if (_android) {
+      androidUploadChannel.setMethodCallHandler(null);
+      unawaited(_androidCommand('stopUploadService'));
+    }
     if (widget.batchClient == null) _batchClient.close();
     for (final station in _stations.values) {
       station.removeListener(_refresh);
@@ -645,6 +729,7 @@ class _TransferPageState extends State<TransferPage>
                           key: ValueKey(station.profile.stationId),
                           station: station,
                           batchTimeline: _batchTimeline(station),
+                          backgroundUploadRunning: _androidServiceRunning,
                         )
                       : AutoUploadPanel(
                           key: ValueKey(station.profile.stationId),

@@ -24,10 +24,12 @@ class WorkstationAccountError implements Exception {
     this.message, {
     this.invalidSession = false,
     this.deniedDevice = false,
+    this.temporarilyUnavailable = false,
   });
   final String message;
   final bool invalidSession;
   final bool deniedDevice;
+  final bool temporarilyUnavailable;
 
   @override
   String toString() => message;
@@ -303,6 +305,7 @@ class WorkstationAccount {
           invalid ? '当前账号或设备授权无法使用' : '工作台服务暂不可用（HTTP ${response.statusCode}）',
           invalidSession: invalid && deviceToken == null,
           deniedDevice: invalid && deviceToken != null,
+          temporarilyUnavailable: response.statusCode >= 500,
         );
       }
       final result = jsonDecode(text);
@@ -324,9 +327,15 @@ class WorkstationAccount {
       if (data is! Map<String, dynamic>) throw _invalidResponse;
       return data;
     } on IOException {
-      throw const WorkstationAccountError('无法连接工作台服务，请检查网络后重试');
+      throw const WorkstationAccountError(
+        '无法连接工作台服务，请检查网络后重试',
+        temporarilyUnavailable: true,
+      );
     } on TimeoutException {
-      throw const WorkstationAccountError('连接工作台服务超时，请重试');
+      throw const WorkstationAccountError(
+        '连接工作台服务超时，请重试',
+        temporarilyUnavailable: true,
+      );
     } on FormatException {
       throw _invalidResponse;
     } finally {
