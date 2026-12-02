@@ -1,3 +1,9 @@
+import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
+
+plugins {
+    id("org.jetbrains.kotlin.android") apply false
+}
+
 allprojects {
     repositories {
         google()
@@ -14,6 +20,13 @@ rootProject.layout.buildDirectory.value(newBuildDir)
 subprojects {
     val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
     project.layout.buildDirectory.value(newSubprojectBuildDir)
+    if (name == "flutter_avif_android") {
+        // This version ships the same plugin class in Java and Kotlin.
+        // Its Android build declares the Java implementation.
+        tasks.withType<KotlinJvmCompile>().configureEach {
+            enabled = false
+        }
+    }
 }
 subprojects {
     project.evaluationDependsOn(":app")

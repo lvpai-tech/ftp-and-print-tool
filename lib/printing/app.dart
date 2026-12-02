@@ -1202,6 +1202,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final retries = progress is Map && progress['retries'] is List
         ? (progress['retries'] as List).whereType<Json>()
         : const <Json>[];
+    final checks = progress is Map && progress['checks'] is List
+        ? (progress['checks'] as List).whereType<Json>()
+        : const <Json>[];
     final (generationStatus, progressLabel, issues) = switch (progress) {
       {
         'status': final String state,
@@ -1253,6 +1256,21 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         ),
         for (final issue in issues)
           Text(issue, style: _jobMeta.copyWith(color: WorkstationStyle.warn)),
+        for (final check in checks)
+          if (check case {
+            'taskId': final String taskId,
+            'label': final String label,
+            'status': final String state,
+          })
+            if (state == 'RUNNING')
+              Text('$label · 正在核对原任务', style: _jobMeta)
+            else if (state == 'READY')
+              OutlinedButton(
+                onPressed: bridge.busy || widget.session == null
+                    ? null
+                    : () => perform('checkGenerationImage', [id, taskId]),
+                child: Text('核对原任务 · $label'),
+              ),
         for (final retry in retries)
           if (retry case {
             'taskId': final String taskId,
@@ -1260,13 +1278,13 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             'status': final String state,
           })
             if (state == 'RUNNING')
-              Text('$label · 重试中', style: _jobMeta)
+              Text('$label · 补生成处理中', style: _jobMeta)
             else if (state == 'READY')
               OutlinedButton(
                 onPressed: bridge.busy || widget.session == null
                     ? null
                     : () => perform('retryGenerationImage', [id, taskId]),
-                child: Text('重试此镜头 · $label'),
+                child: Text('补生成 · $label'),
               ),
         if (estimatedTotal != null)
           Text(

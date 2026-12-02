@@ -17,6 +17,18 @@ import 'workstation_storage.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isAndroid) {
+    runApp(
+      PhotoFtpApp(
+        session: WorkstationSession(
+          PrintBridge(),
+          account: WorkstationAccount.configured(),
+          uploadsOnly: true,
+        ),
+      ),
+    );
+    return;
+  }
   if (!Platform.isWindows && !Platform.isMacOS) {
     runApp(const PhotoFtpApp());
     return;

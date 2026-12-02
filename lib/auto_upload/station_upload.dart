@@ -27,6 +27,7 @@ class StationUpload extends ChangeNotifier {
     UploadFolders? folders,
     Map<String, dynamic>? settings,
     this.personnelToken,
+    this.manualImportOnly = false,
   }) : _managed = Directory(
          p.join(
            inboxRoot.path,
@@ -65,6 +66,7 @@ class StationUpload extends ChangeNotifier {
   final ProfileStore store;
   final FolderUploader uploader;
   final String? Function()? personnelToken;
+  final bool manualImportOnly;
   final Directory _managed;
   final UploadFolders _folders;
   final bool _legacyRecursive;
@@ -149,7 +151,7 @@ class StationUpload extends ChangeNotifier {
     if (uploader.sourcesNeedingOrder.isNotEmpty) return '待确认顺序';
     if (failures > 0 || uploader.issues.isNotEmpty) return '有异常';
     if (uploading) return '上传中';
-    if (uploader.running) return '监听中';
+    if (uploader.running) return manualImportOnly ? '待导入' : '监听中';
     if (legacy && !enabled) return '待恢复旧目录';
     if (!hasFolder) return '待选择目录';
     return '已暂停';
@@ -341,6 +343,7 @@ class StationUpload extends ChangeNotifier {
         recursive: !legacy || _legacyRecursive,
         includeExisting: managed || _scanExisting,
         reviewExistingDuplicates: !managed && _scanExisting,
+        watchFileEvents: !manualImportOnly,
       );
     } on PlatformException catch (error) {
       await _releaseFolder();

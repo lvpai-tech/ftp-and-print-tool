@@ -92,6 +92,7 @@ async function serve({ input = process.stdin, send, configPath, root }) {
   const mutations = new Set(['initialize', 'installPrintAuthorization', 'saveConfig', 'autoPrint', 'printJobs', 'continueJobs',
     'printPickupCardPdf', 'registerPickupCardPaper',
     'markUnprinted', 'confirmPrinted', 'recoverPrintJob', 'queryJobs', 'refreshJobs', 'retryGenerationImage',
+    'checkGenerationImage',
     'trialPrintItem', 'downloadJobZip',
     'activateScenicProfile', 'deleteScenicProfile',
     'correctPhotoBatch', 'removeBatchPhoto', 'savePhotoBatchSplit', 'movePhotoBatchPhoto', 'removePhotoBatch']);
@@ -290,7 +291,7 @@ async function serve({ input = process.stdin, send, configPath, root }) {
         send({ event: 'zipProgress', id: requestId, data }));
     }
     const methods = new Set(['printJobs', 'continueJobs', 'markUnprinted', 'confirmPrinted', 'queryJobs',
-      'refreshJobs', 'retryGenerationImage', 'previewJob', 'previewJobImage']);
+      'refreshJobs', 'retryGenerationImage', 'checkGenerationImage', 'previewJob', 'previewJobImage']);
     if (!methods.has(method)) throw new Error('不支持的操作');
     return bridge[method](...args);
   }

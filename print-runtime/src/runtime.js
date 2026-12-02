@@ -292,6 +292,11 @@ async function createRuntime(options = {}) {
     return refreshJobs();
   }
 
+  async function checkGenerationImage(receiptId, taskId) {
+    await require('./api').checkGenerationImage(runtime.getConfig(), receiptId, taskId);
+    return refreshJobs();
+  }
+
   /** 打前核对：拉条目清单（不含图片字节）。 */
   async function previewJob(jobId, signal) {
     const { previewJob } = require('./api');
@@ -712,6 +717,7 @@ async function createRuntime(options = {}) {
     queryJobs,
     refreshJobs,
     retryGenerationImage,
+    checkGenerationImage,
     previewJob,
     previewJobImage,
     trialPrintItem,

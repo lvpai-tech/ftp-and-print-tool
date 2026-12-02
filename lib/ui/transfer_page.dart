@@ -19,6 +19,7 @@ import '../profile_store.dart';
 import '../workstation_account.dart';
 import '../workstation_session.dart';
 import '../workstation_storage.dart';
+import 'android_upload_panel.dart';
 import 'app_dialogs.dart';
 import 'auto_upload_panel.dart';
 import 'cos_upload_dialog.dart';
@@ -75,6 +76,8 @@ class _TransferPageState extends State<TransferPage>
   String? _error;
   Future<void> _stationChanges = Future.value();
 
+  bool get _uploadsOnly => widget.session?.uploadsOnly == true;
+
   @override
   void initState() {
     super.initState();
@@ -125,7 +128,9 @@ class _TransferPageState extends State<TransferPage>
     _pausedForUpdate = paused;
     await Future.wait(
       _stations.values.map(
-        (station) => paused ? station.suspendForUpdate() : station.resume(),
+        (station) => paused || (_uploadsOnly && !_foreground)
+            ? station.suspendForUpdate()
+            : station.resume(),
       ),
     );
   });
@@ -168,6 +173,11 @@ class _TransferPageState extends State<TransferPage>
               }
             }),
           )).whereType<CosUploadProfile>().toList();
+    if (_uploadsOnly) {
+      profiles.removeWhere(
+        (profile) => profile.scenicId != widget.session!.scenic?.id,
+      );
+    }
     if (profiles.isNotEmpty) {
       final support = _support ??=
           await (widget.supportDirectory ?? getApplicationSupportDirectory)();
@@ -204,7 +214,7 @@ class _TransferPageState extends State<TransferPage>
         }
         continue;
       }
-      final settings = await _store.loadWatch(profile);
+      final settings = _uploadsOnly ? null : await _store.loadWatch(profile);
       if (!mounted) return;
       final station = StationUpload(
         profile: profile,
@@ -215,6 +225,7 @@ class _TransferPageState extends State<TransferPage>
         folders: _folders,
         transferSlots: _transferSlots,
         preparationSlots: _preparationSlots,
+        manualImportOnly: _uploadsOnly,
         personnelToken: account == null
             ? null
             : () => widget.session?.personnelToken,
@@ -261,6 +272,23 @@ class _TransferPageState extends State<TransferPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_uploadsOnly) {
+      if (state == AppLifecycleState.inactive) return;
+      final foreground = state == AppLifecycleState.resumed;
+      if (_foreground == foreground) return;
+      _foreground = foreground;
+      unawaited(
+        _changeStations(() async {
+          if (!mounted || _pausedForUpdate || _foreground != foreground) return;
+          await Future.wait([
+            for (final station in _stations.values)
+              if (!_removing.contains(station))
+                foreground ? station.resume() : station.suspend(),
+          ]);
+        }),
+      );
+      return;
+    }
     if (!Platform.isIOS) return;
     final foreground = state == AppLifecycleState.resumed;
     if (_foreground == foreground) return;
@@ -355,11 +383,12 @@ class _TransferPageState extends State<TransferPage>
   }
 
   Future<void> _removeStation(StationUpload station) async {
+    final action = _uploadsOnly ? '本机上传' : '这台电脑上的监听';
     final confirmed = await showAppConfirm(
       context,
       title: '从本机移除机位？',
       message:
-          '移除「${_stationLabel(station)}」会停止这台电脑上的监听。'
+          '移除「${_stationLabel(station)}」会停止$action。'
           '收图目录、照片和待传队列会保留，后台机位仍可使用。',
       action: '确认移除',
     );
@@ -452,7 +481,11 @@ class _TransferPageState extends State<TransferPage>
         ] else
           Text(
             stations.isEmpty
-                ? '这台电脑还没有绑定机位。申请或绑定后可选择收图文件夹。'
+                ? _uploadsOnly
+                      ? '本机还没有绑定机位。申请或绑定后可导入照片。'
+                      : '这台电脑还没有绑定机位。申请或绑定后可选择收图文件夹。'
+                : _uploadsOnly
+                ? '已绑定 ${stations.length} 个机位 · $uploading 个上传中'
                 : '已绑定 ${stations.length} 个机位 · $active 个监听中 · $uploading 个上传中',
           ),
         const SizedBox(height: 16),
@@ -607,12 +640,18 @@ class _TransferPageState extends State<TransferPage>
                 ),
                 const SizedBox(height: 8),
                 Expanded(
-                  child: AutoUploadPanel(
-                    key: ValueKey(station.profile.stationId),
-                    station: station,
-                    allowDrop: widget.visible,
-                    batchTimeline: _batchTimeline(station),
-                  ),
+                  child: _uploadsOnly
+                      ? AndroidUploadPanel(
+                          key: ValueKey(station.profile.stationId),
+                          station: station,
+                          batchTimeline: _batchTimeline(station),
+                        )
+                      : AutoUploadPanel(
+                          key: ValueKey(station.profile.stationId),
+                          station: station,
+                          allowDrop: widget.visible,
+                          batchTimeline: _batchTimeline(station),
+                        ),
                 ),
               ],
             ),

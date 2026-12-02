@@ -9,6 +9,7 @@ import 'package:lvpai_ftp_client/printing/app.dart';
 import 'package:lvpai_ftp_client/printing/print_bridge.dart';
 import 'package:lvpai_ftp_client/printing/print_enrollment.dart';
 import 'package:lvpai_ftp_client/ui/workstation_form_dialog.dart';
+import 'package:lvpai_ftp_client/workstation_session.dart';
 
 import 'support/mock_workstation_credentials.dart';
 
@@ -135,6 +136,8 @@ class GeneratingQueueBridge extends ControlledBridge {
   bool pending = true;
   bool hasDetails = true;
   String generationStatus = 'GENERATING';
+  List<Json> checks = [];
+  List<Json> retries = [];
   static const thumbnailBase =
       '/print-agents/generating/9007199254740994/original-thumbnails';
 
@@ -161,6 +164,8 @@ class GeneratingQueueBridge extends ControlledBridge {
                           'status': generationStatus,
                           'completed': 5,
                           'expected': 6,
+                          'checks': checks,
+                          'retries': retries,
                           'issues': [
                             if (generationStatus == 'UNKNOWN')
                               '第 1 张 · 如幻未查到任务，需人工核对',
@@ -615,6 +620,46 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+  testWidgets('核对原任务和补生成调用各自的镜头操作', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = GeneratingQueueBridge()
+      ..generationStatus = 'UNKNOWN'
+      ..checks = [
+        {'taskId': '9007199254740995', 'label': '第 3 张', 'status': 'READY'},
+        {'taskId': '9007199254740997', 'label': '第 5 张', 'status': 'RUNNING'},
+      ]
+      ..retries = [
+        {'taskId': '9007199254740998', 'label': '第 6 张', 'status': 'READY'},
+      ];
+    final session = WorkstationSession(bridge);
+    addTearDown(session.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Workstation(bridge: bridge, embedded: true, session: session),
+      ),
+    );
+    await openCurrentPrintLocation(tester);
+    await tester.tap(find.text('生成中'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('第 5 张 · 正在核对原任务'), findsOneWidget);
+    expect(find.text('补生成 · 第 3 张'), findsNothing);
+    await tester.tap(find.text('核对原任务 · 第 3 张'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['checkGenerationImage'], [
+      '9007199254740994',
+      '9007199254740995',
+    ]);
+    await tester.tap(find.text('补生成 · 第 6 张'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['retryGenerationImage'], [
+      '9007199254740994',
+      '9007199254740998',
+    ]);
+  });
   for (final width in [820.0, 1280.0, 1600.0]) {
     testWidgets('工单在 $width 宽度可操作且ID不丢精度', (tester) async {
       tester.view.physicalSize = Size(width, 900);

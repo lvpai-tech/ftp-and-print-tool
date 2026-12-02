@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../workstation_account.dart';
 import '../workstation_session.dart';
 import 'dropdown_field.dart';
+import 'transfer_page.dart';
 import 'workstation_login.dart';
 import 'workstation_shell.dart';
 
@@ -238,11 +239,32 @@ class _WorkstationEntryState extends State<WorkstationEntry>
       return Stack(
         fit: StackFit.expand,
         children: [
-          WorkstationShell(
-            session: session,
-            onLogout: _logout,
-            onChangeScenic: _changeScenic,
-          ),
+          if (session.uploadsOnly)
+            Scaffold(
+              appBar: AppBar(
+                title: Text(scenic.name),
+                actions: [
+                  PopupMenuButton<bool>(
+                    tooltip: '工作台账号',
+                    onSelected: (logout) {
+                      unawaited(logout ? _logout() : _changeScenic());
+                    },
+                    itemBuilder: (_) => [
+                      if (identity.scenics.length > 1)
+                        const PopupMenuItem(value: false, child: Text('切换景区')),
+                      const PopupMenuItem(value: true, child: Text('退出登录')),
+                    ],
+                  ),
+                ],
+              ),
+              body: TransferPage(embedded: true, session: session),
+            )
+          else
+            WorkstationShell(
+              session: session,
+              onLogout: _logout,
+              onChangeScenic: _changeScenic,
+            ),
           if (_checking || _locked)
             WorkstationLoginFrame(
               children: [

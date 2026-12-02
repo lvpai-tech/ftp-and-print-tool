@@ -513,12 +513,14 @@ class FolderUploader extends ChangeNotifier {
     bool recursive = true,
     bool includeExisting = false,
     bool reviewExistingDuplicates = false,
+    bool watchFileEvents = true,
   }) async {
     if (running || stopping || _journal != null) throw StateError('请先停止当前监听');
     if (!Platform.isWindows &&
         !Platform.isMacOS &&
         !Platform.isLinux &&
-        !Platform.isIOS) {
+        !Platform.isIOS &&
+        !(Platform.isAndroid && !watchFileEvents && cosProfile != null)) {
       throw StateError('当前平台不支持目录监听');
     }
     if ((profile == null) == (cosProfile == null)) {
@@ -547,7 +549,7 @@ class FolderUploader extends ChangeNotifier {
             '${profile.port}\u0000${profile.user}\u0000${profile.directory}',
           );
     final journal = QueueJournal(_queueFile(key));
-    await _startQueue(absolute, journal, recursive);
+    await _startQueue(absolute, journal, recursive, watchFileEvents);
   }
 
   void clearView() {
@@ -591,6 +593,7 @@ class FolderUploader extends ChangeNotifier {
     Directory absolute,
     QueueJournal journal,
     bool recursive,
+    bool watchFileEvents,
   ) async {
     try {
       for (final event in await journal.open()) {
@@ -676,43 +679,45 @@ class FolderUploader extends ChangeNotifier {
       }
       _journal = journal;
       running = true;
-      message = listeningMessage;
+      message = watchFileEvents ? listeningMessage : '';
       watcherNotice = '';
-      try {
-        _events = absolute
-            .watch(recursive: recursive)
-            .listen(
-              (event) {
-                if (_cos != null && !event.isDirectory) {
-                  if (event is FileSystemDeleteEvent ||
-                      event is FileSystemMoveEvent) {
-                    final key = p.canonicalize(event.path);
-                    _fileEvents.remove(key);
-                    _changedFiles.remove(key);
+      if (watchFileEvents) {
+        try {
+          _events = absolute
+              .watch(recursive: recursive)
+              .listen(
+                (event) {
+                  if (_cos != null && !event.isDirectory) {
+                    if (event is FileSystemDeleteEvent ||
+                        event is FileSystemMoveEvent) {
+                      final key = p.canonicalize(event.path);
+                      _fileEvents.remove(key);
+                      _changedFiles.remove(key);
+                    }
+                    if (event case FileSystemModifyEvent(contentChanged: true)
+                        when _isPhoto(event.path)) {
+                      _changedFiles.add(p.canonicalize(event.path));
+                    }
+                    final path = switch (event) {
+                      FileSystemCreateEvent() => event.path,
+                      FileSystemMoveEvent() => event.destination,
+                      _ => null,
+                    };
+                    if (path != null && _isPhoto(path)) {
+                      _fileEvents.add(p.canonicalize(path));
+                    }
                   }
-                  if (event case FileSystemModifyEvent(contentChanged: true)
-                      when _isPhoto(event.path)) {
-                    _changedFiles.add(p.canonicalize(event.path));
-                  }
-                  final path = switch (event) {
-                    FileSystemCreateEvent() => event.path,
-                    FileSystemMoveEvent() => event.destination,
-                    _ => null,
-                  };
-                  if (path != null && _isPhoto(path)) {
-                    _fileEvents.add(p.canonicalize(path));
-                  }
-                }
-                _debounce?.cancel();
-                _debounce = Timer(const Duration(milliseconds: 300), _tick);
-              },
-              onError: (Object error) {
-                watcherNotice = '系统文件事件不可用，仍每${scanInterval.inSeconds}秒补扫';
-                _notify();
-              },
-            );
-      } catch (_) {
-        watcherNotice = '系统文件事件不可用，仍每${scanInterval.inSeconds}秒补扫';
+                  _debounce?.cancel();
+                  _debounce = Timer(const Duration(milliseconds: 300), _tick);
+                },
+                onError: (Object error) {
+                  watcherNotice = '系统文件事件不可用，仍每${scanInterval.inSeconds}秒补扫';
+                  _notify();
+                },
+              );
+        } catch (_) {
+          watcherNotice = '系统文件事件不可用，仍每${scanInterval.inSeconds}秒补扫';
+        }
       }
       _timer = Timer.periodic(scanInterval, (_) => _tick());
       await scanNow();

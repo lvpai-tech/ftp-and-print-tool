@@ -514,6 +514,61 @@ void main() {
     });
   });
 
+  test('手动导入队列重开后保留原片与结束照顺序', () async {
+    final fixture = await _QueueFixture.open();
+    final support = Directory(p.join(fixture.scratch.path, 'workstation'));
+    StationUpload createStation() => StationUpload(
+      profile: fixture.profile,
+      store: const ProfileStore(),
+      support: support,
+      inboxRoot: Directory(p.join(support.path, 'inbox')),
+      transferSlots: UploadSlots(1),
+      preparationSlots: UploadSlots(1),
+      manualImportOnly: true,
+    );
+    await fixture.run(() async {
+      var station = createStation();
+      try {
+        await station.restore();
+        expect(station.status, '待导入');
+        final original = await File(p.join(fixture.inbox.path, 'original.png'))
+            .writeAsBytes(await _png());
+        final ending = await samples.photo(
+          fixture.inbox,
+          'ending',
+          secret: 'ABCD12345678',
+        );
+        await station.importPhotos([ending, original]);
+        expect(fixture.prepared, isEmpty);
+        final waiting = station.uploader.sourcesNeedingOrder;
+        expect(waiting, hasLength(2));
+        station.uploader.confirmNextSource(
+          waiting.singleWhere((source) => p.basename(source) == 'original.png'),
+        );
+        await _until(() => fixture.uploaded.length == 1, '原片上传');
+        final first = station.uploader.jobs
+            .singleWhere((job) => p.basename(job.source) == 'original.png')
+            .id;
+        await station.suspend();
+        station.dispose();
+        station = createStation();
+        await station.restore();
+        expect(fixture.prepared, [first]);
+        fixture.ingested.add(first);
+        await _until(
+          () => fixture.uploaded.length == 2,
+          '原片入库后继续上传结束照',
+          timeout: const Duration(seconds: 15),
+        );
+        expect(fixture.prepared, [first, fixture.notices.keys.single]);
+        expect(await original.exists() && await ending.exists(), isTrue);
+      } finally {
+        await station.suspend();
+        station.dispose();
+      }
+    });
+  });
+
   test('已保存的三张 JPG 按原发现顺序进入 COS 队列', () async {
     final fixture = await _QueueFixture.open();
     final uploader = fixture.uploader();

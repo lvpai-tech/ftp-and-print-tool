@@ -135,12 +135,20 @@ async function listGenerating(config, query) {
 
 const generatingThumbnailPath = /^\/print-agents\/generating\/([1-9]\d*)\/original-thumbnails\/[1-9]\d*$/;
 
-function retryGenerationImage(config, receiptId, taskId) {
+function generationImageAction(config, receiptId, taskId, action) {
   if (![receiptId, taskId].every(id => typeof id === 'string' && /^[1-9]\d*$/.test(id))) {
     throw new Error('生成任务编号无效');
   }
-  return callJson(config, 'POST', `/print-agents/generating/${receiptId}/images/${taskId}/retry`,
+  return callJson(config, 'POST', `/print-agents/generating/${receiptId}/images/${taskId}/${action}`,
     undefined, AbortSignal.timeout(15000));
+}
+
+function retryGenerationImage(config, receiptId, taskId) {
+  return generationImageAction(config, receiptId, taskId, 'retry');
+}
+
+function checkGenerationImage(config, receiptId, taskId) {
+  return generationImageAction(config, receiptId, taskId, 'check');
 }
 
 function validGeneratingDetails(row) {
@@ -264,6 +272,7 @@ module.exports = {
   listJobs,
   listGenerating,
   retryGenerationImage,
+  checkGenerationImage,
   sendCrashReport,
   listBatchStations,
   listPhotoBatches,

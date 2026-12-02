@@ -13,8 +13,10 @@ class WorkstationSession extends ChangeNotifier {
     this.crashJournal,
     this.checkUploadStorage,
     this.account,
+    this.uploadsOnly = false,
   });
   final WorkstationAccount? account;
+  final bool uploadsOnly;
   WorkstationIdentity? identity;
   WorkstationScenic? scenic;
   bool closingWorkspace = false;
@@ -88,7 +90,8 @@ class WorkstationSession extends ChangeNotifier {
       closingWorkspace || workspaceLocked ? null : account?.token;
 
   Future<void> startPrinting() {
-    if (closingWorkspace ||
+    if (uploadsOnly ||
+        closingWorkspace ||
         (account != null && (scenic == null || account!.token == null))) {
       return Future.value();
     }
@@ -104,10 +107,12 @@ class WorkstationSession extends ChangeNotifier {
     workspaceLocked = true;
     notifyListeners();
     try {
-      await printBridge.blockNewWork();
+      if (!uploadsOnly) await printBridge.blockNewWork();
       await updateUploads?.call(true);
-      await printBridge.waitUntilIdle();
-      await printBridge.shutdown();
+      if (!uploadsOnly) {
+        await printBridge.waitUntilIdle();
+        await printBridge.shutdown();
+      }
       transferActive = transferUploading = false;
       transferConfigured = null;
       transferIssue = null;
@@ -121,14 +126,16 @@ class WorkstationSession extends ChangeNotifier {
   }
 
   Future<void> resumeWorkspace() async {
-    if (printBridge.connected) await printBridge.call('resumePersonnel');
+    if (!uploadsOnly && printBridge.connected) {
+      await printBridge.call('resumePersonnel');
+    }
     await startPrinting();
     workspaceLocked = false;
     try {
       await updateUploads?.call(false);
     } catch (_) {
       workspaceLocked = true;
-      await printBridge.blockNewWork();
+      if (!uploadsOnly) await printBridge.blockNewWork();
       rethrow;
     }
   }
