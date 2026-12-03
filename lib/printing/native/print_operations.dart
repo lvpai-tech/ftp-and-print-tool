@@ -245,20 +245,44 @@ extension _PrintOperations on NativePrintRuntime {
 
   Future<PrintJson> _previewImage(String url) async {
     final uri = Uri.parse(url);
-    if (!_previewRoute.hasMatch(uri.path) &&
-        !_thumbnailRoute.hasMatch(uri.path)) {
+    final job = RegExp(
+      r'^/print-agents/jobs/[1-9]\d*/preview-files/(PHOTO|WORK|COVER)/[1-9]\d*$',
+    ).hasMatch(uri.path);
+    if (uri.hasAuthority || (!job && !_thumbnailRoute.hasMatch(uri.path))) {
       throw StateError('预览地址无效');
     }
     final thumb = uri.queryParameters['thumbnail'] == 'true';
-    final detail = uri.queryParameters['preview'] == 'true';
-    final route = _previewRoute.hasMatch(uri.path) && (thumb || detail)
-        ? '${uri.path.replaceFirst('/preview-files/', '/preview-thumbnails/')}?width=${thumb ? 160 : 1200}'
-        : url;
-    final response = await api.image(_token, route);
-    return {
-      'contentType': response.mime,
-      'dataUrl': 'data:${response.mime};base64,${base64Encode(response.bytes)}',
-    };
+    final route = _thumbnailRoute.hasMatch(uri.path)
+        ? '${uri.path}/url'
+        : "${uri.path.replaceFirst('/preview-files/', '/preview-thumbnails/')}/url?width=${thumb ? 160 : 1200}";
+    final token = _token;
+    for (var attempt = 0; attempt < 8; attempt++) {
+      final data = await api.json(token, route);
+      if (data is! PrintJson) throw StateError('预览链接响应无效');
+      final url = Uri.tryParse('${data['url'] ?? ''}');
+      final expiresAt = DateTime.tryParse('${data['expiresAt'] ?? ''}');
+      if (data['status'] == 'READY' &&
+          url != null &&
+          url.scheme == 'https' &&
+          url.hasAuthority &&
+          url.userInfo.isEmpty &&
+          !url.hasFragment &&
+          expiresAt != null &&
+          expiresAt.isAfter(DateTime.now())) {
+        return {'url': url.toString(), 'expiresAt': data['expiresAt']};
+      }
+      final retry = data['retryAfterMs'];
+      if (data['status'] != 'PREPARING' ||
+          retry is! int ||
+          retry < 800 ||
+          retry > 5000) {
+        throw StateError('预览链接响应无效');
+      }
+      if (attempt < 7) {
+        await Future<void>.delayed(Duration(milliseconds: retry));
+      }
+    }
+    throw StateError('图片正在准备，请稍后重试');
   }
 
   Future<PrintJson> _zip(String id, String target) async {

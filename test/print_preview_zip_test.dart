@@ -45,7 +45,10 @@ class _PreviewBridge extends PrintBridge {
         };
       case 'previewJobImage':
         return {
-          'dataUrl': 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+          'url': 'https://preview.example.test/test.jpg',
+          'expiresAt': DateTime.now()
+              .add(const Duration(minutes: 2))
+              .toIso8601String(),
         };
       case 'downloadJobZip':
         expect(args, ['599', 'print-599.zip']);

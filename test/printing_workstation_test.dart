@@ -111,7 +111,10 @@ class ControlledBridge extends PrintBridge {
     if (method == 'previewJobImage') {
       return {
         'contentType': 'image/gif',
-        'dataUrl': 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+        'url': 'https://preview.example.test/test.jpg',
+        'expiresAt': DateTime.now()
+            .add(const Duration(minutes: 2))
+            .toIso8601String(),
       };
     }
     if (method == 'recoveryDetails') {

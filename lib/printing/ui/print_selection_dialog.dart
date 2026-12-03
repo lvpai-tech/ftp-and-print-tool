@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../../ui/app_dialogs.dart';
@@ -383,23 +381,22 @@ class _PrintSelectionImageState extends State<_PrintSelectionImage> {
       ? PrintThumbnailQueue.run(_download)
       : _download();
 
-  Future<Uint8List> _download() async {
-    if (!mounted) return Uint8List(0);
+  Future<String?> _download() async {
+    if (!mounted) return null;
     final response = await widget.bridge.call('previewJobImage', [widget.url]);
-    final dataUrl = response['dataUrl'] as String;
-    return UriData.parse(dataUrl).contentAsBytes();
+    return response['url'] as String;
   }
 
   @override
   Widget build(BuildContext context) => ColoredBox(
     color: WorkstationStyle.bg,
-    child: FutureBuilder<Uint8List>(
+    child: FutureBuilder<String?>(
       future: _data,
       builder: (context, snapshot) {
         const errorLabel = Center(child: Text('预览加载失败'));
         if (snapshot.hasError) return errorLabel;
-        final bytes = snapshot.data;
-        if (bytes == null) {
+        final url = snapshot.data;
+        if (url == null) {
           return const Center(
             child: SizedBox.square(
               dimension: 16,
@@ -407,8 +404,8 @@ class _PrintSelectionImageState extends State<_PrintSelectionImage> {
             ),
           );
         }
-        return Image.memory(
-          bytes,
+        return Image.network(
+          url,
           fit: BoxFit.contain,
           cacheWidth: widget.thumbnail ? 320 : null,
           errorBuilder: (_, _, _) => errorLabel,

@@ -320,39 +320,37 @@ async function createRuntime(options = {}) {
     };
   }
 
-  /** 打前核对：按 fileUrl 下载一张图，返回 data URL（主进程持有 token）。 */
+  /** 打前核对：主进程持有设备凭据，渲染端只收到短期图片链接。 */
   async function previewJobImage(fileUrl) {
-    const { downloadFile, generatingThumbnailPath } = require('./api');
-    if (!fileUrl || typeof fileUrl !== 'string') {
+    const { callJson, generatingThumbnailPath } = require('./api');
+    if (typeof fileUrl !== 'string' || !fileUrl.startsWith('/print-agents/')) {
       throw new Error('预览地址无效');
-    }
-    const generating = generatingThumbnailPath.test(fileUrl);
-    if (!generating && !fileUrl.startsWith('/print-agents/jobs/')) {
-      throw new Error('预览地址无效');
-    }
-    if (!generating && !fileUrl.includes('/preview-files/')) {
-      throw new Error('预览只能使用 preview-files 地址');
     }
     const previewUrl = new URL(fileUrl, 'http://print.local');
-    const small = previewUrl.searchParams.get('thumbnail') === 'true';
-    const detail = previewUrl.searchParams.get('preview') === 'true';
-    const downloadUrl = small || detail
-      ? previewUrl.pathname.replace('/preview-files/', '/preview-thumbnails/') + `?width=${small ? 160 : 1200}`
-      : fileUrl;
-    const { buffer, contentType } = await downloadFile(runtime.getConfig(), downloadUrl);
-    const mime = (contentType && contentType.split(';')[0].trim()) || 'image/jpeg';
-    const jpeg = buffer.length > 2 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
-    const png = buffer.length > 8 && buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'));
-    const webp = buffer.length >= 20 && buffer.toString('ascii', 0, 4) === 'RIFF'
-      && buffer.toString('ascii', 8, 12) === 'WEBP';
-    if (!(jpeg && mime === 'image/jpeg') && !(png && mime === 'image/png')
-      && !(webp && mime === 'image/webp')) {
-      throw new Error('预览响应不是有效的JPEG/PNG/WebP图片');
+    const generating = generatingThumbnailPath.test(previewUrl.pathname);
+    if (!generating && !/^\/print-agents\/jobs\/[1-9]\d*\/preview-files\/(PHOTO|WORK|COVER)\/[1-9]\d*$/.test(previewUrl.pathname)) {
+      throw new Error('预览地址无效');
     }
-    return {
-      contentType: mime,
-      dataUrl: `data:${mime};base64,${buffer.toString('base64')}`,
-    };
+    const small = previewUrl.searchParams.get('thumbnail') === 'true';
+    const route = generating
+      ? previewUrl.pathname + '/url'
+      : previewUrl.pathname.replace('/preview-files/', '/preview-thumbnails/') + `/url?width=${small ? 160 : 1200}`;
+    const config = runtime.getConfig();
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const preview = await callJson(config, 'GET', route);
+      if (preview?.status === 'READY' && Date.parse(preview.expiresAt) > Date.now()) {
+        const url = new URL(preview.url);
+        if (url.protocol === 'https:' && !url.username && !url.password && !url.hash) {
+          return { url: url.href, expiresAt: preview.expiresAt };
+        }
+      }
+      const retry = preview?.retryAfterMs;
+      if (preview?.status !== 'PREPARING' || !Number.isInteger(retry) || retry < 800 || retry > 5000) {
+        throw new Error('预览链接响应无效');
+      }
+      if (attempt < 7) await new Promise(resolve => setTimeout(resolve, retry));
+    }
+    throw new Error('图片正在准备，请稍后重试');
   }
 
   /**

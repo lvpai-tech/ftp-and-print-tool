@@ -56,12 +56,13 @@ test('trialPrintItem：下载 preview-files 并送打，不调用 result', async
   let resultHits = 0;
   let fileHits = 0;
   const previewHits = [];
-  const webp = Buffer.from('UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoCAAIAAUAmJaACdLoB+AADsAD+8ut//NgVzXPv9//S4P0uD9Lg/9KQAAA=', 'base64');
+  const signed = 'https://preview.example.test/test.jpg?q-signature=fixture';
+  const expiresAt = new Date(Date.now() + 120000).toISOString();
   const { server, origin } = await startServer((request, response) => {
     if (request.url.includes('/preview-thumbnails/PHOTO/')) {
       previewHits.push(request.url);
-      response.setHeader('Content-Type', 'image/webp');
-      return response.end(request.url.includes('/PHOTO/999') ? Buffer.from('not-a-webp') : webp);
+      return json(response, request.url.includes('/PHOTO/999') ? { status: 'READY', url: 'http://invalid', expiresAt }
+        : { status: 'READY', url: signed, expiresAt });
     }
     if (request.method === 'GET' && request.url.includes('/preview-files/COVER/156')) {
       fileHits += 1;
@@ -103,11 +104,10 @@ test('trialPrintItem：下载 preview-files 并送打，不调用 result', async
     try {
       for (const [flag, width] of [['thumbnail', 160], ['preview', 1200]]) {
         const image = await bridge.previewJobImage(`/print-agents/jobs/99/preview-files/PHOTO/8?${flag}=true`);
-        assert.equal(image.contentType, 'image/webp');
-        assert.equal(image.dataUrl, `data:image/webp;base64,${webp.toString('base64')}`);
-        assert.ok(previewHits.at(-1).endsWith(`/preview-thumbnails/PHOTO/8?width=${width}`));
+        assert.deepEqual(image, { url: signed, expiresAt });
+        assert.ok(previewHits.at(-1).endsWith(`/preview-thumbnails/PHOTO/8/url?width=${width}`));
       }
-      await assert.rejects(bridge.previewJobImage('/print-agents/jobs/99/preview-files/PHOTO/999?thumbnail=true'), /有效的JPEG\/PNG\/WebP/);
+      await assert.rejects(bridge.previewJobImage('/print-agents/jobs/99/preview-files/PHOTO/999?thumbnail=true'), /预览链接响应无效/);
     } catch (error) {
       await bridge.stop();
       throw error;

@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -321,9 +319,7 @@ class _PreviewDialogState extends State<PreviewDialog> {
             ),
           );
         }
-        final bytes = base64Decode(
-          (snapshot.data['dataUrl'] as String).split(',').last,
-        );
+        final url = snapshot.data['url'] as String;
         return InteractiveViewer(
           minScale: .5,
           maxScale: 5,
@@ -339,8 +335,12 @@ class _PreviewDialogState extends State<PreviewDialog> {
                 ),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(9),
-                  child: Image.memory(
-                    bytes,
+                  child: Image.network(
+                    url,
+                    errorBuilder: (_, _, _) => TextButton(
+                      onPressed: showImage,
+                      child: const Text('重试图片'),
+                    ),
                     fit: BoxFit.contain,
                     gaplessPlayback: true,
                   ),

@@ -1,6 +1,3 @@
-import 'dart:convert';
-import 'dart:typed_data';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../../ui/app_dialogs.dart';
@@ -195,7 +192,6 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
       secondary: _RecoveryThumbnail(
         bridge: widget.bridge,
         url: '${sheet['fileUrl']}',
-        cover: sheet['kind'] == 'COVER',
       ),
       onChanged: _sending || state != 'UNCERTAIN'
           ? null
@@ -214,15 +210,10 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
 }
 
 class _RecoveryThumbnail extends StatefulWidget {
-  const _RecoveryThumbnail({
-    required this.bridge,
-    required this.url,
-    required this.cover,
-  });
+  const _RecoveryThumbnail({required this.bridge, required this.url});
 
   final PrintBridge bridge;
   final String url;
-  final bool cover;
 
   @override
   State<_RecoveryThumbnail> createState() => _RecoveryThumbnailState();
@@ -231,20 +222,28 @@ class _RecoveryThumbnail extends StatefulWidget {
 class _RecoveryThumbnailState extends State<_RecoveryThumbnail> {
   late final _image = _load();
 
-  Future<Uint8List> _load() async {
-    final url = widget.cover ? widget.url : '${widget.url}?thumbnail=true';
+  Future<String> _load() async {
+    final url = '${widget.url}?thumbnail=true';
     final response = await widget.bridge.call('previewJobImage', [url]);
-    return base64Decode((response['dataUrl'] as String).split(',').last);
+    return response['url'] as String;
   }
 
   @override
   Widget build(BuildContext context) => SizedBox(
     width: 52,
     height: 42,
-    child: FutureBuilder<Uint8List>(
+    child: FutureBuilder<String>(
       future: _image,
       builder: (context, snapshot) => snapshot.hasData
-          ? Image.memory(snapshot.data!, fit: BoxFit.contain, cacheWidth: 104)
+          ? Image.network(
+              snapshot.data!,
+              fit: BoxFit.contain,
+              cacheWidth: 104,
+              errorBuilder: (_, _, _) => const Icon(
+                Icons.photo_outlined,
+                color: WorkstationStyle.muted,
+              ),
+            )
           : const Icon(Icons.photo_outlined, color: WorkstationStyle.muted),
     ),
   );

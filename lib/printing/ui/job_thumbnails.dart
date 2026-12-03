@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -50,12 +48,10 @@ class _JobThumbnailCache {
 
   static final _scopedCaches = Expando<_JobThumbnailCache>();
   static const _maxEntries = 64;
-  static const _maxBytes = 16 * 1024 * 1024;
 
   final _ScenicScope scope;
   final _entries = <_ThumbKey, _ThumbCacheEntry>{};
   final _inflight = <_ThumbKey, Future<_ThumbCacheEntry>>{};
-  int _storedBytes = 0;
 
   static _JobThumbnailCache forBridge(PrintBridge bridge) {
     final config = bridge.config;
@@ -71,7 +67,8 @@ class _JobThumbnailCache {
 
   _ThumbCacheEntry? peek(_ThumbKey key) {
     final entry = _entries.remove(key);
-    if (entry != null) _entries[key] = entry;
+    if (entry == null || entry.expired) return null;
+    _entries[key] = entry;
     return entry;
   }
 
@@ -107,13 +104,8 @@ class _JobThumbnailCache {
   }
 
   void _remember(_ThumbKey key, _ThumbCacheEntry entry) {
-    if (entry.byteCount > _maxBytes) return;
     _entries[key] = entry;
-    _storedBytes += entry.byteCount;
-    while (_entries.length > _maxEntries || _storedBytes > _maxBytes) {
-      final evicted = _entries.remove(_entries.keys.first)!;
-      _storedBytes -= evicted.byteCount;
-    }
+    if (_entries.length > _maxEntries) _entries.remove(_entries.keys.first);
   }
 
   void _checkScope(PrintBridge bridge) {
@@ -173,25 +165,30 @@ class _JobThumbnailCache {
     _checkScope(bridge);
     final image = await bridge.call('previewJobImage', [url]);
     _checkScope(bridge);
-    if (image is! Map || image['dataUrl'] is! String) {
+    if (image is! Map ||
+        image['url'] is! String ||
+        image['expiresAt'] is! String) {
       throw StateError('缩略图响应无效');
     }
-    final dataUrl = image['dataUrl'] as String;
     return _ThumbItem(
       label: label,
       copies: copies,
-      bytes: base64Decode(dataUrl.split(',').last),
+      url: image['url'] as String,
+      expiresAt: DateTime.parse(image['expiresAt'] as String),
     );
   }
 }
 
 class _ThumbCacheEntry {
-  _ThumbCacheEntry({required this.items, required this.remaining})
-    : byteCount = items.fold(0, (sum, item) => sum + item.bytes.lengthInBytes);
+  _ThumbCacheEntry({required this.items, required this.remaining});
 
   final List<_ThumbItem> items;
   final int remaining;
-  final int byteCount;
+  bool get expired => items.any(
+    (item) => item.expiresAt.isBefore(
+      DateTime.now().add(const Duration(seconds: 10)),
+    ),
+  );
 }
 
 class JobThumbnails extends StatefulWidget {
@@ -343,8 +340,10 @@ class _JobThumbnailsState extends State<JobThumbnails> {
             borderRadius: BorderRadius.circular(4),
           ),
           clipBehavior: Clip.antiAlias,
-          child: Image.memory(
-            item.bytes,
+          child: Image.network(
+            item.url,
+            errorBuilder: (_, _, _) =>
+                const Icon(Icons.photo_outlined, size: 16),
             fit: BoxFit.contain,
             gaplessPlayback: true,
             semanticLabel: '${item.label} ×${item.copies}',
@@ -363,9 +362,11 @@ class _ThumbItem {
   const _ThumbItem({
     required this.label,
     required this.copies,
-    required this.bytes,
+    required this.url,
+    required this.expiresAt,
   });
   final String label;
   final int copies;
-  final Uint8List bytes;
+  final String url;
+  final DateTime expiresAt;
 }
