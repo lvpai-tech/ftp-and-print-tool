@@ -7,7 +7,9 @@ import '../ui/app_dialogs.dart';
 import '../ui/design.dart';
 import '../ui/update_button.dart';
 import '../workstation_session.dart';
+import '../workstation_result_error.dart';
 import 'job_query_time.dart';
+import 'native/print_store.dart';
 import 'print_bridge.dart';
 import 'ui/date_time_range_field.dart';
 import 'ui/design.dart';
@@ -22,6 +24,19 @@ import 'ui/printer_status.dart';
 import 'ui/settings_panel.dart';
 
 const _generatingFilter = 'GENERATING';
+
+class _GenerationCheckFeedback {
+  _GenerationCheckFeedback(this.label, this.cardTail);
+
+  final String label;
+  final String cardTail;
+  final requestId = printUuid();
+  final submittedAt = DateTime.now();
+  bool submitting = true;
+  bool watching = true;
+  String? message;
+  Json? result;
+}
 
 class Workstation extends StatefulWidget {
   const Workstation({
@@ -56,6 +71,10 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   final selected = <String>{};
   bool _monitoringPrinters = false;
   DateTimeRange? dates;
+  final _generationChecks = <(String, String), _GenerationCheckFeedback>{};
+  Timer? _generationCheckTimer;
+  bool _readingGenerationChecks = false;
+  (String, bool)? _generationNotice;
   @override
   void initState() {
     super.initState();
@@ -77,6 +96,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         unawaited(oldWidget.bridge.setPrinterMonitoring(false));
       }
       _monitoringPrinters = false;
+      _clearGenerationFeedback();
       bridge.addListener(changed);
     }
     _syncPrinterMonitoring();
@@ -91,6 +111,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   void dispose() {
     bridge.removeListener(changed);
     WidgetsBinding.instance.removeObserver(this);
+    _generationCheckTimer?.cancel();
     if (_monitoringPrinters) unawaited(bridge.setPrinterMonitoring(false));
     super.dispose();
   }
@@ -113,6 +134,119 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     if (visible == _monitoringPrinters) return;
     _monitoringPrinters = visible;
     unawaited(bridge.setPrinterMonitoring(visible));
+  }
+
+  void _clearGenerationFeedback() {
+    _generationChecks.clear();
+    _generationNotice = null;
+    _generationCheckTimer?.cancel();
+    _generationCheckTimer = null;
+  }
+
+  Future<void> _checkGenerationImage(
+    String receiptId,
+    String taskId,
+    String label,
+    String cardTail,
+  ) async {
+    final key = (receiptId, taskId);
+    if (_generationChecks[key]?.submitting == true) return;
+    final feedback = _GenerationCheckFeedback(label, cardTail);
+    setState(() => _generationChecks[key] = feedback);
+    try {
+      await bridge.call('checkGenerationImage', [
+        receiptId,
+        taskId,
+        feedback.requestId,
+      ]);
+      feedback.message = '已提交核对 · 等待查询';
+    } on WorkstationResultError catch (error) {
+      feedback.message = error.resultCode < 50000
+          ? '核对未提交 · ${appErrorMessage(error)}'
+          : '提交结果待确认 · 正在查询';
+      feedback.watching = error.resultCode >= 50000;
+    } catch (_) {
+      feedback.message = '提交结果待确认 · 正在查询';
+    } finally {
+      feedback.submitting = false;
+    }
+    if (!mounted || _generationChecks[key] != feedback) return;
+    setState(() {});
+    if (feedback.watching) {
+      _generationCheckTimer ??= Timer.periodic(
+        const Duration(seconds: 3),
+        (_) => unawaited(_refreshGenerationChecks()),
+      );
+      await _refreshGenerationChecks();
+    }
+  }
+
+  Future<void> _refreshGenerationChecks() async {
+    if (_readingGenerationChecks || !widget.visible || !bridge.connected) {
+      return;
+    }
+    _readingGenerationChecks = true;
+    final pending = _generationChecks.entries
+        .where((entry) => entry.value.watching && !entry.value.submitting)
+        .toList();
+    try {
+      await Future.wait(
+        pending.map((entry) async {
+          final (receiptId, taskId) = entry.key;
+          final feedback = entry.value;
+          Json? result;
+          try {
+            final response = await bridge.call('latestGenerationCheck', [
+              receiptId,
+              taskId,
+            ]);
+            if (response is Json &&
+                response['requestId'] == feedback.requestId) {
+              result = response;
+            }
+          } catch (_) {
+            // 读失败时保留最后一次已确认反馈，等下一轮自动刷新。
+          }
+          if (!mounted || _generationChecks[entry.key] != feedback) return;
+          setState(() {
+            if (result != null) {
+              feedback.result = result;
+              feedback.message = null;
+              if (result['outcome'] == 'ARCHIVED') {
+                final ready = result['readyForPrint'] == true;
+                final title = feedback.cardTail.isEmpty
+                    ? '小票 #$receiptId'
+                    : '取片卡 ${feedback.cardTail}';
+                if (_generationNotice?.$2 != true || ready) {
+                  _generationNotice = (
+                    ready ? '$title 已转入待打印' : '$title · ${feedback.label}已归档',
+                    ready,
+                  );
+                }
+                if (ready) feedback.watching = false;
+              } else if (result['outcome'] != null &&
+                  result['outcome'] != 'IN_PROGRESS') {
+                feedback.watching = false;
+              }
+            }
+            final waited = DateTime.now().difference(feedback.submittedAt);
+            if (feedback.result == null &&
+                waited >= const Duration(seconds: 30)) {
+              feedback.message = '暂未读回核对状态，请刷新后再核对';
+              feedback.watching = false;
+            } else if (waited >= const Duration(minutes: 5)) {
+              feedback.watching = false;
+            }
+          });
+        }),
+      );
+    } finally {
+      _readingGenerationChecks = false;
+      if (!_generationChecks.values.any((feedback) => feedback.watching)) {
+        _generationCheckTimer?.cancel();
+        _generationCheckTimer = null;
+      }
+    }
   }
 
   Future<bool> perform(String method, [List<dynamic> args = const []]) async {
@@ -192,6 +326,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     }
     setState(() {
       if (switched) {
+        _clearGenerationFeedback();
         selected.clear();
         _viewingBatches = false;
       }
@@ -924,6 +1059,24 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           spacing: 2,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            if (!_viewingBatches && filter == _generatingFilter)
+              if (_generationNotice case (final message, final ready))
+                if (ready)
+                  TextButton(
+                    onPressed: () {
+                      setState(() {
+                        _generationNotice = null;
+                        filter = 'UNPRINTED';
+                      });
+                      query();
+                    },
+                    child: Text('$message · 查看待打印'),
+                  )
+                else
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(message, style: _jobMeta),
+                  ),
             if (!_viewingBatches) ...[
               JobCreatedRangeField(
                 value: dates,
@@ -1177,6 +1330,90 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     ),
   );
 
+  Widget _generationCheckControl(
+    String receiptId,
+    String taskId,
+    Json remote,
+    String cardTail,
+  ) {
+    final local = _generationChecks[(receiptId, taskId)];
+    final label = remote['label'] as String?;
+    if (label == null) return const SizedBox.shrink();
+    final localResult = local?.result;
+    final sameAttempt =
+        remote['requestId'] != null && remote['requestId'] == local?.requestId;
+    final current =
+        sameAttempt && (remote['checkedAt'] != null || localResult == null)
+        ? remote
+        : localResult ?? remote;
+    final outcome = current['outcome'];
+    final state = current['status'];
+    final checkedAt = DateTime.tryParse('${current['checkedAt'] ?? ''}')
+        ?.toUtc()
+        .add(const Duration(hours: 8));
+    final time = checkedAt == null
+        ? ''
+        : ' · ${checkedAt.hour.toString().padLeft(2, '0')}:${checkedAt.minute.toString().padLeft(2, '0')}';
+    final message = local?.submitting == true
+        ? '正在提交核对…'
+        : local?.message ??
+              switch (outcome) {
+                'IN_PROGRESS' => '已找到原任务 · 核对时仍在处理',
+                'NOT_FOUND' => '暂未查到原任务$time',
+                'QUERY_TIMEOUT' => '查询原任务超时$time',
+                'UNCONFIRMED' => '结果仍待确认$time',
+                'ARCHIVED' => '已归档$time',
+                'FAILED' => '核对确认失败$time',
+                _ when state == 'RUNNING' =>
+                  current['querying'] == false ? '已提交核对 · 等待查询' : '正在核对原任务',
+                _ => null,
+              };
+    final canCheck =
+        state == 'READY' &&
+        local?.submitting != true &&
+        (local?.watching != true ||
+            (outcome != null && (sameAttempt || localResult != null)));
+    if (message == null && !canCheck) return const SizedBox.shrink();
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 40),
+      child: Wrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (message != null)
+            Semantics(
+              liveRegion: true,
+              child: Wrap(
+                spacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (local?.submitting == true ||
+                      state == 'RUNNING' && current['querying'] == true)
+                    const SizedBox.square(
+                      dimension: 12,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  Text('$label · $message', style: _jobMeta),
+                ],
+              ),
+            ),
+          if (canCheck)
+            OutlinedButton(
+              onPressed: widget.session == null
+                  ? null
+                  : () => _checkGenerationImage(
+                      receiptId,
+                      taskId,
+                      label,
+                      cardTail,
+                    ),
+              child: Text('${outcome == null ? '核对原任务' : '再次核对'} · $label'),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _generatingRow(Json receipt, {required bool table}) {
     final id = receipt['receiptId'] as String;
     final tail = (receipt['cardTail'] as String?)?.trim() ?? '';
@@ -1202,9 +1439,17 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final retries = progress is Map && progress['retries'] is List
         ? (progress['retries'] as List).whereType<Json>()
         : const <Json>[];
-    final checks = progress is Map && progress['checks'] is List
-        ? (progress['checks'] as List).whereType<Json>()
-        : const <Json>[];
+    final checks = {
+      if (progress is Map && progress['checks'] is List)
+        for (final check in (progress['checks'] as List).whereType<Json>())
+          if (check['taskId'] is String) check['taskId'] as String: check,
+    };
+    for (final entry in _generationChecks.entries) {
+      final (receiptId, taskId) = entry.key;
+      if (receiptId == id) {
+        checks.putIfAbsent(taskId, () => {'label': entry.value.label});
+      }
+    }
     final (generationStatus, progressLabel, issues) = switch (progress) {
       {
         'status': final String state,
@@ -1256,21 +1501,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         ),
         for (final issue in issues)
           Text(issue, style: _jobMeta.copyWith(color: WorkstationStyle.warn)),
-        for (final check in checks)
-          if (check case {
-            'taskId': final String taskId,
-            'label': final String label,
-            'status': final String state,
-          })
-            if (state == 'RUNNING')
-              Text('$label · 正在核对原任务', style: _jobMeta)
-            else if (state == 'READY')
-              OutlinedButton(
-                onPressed: bridge.busy || widget.session == null
-                    ? null
-                    : () => perform('checkGenerationImage', [id, taskId]),
-                child: Text('核对原任务 · $label'),
-              ),
+        for (final entry in checks.entries)
+          _generationCheckControl(id, entry.key, entry.value, tail),
         for (final retry in retries)
           if (retry case {
             'taskId': final String taskId,

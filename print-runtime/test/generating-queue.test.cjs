@@ -74,3 +74,32 @@ test('生成中使用只读接口，晚返回的旧页与旧景区响应不会�
   assert.deepEqual(scheduler.getState().jobPage.list, []);
   assert.ok(requests.every(({ method }) => method === 'GET'));
 });
+
+
+test('核对提交和结果各走一次已授权的镜头接口', async (t) => {
+  const { checkGenerationImage, latestGenerationCheck } = require('../src/api');
+  const requests = [];
+  const requestId = 'f20a0470-1ddf-484b-94eb-10d56117593c';
+  const outcome = { requestId, status: 'RECENT', outcome: 'ARCHIVED', readyForPrint: true };
+  const server = createServer((request, response) => {
+    requests.push([request.method, request.url, request.headers.authorization]);
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ code: 200, data: request.method === 'GET' ? outcome : null }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const config = { base: `http://127.0.0.1:${server.address().port}`, token: 'device-test-token',
+    authorizeRequest: () => 'operator-test-token' };
+  const receiptId = '9007199254740994';
+  const taskId = '9007199254740995';
+  await checkGenerationImage(config, receiptId, taskId, requestId);
+  assert.deepEqual(await latestGenerationCheck(config, receiptId, taskId), outcome);
+  const route = `/print-agents/generating/${receiptId}/images/${taskId}/check`;
+  assert.deepEqual(requests, [
+    ['POST', `${route}?requestId=${requestId}`, 'Bearer operator-test-token'],
+    ['GET', route, 'Bearer operator-test-token'],
+  ]);
+});

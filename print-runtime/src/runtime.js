@@ -292,9 +292,12 @@ async function createRuntime(options = {}) {
     return refreshJobs();
   }
 
-  async function checkGenerationImage(receiptId, taskId) {
-    await require('./api').checkGenerationImage(runtime.getConfig(), receiptId, taskId);
-    return refreshJobs();
+  function checkGenerationImage(receiptId, taskId, requestId) {
+    return require('./api').checkGenerationImage(runtime.getConfig(), receiptId, taskId, requestId);
+  }
+
+  function latestGenerationCheck(receiptId, taskId) {
+    return require('./api').latestGenerationCheck(runtime.getConfig(), receiptId, taskId);
   }
 
   /** 打前核对：拉条目清单（不含图片字节）。 */
@@ -718,6 +721,7 @@ async function createRuntime(options = {}) {
     refreshJobs,
     retryGenerationImage,
     checkGenerationImage,
+    latestGenerationCheck,
     previewJob,
     previewJobImage,
     trialPrintItem,

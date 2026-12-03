@@ -373,16 +373,25 @@ class NativePrintRuntime {
         await _refresh();
         return snapshot();
       case 'retryGenerationImage':
-      case 'checkGenerationImage':
         final receiptId = printId(first);
         final taskId = printId(args.elementAtOrNull(1));
-        final action = method == 'checkGenerationImage' ? 'check' : 'retry';
-        await _json(
-          '/generating/$receiptId/images/$taskId/$action',
-          post: true,
-        );
+        await _json('/generating/$receiptId/images/$taskId/retry', post: true);
         await _refresh();
         return snapshot();
+      case 'checkGenerationImage':
+      case 'latestGenerationCheck':
+        final receiptId = printId(first);
+        final taskId = printId(args.elementAtOrNull(1));
+        final submitting = method == 'checkGenerationImage';
+        final requestId = args.elementAtOrNull(2);
+        final query = submitting && requestId is String
+            ? '?requestId=${Uri.encodeQueryComponent(requestId)}'
+            : '';
+        return _json(
+          '/generating/$receiptId/images/$taskId/check$query',
+          post: submitting,
+          seconds: 10,
+        );
       case 'autoPrint':
         _setAuto(first == true);
         return snapshot();

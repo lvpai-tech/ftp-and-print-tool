@@ -358,11 +358,13 @@ class PrintBridge extends ChangeNotifier {
         method == 'refreshPrinterStatus' ||
         method == 'setPrinterStatusVisible' ||
         method == 'readPrinterDiagnostics';
+    final checkingGeneration =
+        method == 'checkGenerationImage' || method == 'latestGenerationCheck';
     // 送打可能持续较久，超时后须核对实物。
     return result.future.timeout(
       downloadingZip
           ? const Duration(seconds: 150)
-          : checkingStatus
+          : checkingStatus || checkingGeneration
           ? const Duration(seconds: 20)
           : const Duration(hours: 2),
       onTimeout: () {
@@ -371,6 +373,7 @@ class PrintBridge extends ChangeNotifier {
           throw StateError('未收到 ZIP 导出结果，请先检查保存位置再重试');
         }
         if (checkingStatus) throw StateError('读取打印机状态超时，请重新检测');
+        if (checkingGeneration) throw TimeoutException('读取生成核对响应超时');
         throw StateError('操作超时，结果未知；请核对工单与实物，勿重复送打');
       },
     );

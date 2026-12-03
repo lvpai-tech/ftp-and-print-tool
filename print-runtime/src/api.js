@@ -147,8 +147,21 @@ function retryGenerationImage(config, receiptId, taskId) {
   return generationImageAction(config, receiptId, taskId, 'retry');
 }
 
-function checkGenerationImage(config, receiptId, taskId) {
-  return generationImageAction(config, receiptId, taskId, 'check');
+function generationCheck(config, receiptId, taskId, requestId, method) {
+  if (![receiptId, taskId].every(id => typeof id === 'string' && /^[1-9]\d*$/.test(id))) {
+    throw new Error('生成任务编号无效');
+  }
+  const query = requestId ? `?requestId=${encodeURIComponent(requestId)}` : '';
+  return callJson(config, method, `/print-agents/generating/${receiptId}/images/${taskId}/check${query}`,
+    undefined, AbortSignal.timeout(10000));
+}
+
+function checkGenerationImage(config, receiptId, taskId, requestId) {
+  return generationCheck(config, receiptId, taskId, requestId, 'POST');
+}
+
+function latestGenerationCheck(config, receiptId, taskId) {
+  return generationCheck(config, receiptId, taskId, null, 'GET');
 }
 
 function validGeneratingDetails(row) {
@@ -273,6 +286,7 @@ module.exports = {
   listGenerating,
   retryGenerationImage,
   checkGenerationImage,
+  latestGenerationCheck,
   sendCrashReport,
   listBatchStations,
   listPhotoBatches,

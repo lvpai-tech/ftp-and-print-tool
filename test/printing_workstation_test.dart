@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -136,6 +137,8 @@ class GeneratingQueueBridge extends ControlledBridge {
   bool pending = true;
   bool hasDetails = true;
   String generationStatus = 'GENERATING';
+  Completer<void>? checkSubmission;
+  Json? checkResult;
   List<Json> checks = [];
   List<Json> retries = [];
   static const thumbnailBase =
@@ -143,6 +146,17 @@ class GeneratingQueueBridge extends ControlledBridge {
 
   @override
   Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
+    if (method == 'checkGenerationImage' && checkSubmission != null) {
+      await super.call(method, args);
+      return checkSubmission!.future;
+    }
+    if (method == 'latestGenerationCheck') {
+      await super.call(method, args);
+      final result = checkResult;
+      return result == null
+          ? null
+          : {...result, 'requestId': arguments['checkGenerationImage']?.last};
+    }
     if (method == 'queryJobs') {
       final filter = (args.first as Json)['printStatus'];
       final current = snapshot['state'] as Json;
@@ -649,16 +663,70 @@ void main() {
     expect(find.text('补生成 · 第 3 张'), findsNothing);
     await tester.tap(find.text('核对原任务 · 第 3 张'));
     await tester.pumpAndSettle();
-    expect(bridge.arguments['checkGenerationImage'], [
+    expect(bridge.arguments['checkGenerationImage']?.take(2), [
       '9007199254740994',
       '9007199254740995',
     ]);
+    expect(find.text('第 3 张 · 已提交核对 · 等待查询'), findsOneWidget);
     await tester.tap(find.text('补生成 · 第 6 张'));
     await tester.pumpAndSettle();
     expect(bridge.arguments['retryGenerationImage'], [
       '9007199254740994',
       '9007199254740998',
     ]);
+  });
+  testWidgets('核对控件保留反馈，取片单进入待打印后显示入口', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = GeneratingQueueBridge()
+      ..generationStatus = 'UNKNOWN'
+      ..checkSubmission = Completer<void>()
+      ..checks = [
+        {'taskId': '9007199254740995', 'label': '第 3 张', 'status': 'READY'},
+      ];
+    final session = WorkstationSession(bridge);
+    addTearDown(session.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Workstation(bridge: bridge, embedded: true, session: session),
+      ),
+    );
+    await openCurrentPrintLocation(tester);
+    await tester.tap(find.text('生成中'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('核对原任务 · 第 3 张'));
+    await tester.pump();
+    expect(find.text('第 3 张 · 正在提交核对…'), findsOneWidget);
+    expect(find.text('核对原任务 · 第 3 张'), findsNothing);
+
+    bridge.checkResult = {'status': 'RUNNING', 'querying': true};
+    bridge.checkSubmission!.complete();
+    await tester.pump();
+    expect(find.text('第 3 张 · 正在核对原任务'), findsOneWidget);
+
+    bridge.checkResult = {
+      'status': 'RECENT',
+      'outcome': 'ARCHIVED',
+      'readyForPrint': true,
+    };
+    bridge.pending = false;
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    await bridge.call('queryJobs', [
+      {'printStatus': 'GENERATING'},
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('取片卡 3893 已转入待打印 · 查看待打印'), findsOneWidget);
+    await tester.tap(find.text('取片卡 3893 已转入待打印 · 查看待打印'));
+    await tester.pumpAndSettle();
+    expect(
+      (bridge.arguments['queryJobs']!.first as Json)['printStatus'],
+      'UNPRINTED',
+    );
+    await tester.pumpWidget(const SizedBox());
   });
   for (final width in [820.0, 1280.0, 1600.0]) {
     testWidgets('工单在 $width 宽度可操作且ID不丢精度', (tester) async {
