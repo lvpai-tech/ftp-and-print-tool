@@ -24,6 +24,10 @@ String printUuid() {
   return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
 }
 
+class PrintLockOccupied extends StateError {
+  PrintLockOccupied() : super('已有打印服务在运行，请从系统托盘打开原工作台');
+}
+
 class NativePrintLock {
   NativePrintLock(this.directory);
   final Directory directory;
@@ -44,7 +48,7 @@ class NativePrintLock {
             (await file.readAsLines()).firstOrNull ?? '',
           );
           if (owner == null || owner < 1 || await _isAlive(owner)) {
-            throw StateError('已有打印服务在运行，请从系统托盘打开原工作台');
+            throw PrintLockOccupied();
           }
           await file.delete();
         }

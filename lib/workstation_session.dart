@@ -31,6 +31,7 @@ class WorkstationSession extends ChangeNotifier {
   String? transferIssue;
   String? notice;
   bool updating = false;
+  Future<void> Function()? exitClient;
   Future<void> Function(bool paused)? updateUploads;
 
   void setTransferActive(bool active) {
@@ -74,6 +75,44 @@ class WorkstationSession extends ChangeNotifier {
   }
 
   bool canExit() => !closingWorkspace && !transferActive && !printBridge.busy;
+
+  bool get exitBlocked =>
+      closingWorkspace || updating || transferActive || transferUploading;
+
+  Future<void> finishPrintingAndExit() async {
+    if (exitBlocked) {
+      throw StateError('请停止收图监听，等上传或更新结束后再退出。');
+    }
+    closingWorkspace = true;
+    notifyListeners();
+    try {
+      await updateUploads?.call(true);
+      await _drainPrinting();
+    } catch (_) {
+      try {
+        await _resumePrinting();
+      } finally {
+        await updateUploads?.call(false);
+      }
+      rethrow;
+    } finally {
+      closingWorkspace = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _drainPrinting() async {
+    if (uploadsOnly) return;
+    await printBridge.pauseForExit();
+    await printBridge.waitUntilIdle();
+    await printBridge.shutdown();
+  }
+
+  Future<void> _resumePrinting() async {
+    if (!uploadsOnly && printBridge.connected) {
+      await printBridge.resumeAfterExitPause();
+    }
+  }
 
   List<String> get signOutBlockers => [
     if (transferActive || transferUploading || activeStations.isNotEmpty)
@@ -148,24 +187,13 @@ class WorkstationSession extends ChangeNotifier {
     report('正在等当前上传和打印结束，完成后会安装并重启工作台。');
     try {
       await pause(true);
-      final idle = Completer<void>();
-      void check() {
-        if (!printBridge.busy && !idle.isCompleted) idle.complete();
-      }
-
-      printBridge.addListener(check);
-      try {
-        check();
-        await idle.future.timeout(
-          const Duration(minutes: 20),
-          onTimeout: () => throw StateError('打印尚未结束，请稍后重试更新'),
-        );
-      } finally {
-        printBridge.removeListener(check);
-      }
-      await printBridge.shutdown();
+      await _drainPrinting();
     } catch (_) {
-      await recoverAfterUpdateFailure();
+      try {
+        await _resumePrinting();
+      } finally {
+        await recoverAfterUpdateFailure();
+      }
       rethrow;
     }
   }

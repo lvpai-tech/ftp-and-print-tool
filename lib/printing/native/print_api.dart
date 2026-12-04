@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -30,43 +31,70 @@ class NativePrintApi {
     String method = 'GET',
     Duration timeout = const Duration(seconds: 30),
     HttpClient? client,
+    bool timeoutOnInactivity = false,
+    bool signedCos = false,
   }) async {
     final path = Uri.tryParse(route);
-    if (path == null ||
-        path.hasAuthority ||
-        path.hasScheme ||
-        !path.path.startsWith('/print-agents/') ||
-        path.pathSegments.any(
-          (part) => part == '..' || part.contains('/') || part.contains('\\'),
-        )) {
+    final valid = signedCos
+        ? validPrintCosUrl(path)
+        : !(path == null ||
+              path.hasAuthority ||
+              path.hasScheme ||
+              !path.path.startsWith('/print-agents/') ||
+              path.pathSegments.any(
+                (part) =>
+                    part == '..' || part.contains('/') || part.contains('\\'),
+              ));
+    if (!valid || path == null) {
       throw StateError('打印请求地址无效');
     }
     final connection = client ?? HttpClient();
+    Timer? idleTimer;
+    var stalled = false;
+    void refreshIdleTimer() {
+      if (!timeoutOnInactivity) return;
+      idleTimer?.cancel();
+      idleTimer = Timer(timeout, () {
+        stalled = true;
+        connection.close(force: true);
+      });
+    }
+
     try {
-      return await (() async {
-        final bearer = personnelFor(route, token);
+      refreshIdleTimer();
+      final result = () async {
         final request = await connection.openUrl(
           method,
-          Uri.parse('$base$route'),
+          signedCos ? path : Uri.parse('$base$route'),
         );
         request.followRedirects = false;
-        request.headers.set('X-Print-Agent-Token', token);
-        if (bearer != null) {
-          request.headers.set('Authorization', 'Bearer $bearer');
+        if (!signedCos) {
+          request.headers.set('X-Print-Agent-Token', token);
+          final bearer = personnelFor(route, token);
+          if (bearer != null) {
+            request.headers.set('Authorization', 'Bearer $bearer');
+          }
         }
         if (body != null) {
           request.headers.contentType = ContentType.json;
           request.write(jsonEncode(body));
         }
         final response = await request.close();
+        refreshIdleTimer();
         final bytes = BytesBuilder(copy: false);
         await for (final chunk in response) {
+          refreshIdleTimer();
           bytes.add(chunk);
           if (bytes.length > 128 * 1024 * 1024) throw StateError('打印响应超过大小限制');
         }
         return read(response, bytes.takeBytes());
-      })().timeout(timeout);
+      }();
+      return await (timeoutOnInactivity ? result : result.timeout(timeout));
+    } catch (_) {
+      if (stalled) throw TimeoutException('下载打印图片期间未收到数据', timeout);
+      rethrow;
     } finally {
+      idleTimer?.cancel();
       connection.close(force: true);
     }
   }
@@ -115,12 +143,20 @@ class NativePrintApi {
     String token,
     String route, {
     HttpClient? client,
+    bool timeoutOnInactivity = false,
+    bool signedCos = false,
   }) {
     return _request(
       token,
       route,
       (response, bytes) {
         if (response.statusCode != 200) {
+          if (timeoutOnInactivity) {
+            throw WorkstationResultError(
+              '下载打印图片失败（HTTP ${response.statusCode}）',
+              response.statusCode,
+            );
+          }
           throw HttpException('下载打印图片失败（HTTP ${response.statusCode}）');
         }
         final mime = response.headers.contentType?.mimeType ?? '';
@@ -154,6 +190,15 @@ class NativePrintApi {
       },
       timeout: const Duration(seconds: 45),
       client: client,
+      timeoutOnInactivity: timeoutOnInactivity,
+      signedCos: signedCos,
     );
   }
 }
+
+bool validPrintCosUrl(Uri? url) =>
+    url != null &&
+    url.scheme == 'https' &&
+    url.host.isNotEmpty &&
+    url.userInfo.isEmpty &&
+    !url.hasFragment;

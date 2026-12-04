@@ -18,6 +18,8 @@ import 'print_enrollment.dart';
 typedef Json = Map<String, dynamic>;
 typedef ZipExportProgress = ({int completed, int total, bool saving});
 
+const _occupiedMessage = '打印服务暂被占用。旧任务收尾后可重新连接；若另一工作台还在运行，可从系统托盘打开它。';
+
 /// Flutter 与独立打印进程之间的私有管道。断开后禁止自动重试送打。
 class PrintBridge extends ChangeNotifier {
   Process? _process;
@@ -72,6 +74,7 @@ class PrintBridge extends ChangeNotifier {
   String? error;
   String? systemPrinterIssue;
   bool storageUnavailable = false;
+  bool occupied = false;
   Future<void>? _starting;
   Future<void>? _checkingPrinters;
   bool connected = false;
@@ -131,6 +134,15 @@ class PrintBridge extends ChangeNotifier {
     storageUnavailable = false;
     notifyListeners();
     try {
+      final previous = _process;
+      if (previous != null) {
+        await previous.exitCode.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => throw StateError('旧打印内核仍在收尾，请稍后重新连接。'),
+        );
+        _process = null;
+      }
+      occupied = false;
       final printOrigin = PrintEnrollment.origin;
       if (personnelOrigin != null &&
           personnelOrigin.origin != printOrigin.origin) {
@@ -211,11 +223,12 @@ class PrintBridge extends ChangeNotifier {
       final package = await PackageInfo.fromPlatform()
           .timeout(const Duration(seconds: 2))
           .then<PackageInfo?>((value) => value, onError: (Object _) => null);
-      _process = await Process.start(
+      final process = _process = await Process.start(
         node,
         [script],
         workingDirectory: runtime,
         environment: {
+          'LVPAI_WORKSTATION_PID': pid.toString(),
           'PRINT_AGENT_CONFIG': configPath,
           'LVPAI_PRINT_APP_ROOT': runtime,
           if (package != null)
@@ -225,16 +238,23 @@ class PrintBridge extends ChangeNotifier {
           'PRINT_AGENT_BASE': base,
         },
       );
-      _process!.stdout
+      process.stdout
           .transform(utf8.decoder)
           .transform(const LineSplitter())
           .listen(
-            _receive,
-            onError: (_) => _disconnected(),
-            onDone: _disconnected,
+            (line) {
+              if (identical(_process, process)) _receive(line);
+            },
+            onError: (_) {
+              if (identical(_process, process)) _disconnected();
+            },
+            onDone: () {
+              if (identical(_process, process)) _disconnected();
+            },
           );
       // stderr 仅用于启动失败提示；不写入令牌、请求或图片内容。
-      _process!.stderr.transform(utf8.decoder).listen((text) {
+      process.stderr.transform(utf8.decoder).listen((text) {
+        if (!identical(_process, process)) return;
         error = text.trim();
         notifyListeners();
       });
@@ -242,6 +262,9 @@ class PrintBridge extends ChangeNotifier {
       connected = true;
       notifyListeners();
       if (Platform.isMacOS) unawaited(checkSystemPrinters());
+    } on PrintLockOccupied {
+      occupied = true;
+      error = _occupiedMessage;
     } catch (e) {
       storageUnavailable = e is WorkstationStorageError;
       error ??= e is StateError
@@ -249,9 +272,13 @@ class PrintBridge extends ChangeNotifier {
           : '$e'.replaceFirst(RegExp(r'^Bad state:\s*'), '');
       final process = _process;
       if (process != null) {
-        await process.stdin.close();
-        await process.exitCode;
-        _process = null;
+        try {
+          await process.stdin.close();
+          await process.exitCode.timeout(const Duration(seconds: 3));
+          _process = null;
+        } catch (_) {
+          // 保留进程引用，重新连接前等待其退出。
+        }
       }
     } finally {
       starting = false;
@@ -282,7 +309,8 @@ class PrintBridge extends ChangeNotifier {
     try {
       final message = jsonDecode(line) as Json;
       if (message['event'] == 'startupError' && message['code'] == 'ELOCKED') {
-        error = '已有打印服务在运行。请从系统托盘打开原工作台。若原窗口已退出，请等当前打印完成后重新打开。';
+        occupied = true;
+        error = _occupiedMessage;
         return;
       }
       if (message['event'] == 'snapshot') {
@@ -334,6 +362,7 @@ class PrintBridge extends ChangeNotifier {
 
   void _disconnected() {
     connected = false;
+    snapshot = {};
     error ??= '打印内核连接已断开。若有送打，请先核对实物与服务端状态，再重新启动。';
     for (final pending in _pending.values) {
       pending.completeError(StateError(error!));
@@ -352,7 +381,7 @@ class PrintBridge extends ChangeNotifier {
     _process!.stdin.writeln(
       jsonEncode({'id': id, 'method': method, 'args': args}),
     );
-    // ZIP 网络请求在内核中限时两分钟。额外等待用于写盘和接收响应。
+    // ZIP 网络请求在内核中限时十分钟。额外等待用于写盘和接收响应。
     final downloadingZip = method == 'downloadJobZip';
     final checkingStatus =
         method == 'refreshPrinterStatus' ||
@@ -360,11 +389,15 @@ class PrintBridge extends ChangeNotifier {
         method == 'readPrinterDiagnostics';
     final checkingGeneration =
         method == 'checkGenerationImage' || method == 'latestGenerationCheck';
+    final lifecycle =
+        method == 'pauseForExit' ||
+        method == 'resumeAfterExitPause' ||
+        method == 'shutdown';
     // 送打可能持续较久，超时后须核对实物。
     return result.future.timeout(
       downloadingZip
-          ? const Duration(seconds: 150)
-          : checkingStatus || checkingGeneration
+          ? const Duration(minutes: 10, seconds: 30)
+          : checkingStatus || checkingGeneration || lifecycle
           ? const Duration(seconds: 20)
           : const Duration(hours: 2),
       onTimeout: () {
@@ -374,6 +407,7 @@ class PrintBridge extends ChangeNotifier {
         }
         if (checkingStatus) throw StateError('读取打印机状态超时，请重新检测');
         if (checkingGeneration) throw TimeoutException('读取生成核对响应超时');
+        if (lifecycle) throw TimeoutException('打印内核未响应退出请求，请稍后重试');
         throw StateError('操作超时，结果未知；请核对工单与实物，勿重复送打');
       },
     );
@@ -406,6 +440,15 @@ class PrintBridge extends ChangeNotifier {
   Future<void> blockNewWork() async {
     if (starting) await waitUntilIdle();
     if (connected) await call('lockPersonnel');
+  }
+
+  Future<void> pauseForExit() async {
+    await _starting;
+    if (connected) await call('pauseForExit');
+  }
+
+  Future<void> resumeAfterExitPause() async {
+    if (connected) await call('resumeAfterExitPause');
   }
 
   Future<void> waitUntilIdle() async {
@@ -442,6 +485,7 @@ class PrintBridge extends ChangeNotifier {
     error = null;
     systemPrinterIssue = null;
     storageUnavailable = false;
+    occupied = false;
     notifyListeners();
   }
 

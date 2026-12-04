@@ -8,6 +8,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { createRuntime } = require('./runtime');
 const { normalizeConfig, saveConfig, DEFAULT_OPERATION_BASE } = require('./config');
+const { acquireLock, isPidAlive } = require('./single-instance');
 const { fetchMe, listBatchStations, listPhotoBatches, correctPhotoBatch, removeBatchPhoto,
   getBatchPhotoCapture, sendCrashReport, previewPhotoBatchSplit, savePhotoBatchSplit, movePhotoBatchPhoto,
   removePhotoBatch } = require('./api');
@@ -32,13 +33,14 @@ async function listPrinters({ includeDrivers = false } = {}) {
 }
 
 /** 同一时刻只执行一个业务变更；查询快照不被长时间打印阻塞。 */
-async function serve({ input = process.stdin, send, configPath, root }) {
+async function serve({ input = process.stdin, send, configPath, root, workstationPid }) {
   if (!configPath) throw new Error('缺少独立配置路径 PRINT_AGENT_CONFIG');
   // 首次配置也持锁，避免两个未配置窗口同时校验并覆盖同一配置。
-  const lock = require('./single-instance').acquireLock(path.join(path.dirname(configPath), '.runtime'));
+  const lock = acquireLock(path.join(path.dirname(configPath), '.runtime'));
   let bridge;
   let mutating = false;
   let closing = false;
+  let draining = false;
   const empty = () => ({ configured: false, config: {}, state: {}, logs: [], history: [] });
   let personnel;
   let personnelLocked = false;
@@ -76,7 +78,7 @@ async function serve({ input = process.stdin, send, configPath, root }) {
       lockDir: path.join(path.dirname(configPath), '.runtime'), skipLock: true,
       transformSavedConfig: stripCredentials,
       authorizeRequest: personnel ? authorizeRequest : undefined,
-      canTakeWork: () => !personnelLocked,
+      canTakeWork: () => !personnelLocked && !closing && !draining,
       canPollPrinters: () => !personnelLocked && !closing && !mutating,
       printerDiagnostics: true,
       transformRaw(raw) {
@@ -86,7 +88,7 @@ async function serve({ input = process.stdin, send, configPath, root }) {
           ...(selected ? { activeScenicProfileId: selected.id } : {}) };
       },
       forceManualStart: true, includePrintIssues: true, onStateChange: emit });
-    bridge.start();
+    if (!closing && !draining) bridge.start();
   }
   const read = readline.createInterface({ input, crlfDelay: Infinity });
   const mutations = new Set(['initialize', 'installPrintAuthorization', 'saveConfig', 'autoPrint', 'printJobs', 'continueJobs',
@@ -147,6 +149,17 @@ async function serve({ input = process.stdin, send, configPath, root }) {
       }
       return snapshot();
     }
+    if (method === 'pauseForExit') {
+      draining = true;
+      bridge?.scheduler.setAutoPrint(false);
+      bridge?.scheduler.stop();
+      return snapshot();
+    }
+    if (method === 'resumeAfterExitPause') {
+      draining = false;
+      if (!personnelLocked) bridge?.start();
+      return snapshot();
+    }
     if (personnelLocked && method !== 'shutdown' && !(method === 'autoPrint' && args[0] === false)) {
       throw new Error('工作台人员会话已锁定');
     }
@@ -188,9 +201,6 @@ async function serve({ input = process.stdin, send, configPath, root }) {
       return { opened: true };
     }
     if (method === 'shutdown') {
-      closing = true;
-      if (bridge) bridge.stop();
-      lock.release();
       read.close();
       return { stopped: true };
     }
@@ -304,6 +314,9 @@ async function serve({ input = process.stdin, send, configPath, root }) {
       if (closing) throw new Error('代理正在退出');
       const stop = request.method === 'autoPrint' && request.args[0] === false;
       const mutation = !stop && (mutations.has(request.method) || request.method === 'shutdown');
+      if (draining && mutation && request.method !== 'shutdown') {
+        throw new Error('工作台正在退出，已停止接受新任务');
+      }
       const state = bridge?.scheduler.getState();
       const canRecover = request.method === 'recoverPrintJob' && !state?.manualPrintBusy;
       if (mutation && (mutating || (state?.printBusy && !canRecover))) {
@@ -312,7 +325,6 @@ async function serve({ input = process.stdin, send, configPath, root }) {
       if (mutation) { mutating = true; ownsMutation = true; }
       const data = await dispatch(request.method, request.args, request.id);
       send({ id: request.id, data });
-      if (closing) process.exitCode = 0;
     } catch (error) {
       send({ id: request?.id ?? null, error: error.message,
         ...(request?.method === 'correctPhotoBatch' && Number.isInteger(error.resultCode)
@@ -321,12 +333,22 @@ async function serve({ input = process.stdin, send, configPath, root }) {
       if (ownsMutation) mutating = false;
     }
   });
-  read.on('close', () => {
-    // UI 异常退出时，停止接新单；已送打任务完成回写后才释放锁。
+  // Windows 上的 Node 启动器可能继续持有管道，因此也检查 Flutter 本身。
+  const ownerCheck = workstationPid && setInterval(() => {
+    if (isPidAlive(workstationPid)) return;
+    read.close();
+    input.destroy();
+  }, 500).unref();
+  read.once('close', () => {
+    closing = true;
+    clearInterval(ownerCheck);
+    // 停止接新单；已送打任务完成回写后才释放锁。
     bridge?.setPrinterStatusVisible(false);
     if (bridge) bridge.scheduler.stop();
     const finish = () => {
-      if (mutating || bridge?.scheduler.getState().printBusy) return setTimeout(finish, 250);
+      if (mutating || bridge?.scheduler.getState().printBusy || bridge?.scheduler.recovering) {
+        return setTimeout(finish, 250);
+      }
       if (bridge) bridge.stop();
       lock.release();
     };
@@ -343,7 +365,9 @@ if (require.main === module) {
     if (error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED') outputClosed = true;
     else { process.stderr.write(`${error.message}\n`); process.exitCode = 1; }
   });
-  serve({ configPath: process.env.PRINT_AGENT_CONFIG, root: path.resolve(__dirname, '..'),
+  const owner = Number(process.env.LVPAI_WORKSTATION_PID);
+  const workstationPid = Number.isInteger(owner) && owner > 0 && owner <= 0x7fffffff ? owner : undefined;
+  serve({ configPath: process.env.PRINT_AGENT_CONFIG, root: path.resolve(__dirname, '..'), workstationPid,
     send: (message) => { if (!outputClosed) process.stdout.write(`${JSON.stringify(message)}\n`); } })
     .catch((error) => {
       if (error.code === 'ELOCKED') {

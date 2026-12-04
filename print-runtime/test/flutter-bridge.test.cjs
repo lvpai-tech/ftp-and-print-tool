@@ -6,6 +6,8 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
+const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
 const readline = require('node:readline');
 
 test('Flutter桥：打印服务已占用时报告占用，保留原锁且不显示锁路径', (t) => {
@@ -22,6 +24,49 @@ test('Flutter桥：打印服务已占用时报告占用，保留原锁且不显�
   assert.equal(Number(fs.readFileSync(lock.lockPath, 'utf8').split('\n')[0]), process.pid);
 });
 
+test('Flutter桥：上游包装进程保留管道时，工作台退出仍释放打印锁', async (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'flutter-print-owner-'));
+  const configPath = path.join(temp, 'config.json');
+  const lockPath = path.join(temp, '.runtime', 'print-desktop.lock');
+  const script = path.resolve(__dirname, '../src/flutter-bridge.cjs');
+  const owner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: 'ignore', windowsHide: true,
+  });
+  const ownerExited = once(owner, 'exit');
+  const child = spawn(process.execPath, [script], {
+    env: { ...process.env, PRINT_AGENT_CONFIG: configPath, LVPAI_WORKSTATION_PID: String(owner.pid) },
+    stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+  });
+  const childExited = once(child, 'exit');
+  const lines = readline.createInterface({ input: child.stdout });
+  t.after(async () => {
+    owner.kill();
+    child.kill();
+    await Promise.allSettled([ownerExited, childExited]);
+    fs.rmSync(temp, { recursive: true, force: true });
+  });
+  const [first] = await once(lines, 'line', { signal: AbortSignal.timeout(5000) });
+  assert.equal(JSON.parse(first).event, 'snapshot');
+  assert.equal(Number(fs.readFileSync(lockPath, 'utf8').split('\n')[0]), child.pid);
+  owner.kill();
+  await ownerExited;
+  assert.deepEqual(await Promise.race([
+    childExited,
+    delay(3000, '桥接进程未退出', { ref: false }),
+  ]), [0, null]);
+  assert.equal(fs.existsSync(lockPath), false);
+  const next = spawnSync(process.execPath, [script], {
+    env: { ...process.env, PRINT_AGENT_CONFIG: configPath },
+    input: '{"id":1,"method":"shutdown","args":[]}\n',
+    encoding: 'utf8', timeout: 5000, windowsHide: true,
+  });
+  assert.equal(next.status, 0);
+  const [snapshot, response] = next.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(snapshot.event, 'snapshot');
+  assert.deepEqual(response, { id: 1, data: { stopped: true } });
+  assert.equal(fs.existsSync(lockPath), false);
+});
+
 /** 使用真实子进程与本机受控协议服务验证桥接，不连接生产或打印机。 */
 test('Flutter桥：设备授权校验、凭据不落配置、互斥与回写失败不重打', async (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'flutter-print-test-'));
@@ -32,6 +77,8 @@ test('Flutter桥：设备授权校验、凭据不落配置、互斥与回写失�
   let beginCount = 0;
   let resultCount = 0;
   let failResult = true;
+  let reportSecondResult;
+  const secondResult = new Promise((resolve) => { reportSecondResult = resolve; });
   const scopedRemovals = [];
   const server = http.createServer((req, res) => {
     res.setHeader('Content-Type', 'application/json');
@@ -103,12 +150,16 @@ test('Flutter桥：设备授权校验、凭据不落配置、互斥与回写失�
         items: [{ kind: 'ORIGINAL', copies: 1, fileUrl: '/image' }] };
     } else if (req.url === '/print-agents/jobs/9/preview') {
       data = { id: '9', attempt: 1, status: 'CLAIMED', items: [{ kind: 'ORIGINAL', copies: 1, fileUrl: '/image' }] };
-    } else if (req.url === '/print-agents/jobs/11/preview') {
-      data = { id: '11', items: [{ kind: 'ORIGINAL', fileUrl: '/print-agents/jobs/11/preview-files/PHOTO/3' }] };
+    } else if (req.url === '/print-agents/jobs/11/zip-manifest') {
+      data = { id: '11', items: [{ kind: 'ORIGINAL', source: 'GATEWAY', url: '/print-agents/jobs/11/preview-files/PHOTO/3' }] };
     } else if (req.url === '/image' || req.url === '/print-agents/jobs/11/preview-files/PHOTO/3') {
       res.setHeader('Content-Type', 'image/jpeg'); res.end(Buffer.from([255, 216, 255, 217])); return;
     } else if (['/print-agents/jobs/9/result', '/print-agents/jobs/10/result'].includes(req.url)) {
       resultCount++;
+      if (req.url === '/print-agents/jobs/10/result') {
+        reportSecondResult(() => res.end(JSON.stringify({ code: 200, data: { status: 'PRINTED' } })));
+        return;
+      }
       res.end(JSON.stringify(failResult ? { code: 503, message: '受控回写失败' }
         : { code: 200, data: { status: 'PRINTED' } })); return;
     } else { res.statusCode = 404; res.end('{}'); return; }
@@ -116,17 +167,35 @@ test('Flutter桥：设备授权校验、凭据不落配置、互斥与回写失�
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const configPath = path.join(temp, 'config.json');
+  const owner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: 'ignore', windowsHide: true,
+  });
+  const ownerExited = once(owner, 'exit');
   const child = spawn(process.execPath, [path.resolve(__dirname, '../src/flutter-bridge.cjs')], {
     env: { ...process.env, PRINT_AGENT_CONFIG: configPath,
+      LVPAI_WORKSTATION_PID: String(owner.pid),
       PRINT_AGENT_BASE: `http://127.0.0.1:${server.address().port}` },
     stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
-  t.after(() => { child.kill(); server.close(); fs.rmSync(temp, { recursive: true, force: true }); });
+  const exited = once(child, 'exit');
+  t.after(async () => {
+    owner.kill();
+    child.kill();
+    await Promise.allSettled([ownerExited, exited]);
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+    fs.rmSync(temp, { recursive: true, force: true });
+  });
   const pending = new Map(); let sequence = 0; let wire = '';
   const zipEvents = [];
+  let reportStopped;
+  const stopped = new Promise((resolve) => { reportStopped = resolve; });
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
     wire += line;
     const response = JSON.parse(line);
+    if (response.event === 'snapshot' && response.data.state.phase === 'stopped') reportStopped();
     if (response.event === 'zipProgress') {
       zipEvents.push(response);
       return;
@@ -223,15 +292,21 @@ test('Flutter桥：设备授权校验、凭据不落配置、互斥与回写失�
   failResult = false;
   assert.equal((await call('recoverPrintJob', '9', [])).data.state.recoveryJobs.length, 0);
   assert.equal(fs.readFileSync(marker, 'utf8'), '360:1\n');
-  // 界面崩溃、读写管道都关闭时，另一张已开始的工单仍须完成回写。
+  // 工作台退出、输入仍被启动器持有时，锁必须保留到当前回写结束。
   void call('printJobs', ['10']);
-  const deadline = Date.now() + 10000;
-  while (beginCount < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  const completeResult = await Promise.race([secondResult, delay(5000, null, { ref: false })]);
+  assert.equal(typeof completeResult, 'function', '应收到第二张工单的回写请求');
   assert.equal(beginCount, 2);
-  const exited = new Promise((resolve) => child.once('exit', resolve));
-  child.stdin.end();
+  assert.equal((await call('pauseForExit')).data.state.autoPrint, false);
+  assert.match((await call('printJobs', ['9'])).error, /已停止接受新任务/);
+  assert.equal(fs.existsSync(path.join(temp, '.runtime/print-desktop.lock')), true);
+  owner.kill();
+  await ownerExited;
+  await Promise.race([stopped, delay(3000, null, { ref: false }).then(() => assert.fail('内核未停止接单'))]);
+  assert.equal(fs.existsSync(path.join(temp, '.runtime/print-desktop.lock')), true);
   child.stdout.destroy();
-  await exited;
+  completeResult();
+  assert.deepEqual(await Promise.race([exited, delay(5000, '桥接进程未退出', { ref: false })]), [0, null]);
   assert.equal(resultCount, 4);
   assert.equal(fs.readFileSync(marker, 'utf8'), '360:1\n360:1\n');
   assert.equal(fs.existsSync(path.join(temp, '.runtime/print-desktop.lock')), false);

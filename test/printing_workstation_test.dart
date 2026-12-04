@@ -136,6 +136,23 @@ class ControlledBridge extends PrintBridge {
   }
 }
 
+class _ReconnectingBridge extends ControlledBridge {
+  int attempts = 0;
+
+  @override
+  Future<void> start({
+    String? personnelToken,
+    Uri? personnelOrigin,
+    String? scenicId,
+  }) async {
+    attempts++;
+    connected = true;
+    occupied = false;
+    error = null;
+    notifyListeners();
+  }
+}
+
 class GeneratingQueueBridge extends ControlledBridge {
   bool pending = true;
   bool hasDetails = true;
@@ -281,6 +298,28 @@ Future<void> openCurrentPrintLocation(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('打印锁占用时自动重连，打印点首页提示待核对工单', (tester) async {
+    final bridge = _ReconnectingBridge()
+      ..connected = false
+      ..occupied = true
+      ..error = '打印服务暂被占用';
+    bridge.snapshot['state'] = {
+      ...bridge.state,
+      'recoveryJobs': [
+        {'id': '9007199254740993', 'status': 'RECOVERY_REQUIRED'},
+      ],
+    };
+    await tester.pumpWidget(
+      MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
+    );
+    expect(find.text('重新连接打印'), findsOneWidget);
+    expect(bridge.attempts, 0);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(bridge.attempts, 1);
+    expect(find.text('核对工单 9007199254740993'), findsOneWidget);
+  });
+
   testWidgets('已打印列表重打开选片，短窗口可清空、全选和提交', (tester) async {
     tester.view.physicalSize = const Size(740, 430);
     tester.view.devicePixelRatio = 1;

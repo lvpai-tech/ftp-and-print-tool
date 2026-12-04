@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lvpai_ftp_client/printing/native/print_api.dart';
 import 'package:lvpai_ftp_client/printing/native/print_devices.dart';
@@ -83,6 +84,9 @@ class TestPrintServer {
   final selections = <PrintJson>[];
   bool distinctPhotos = false;
   void Function()? onSecondDownload;
+  List<int> zipPhotoIds = [];
+  Future<void> Function(int)? beforeZipPhoto;
+  int? rejectFirstZipPhoto;
   bool rejectResult = false;
   String get base => 'http://127.0.0.1:${server.port}/api/operation';
 
@@ -123,6 +127,20 @@ class TestPrintServer {
       return;
     }
     if (path.contains('/files/') || path.contains('/preview-files/')) {
+      final photoId = int.parse(path.split('/').last);
+      if (path.contains('/preview-files/') && zipPhotoIds.contains(photoId)) {
+        await beforeZipPhoto?.call(photoId);
+        if (rejectFirstZipPhoto == photoId) {
+          rejectFirstZipPhoto = null;
+          response.statusCode = 503;
+          await response.close();
+          return;
+        }
+        response.headers.contentType = ContentType('image', 'jpeg');
+        response.add([255, 216, 255, photoId, 255, 217]);
+        await response.close();
+        return;
+      }
       if (path.endsWith('/PHOTO/4')) {
         onSecondDownload?.call();
         response.statusCode = 503;
@@ -180,11 +198,22 @@ class TestPrintServer {
           },
         ],
       };
-    } else if (path.endsWith('/preview')) {
+    } else if (path.endsWith('/zip-manifest')) {
+      final id = path.split('/')[2];
       data = {
-        ...job(path.split('/')[2], preview: true),
-        'selectionRevision': 'a' * 64,
+        'id': id,
+        'items': [
+          for (final photoId in zipPhotoIds.isEmpty ? [1] : zipPhotoIds)
+            {
+              'kind': 'ORIGINAL',
+              'source': 'GATEWAY',
+              'url': '/print-agents/jobs/$id/preview-files/PHOTO/$photoId',
+            },
+        ],
       };
+    } else if (path.endsWith('/preview')) {
+      final id = path.split('/')[2];
+      data = {...job(id, preview: true), 'selectionRevision': 'a' * 64};
     } else if (path.endsWith('/recover')) {
       final id = path.split('/')[2];
       final body =
@@ -321,6 +350,41 @@ void main() {
     final zip = File(p.join(directory.path, 'photos.zip'));
     await runtime.call('downloadJobZip', ['1', zip.path]);
     expect(await zip.length(), greaterThan(20));
+  });
+
+  test('Dart 内核并发下载六张，一张完成就补位并按工单顺序保存 ZIP', () async {
+    await start();
+    backend.zipPhotoIds = [10, 11, 12, 13, 14, 15, 16];
+    backend.rejectFirstZipPhoto = 11;
+    final firstSix = Completer<void>();
+    final seventh = Completer<void>();
+    final requested = <int>[];
+    backend.beforeZipPhoto = (id) async {
+      requested.add(id);
+      if (requested.length == 6) firstSix.complete();
+      if (id == 16) seventh.complete();
+      await (id == 11 ? firstSix : seventh).future;
+    };
+
+    final zip = File(p.join(directory.path, 'parallel.zip'));
+    try {
+      await runtime
+          .call('downloadJobZip', ['1', zip.path])
+          .timeout(const Duration(seconds: 5));
+      expect(requested, unorderedEquals([...backend.zipPhotoIds, 11]));
+      final archive = ZipDecoder().decodeBytes(await zip.readAsBytes());
+      expect(archive.files.map((entry) => entry.name), [
+        for (var index = 1; index <= 7; index++) '0$index-ORIGINAL.jpg',
+      ]);
+      expect(
+        archive.files.map((entry) => entry.content[3]),
+        backend.zipPhotoIds,
+      );
+      expect(device.submitted, isEmpty);
+    } finally {
+      if (!firstSix.isCompleted) firstSix.complete();
+      if (!seventh.isCompleted) seventh.complete();
+    }
   });
 
   test('Dart 内核按选片领取，重打新单只下载和送打选中张', () async {

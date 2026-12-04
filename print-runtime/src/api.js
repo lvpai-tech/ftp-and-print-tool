@@ -217,8 +217,17 @@ async function claimJob(config) {
   return callJson(config, 'POST', '/print-agents/jobs/claim', body, AbortSignal.timeout(30000));
 }
 
-async function downloadFile(config, fileUrl, signal) {
+async function downloadFile(config, fileUrl, signal, onActivity) {
   const response = await call(config, 'GET', fileUrl, undefined, signal);
+  return readFileResponse(response, onActivity);
+}
+
+async function downloadSignedFile(url, signal, onActivity) {
+  const response = await fetch(url, { signal, redirect: 'error' });
+  return readFileResponse(response, onActivity);
+}
+
+async function readFileResponse(response, onActivity) {
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
     const error = new Error(`下载失败：HTTP ${response.status}`);
@@ -226,7 +235,18 @@ async function downloadFile(config, fileUrl, signal) {
     throw error;
   }
   const contentType = response.headers.get('content-type') || '';
-  const buffer = Buffer.from(await response.arrayBuffer());
+  let buffer;
+  if (onActivity && response.body) {
+    onActivity();
+    const chunks = [];
+    for await (const chunk of response.body) {
+      onActivity();
+      chunks.push(chunk);
+    }
+    buffer = Buffer.concat(chunks);
+  } else {
+    buffer = Buffer.from(await response.arrayBuffer());
+  }
   if (contentType.toLowerCase().includes('json')) {
     let code = '';
     try { code = JSON.parse(buffer.toString('utf8')).code; } catch { /* 非法JSON也必须拒绝。 */ }
@@ -305,6 +325,7 @@ module.exports = {
   previewJob,
   claimJob,
   downloadFile,
+  downloadSignedFile,
   requeueJobs,
   confirmPrintedJobs,
   reportResult,

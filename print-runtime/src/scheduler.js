@@ -313,14 +313,14 @@ function createScheduler(options = {}) {
   }
 
   async function refreshRecovery() {
-    if (!recovery || recovery.error || !config.token || isPrinting()) return;
+    if (!recovery || recovery.error || !config.token || isPrinting() || options.canTakeWork?.() === false) return;
     if (recoverySync) return recoverySync;
     const store = recovery;
     const credentials = config;
     recoverySync = (async () => {
       let error = '';
       for (const record of store.jobs.values()) {
-        if (store !== recovery) break;
+        if (store !== recovery || options.canTakeWork?.() === false) break;
         try {
           await reconcileRecord(store, credentials, record);
         } catch (cause) {
@@ -1016,6 +1016,9 @@ function createScheduler(options = {}) {
     runAutoPrintCycle,
     requestAutoPrintOnRecovery,
     getState,
+    get recovering() {
+      return recoverySync !== null;
+    },
     get config() {
       return config;
     },

@@ -289,44 +289,123 @@ extension _PrintOperations on NativePrintRuntime {
     if (!p.isAbsolute(target) || p.extension(target).toLowerCase() != '.zip') {
       throw StateError('请选择 ZIP 保存路径');
     }
-    final preview = await _preview(id);
-    final items = (preview['items'] as List).cast<PrintJson>();
-    if (items.isEmpty ||
-        items.any(
-          (item) =>
-              item['fileUrl'] is! String ||
-              !_previewRoute.hasMatch(item['fileUrl'] as String),
-        )) {
-      throw StateError('没有可下载的完整工单预览清单');
-    }
     final token = _token;
-    final archive = Archive();
-    final deadline = Stopwatch()..start();
+    final PrintJson manifest;
+    try {
+      manifest = printObject(
+        await _json('/jobs/$id/zip-manifest', token: token),
+        '工单下载清单不完整',
+      );
+    } on TimeoutException {
+      throw StateError('读取工单下载清单超时，请重试');
+    }
+    final raw = manifest['items'];
+    if (manifest['id'] != id || raw is! List || raw.isEmpty) {
+      throw StateError('工单下载清单不完整');
+    }
+    final gatewayPath = RegExp(
+      '^/print-agents/jobs/$id/preview-files/(COVER|PHOTO|WORK)/[1-9][0-9]*\$',
+    );
+    final items = <({String url, String kind, bool signedCos})>[];
+    for (final (index, value) in raw.indexed) {
+      final item = printObject(value, '工单下载条目不完整');
+      final url = item['url'];
+      final kind = item['kind'];
+      final signedCos = item['source'] == 'COS';
+      final expiresAt = DateTime.tryParse('${item['expiresAt']}');
+      if (url is! String ||
+          kind is! String ||
+          kind.isEmpty ||
+          !(signedCos
+              ? validPrintCosUrl(Uri.tryParse(url)) &&
+                    expiresAt != null &&
+                    expiresAt.isAfter(DateTime.now())
+              : item['source'] == 'GATEWAY' && gatewayPath.hasMatch(url))) {
+        throw StateError('第 ${index + 1} 张图片的下载链接无效或已过期');
+      }
+      items.add((url: url, kind: kind, signedCos: signedCos));
+    }
+    const concurrency = 6;
+    final files = List<ArchiveFile?>.filled(items.length, null);
+    final active = <HttpClient>{};
+    var next = 0;
     var completed = 0;
+    var stopped = false;
     onZipProgress(0, items.length, false);
-    for (var i = 0; i < items.length; i += 3) {
-      final files = await Future.wait(
-        items.skip(i).take(3).map((item) async {
-          final image = await api.image(token, item['fileUrl'] as String);
-          final kind = '${item['kind']}'.replaceAll(
+
+    Future<ArchiveFile> download(int index) async {
+      final item = items[index];
+      for (var attempt = 0; ; attempt++) {
+        final client = HttpClient();
+        active.add(client);
+        try {
+          final image = await api.image(
+            token,
+            item.url,
+            client: client,
+            timeoutOnInactivity: true,
+            signedCos: item.signedCos,
+          );
+          final kind = item.kind.replaceAll(
             RegExp(r'[^\w\u4e00-\u9fff-]+'),
             '_',
           );
-          final ext = _extension(image.mime);
-          completed++;
-          if (deadline.elapsed < const Duration(minutes: 2)) {
-            onZipProgress(completed, items.length, false);
-          }
           return ArchiveFile.noCompress(
-            '${'${item['index']}'.padLeft(2, '0')}-$kind$ext',
+            '${'${index + 1}'.padLeft(2, '0')}-$kind${_extension(image.mime)}',
             image.bytes.length,
             image.bytes,
           );
-        }),
-      ).timeout(const Duration(minutes: 2) - deadline.elapsed);
-      for (final file in files) {
-        archive.addFile(file);
+        } catch (error) {
+          final status = error is WorkstationResultError
+              ? error.resultCode
+              : null;
+          final stalled = error is TimeoutException;
+          final retryable =
+              stalled ||
+              error is SocketException ||
+              error is HttpException ||
+              const {408, 500, 502, 503, 504}.contains(status);
+          if (!stopped && attempt == 0 && retryable) continue;
+          final detail = stalled
+              ? '连续 45 秒未收到数据'
+              : '下载失败${status == null ? '' : '（HTTP $status）'}';
+          throw StateError('第 ${index + 1} 张图片$detail，请重试');
+        } finally {
+          client.close(force: true);
+          active.remove(client);
+        }
       }
+    }
+
+    Future<void> downloadNext() async {
+      while (!stopped && next < items.length) {
+        final index = next++;
+        final file = await download(index);
+        if (stopped) return;
+        files[index] = file;
+        onZipProgress(++completed, items.length, false);
+      }
+    }
+
+    try {
+      await Future.wait(
+        List.generate(min(concurrency, items.length), (_) => downloadNext()),
+        eagerError: true,
+      ).timeout(
+        const Duration(minutes: 10),
+        onTimeout: () => throw StateError(
+          '下载 ZIP 超时（已下载 $completed / ${items.length} 张），请重试',
+        ),
+      );
+    } finally {
+      stopped = true;
+      for (final client in active) {
+        client.close(force: true);
+      }
+    }
+    final archive = Archive();
+    for (final file in files) {
+      archive.addFile(file!);
     }
     onZipProgress(completed, items.length, true);
     await _writePrintZip(archive, target);

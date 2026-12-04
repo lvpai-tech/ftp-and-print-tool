@@ -73,6 +73,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   DateTimeRange? dates;
   final _generationChecks = <(String, String), _GenerationCheckFeedback>{};
   Timer? _generationCheckTimer;
+  Timer? _printReconnectTimer;
+  int _printReconnectAttempts = 0;
   bool _readingGenerationChecks = false;
   (String, bool)? _generationNotice;
   @override
@@ -85,6 +87,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     bridge.addListener(changed);
     WidgetsBinding.instance.addObserver(this);
     _syncPrinterMonitoring();
+    _syncPrintReconnect();
   }
 
   @override
@@ -100,6 +103,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       bridge.addListener(changed);
     }
     _syncPrinterMonitoring();
+    _syncPrintReconnect();
   }
 
   @override
@@ -112,14 +116,39 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     bridge.removeListener(changed);
     WidgetsBinding.instance.removeObserver(this);
     _generationCheckTimer?.cancel();
+    _printReconnectTimer?.cancel();
     if (_monitoringPrinters) unawaited(bridge.setPrinterMonitoring(false));
     super.dispose();
   }
 
   void changed() {
     _syncPrinterMonitoring();
+    _syncPrintReconnect();
     if (mounted) setState(() {});
   }
+
+  void _syncPrintReconnect() {
+    if (bridge.connected) _printReconnectAttempts = 0;
+    if (!widget.visible || bridge.connected || !bridge.occupied) {
+      _printReconnectTimer?.cancel();
+      _printReconnectTimer = null;
+      return;
+    }
+    if (bridge.starting || _printReconnectAttempts >= 10) return;
+    _printReconnectTimer ??= Timer(const Duration(seconds: 3), () {
+      _printReconnectTimer = null;
+      _printReconnectAttempts++;
+      unawaited(_connectPrinting());
+    });
+  }
+
+  Future<void> _connectPrinting() =>
+      widget.session?.startPrinting() ?? bridge.start();
+
+  Widget _reconnectButton() => TextButton(
+    onPressed: bridge.starting ? null : _connectPrinting,
+    child: Text(bridge.storageUnavailable ? '重新检查打印存储' : '重新连接打印'),
+  );
 
   void _syncPrinterMonitoring() {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
@@ -436,13 +465,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       Expanded(
         child: !bridge.connected
             ? Center(
-                child: bridge.storageUnavailable
-                    ? TextButton(
-                        onPressed:
-                            widget.session?.startPrinting ??
-                            () => bridge.start(),
-                        child: const Text('重新检查打印存储'),
-                      )
+                child: bridge.storageUnavailable || bridge.error != null
+                    ? _reconnectButton()
                     : Text(bridge.error == null ? '正在连接打印内核…' : '暂时无法使用打印'),
               )
             : IndexedStack(
@@ -604,13 +628,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                         ),
                         if (bridge.error != null && bridge.canConfigureEngine)
                           _printSettingsButton(),
-                        if (bridge.storageUnavailable)
-                          TextButton(
-                            onPressed:
-                                widget.session?.startPrinting ??
-                                () => bridge.start(),
-                            child: const Text('重新检查打印存储'),
-                          ),
+                        if (bridge.error != null) _reconnectButton(),
                       ],
                     ),
                   ),
@@ -619,12 +637,19 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                   sizing: StackFit.expand,
                   index: showQueue ? 1 : 0,
                   children: [
-                    PrintLocationsPage(
-                      bridge: bridge,
-                      settingsButton: _printSettingsButton(),
-                      onOpen: _openLocation,
-                      perform: perform,
-                      session: widget.session,
+                    Column(
+                      children: [
+                        _recoveryBanner(),
+                        Expanded(
+                          child: PrintLocationsPage(
+                            bridge: bridge,
+                            settingsButton: _printSettingsButton(),
+                            onOpen: _openLocation,
+                            perform: perform,
+                            session: widget.session,
+                          ),
+                        ),
+                      ],
                     ),
                     if (showQueue) _embeddedWorkspace(putControlsInHeader),
                   ],
@@ -633,6 +658,30 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       ),
     );
   }
+
+  Widget _recoveryBanner() {
+    final jobs = (bridge.state['recoveryJobs'] as List? ?? const [])
+        .whereType<Map>()
+        .toList();
+    if (jobs.isEmpty) return const SizedBox.shrink();
+    return MaterialBanner(
+      content: Text('${jobs.length} 单打印待核对。请先对照已出纸照片和系统打印队列。'),
+      actions: [
+        TextButton(
+          onPressed: bridge.working || bridge.state['manualPrintBusy'] == true
+              ? null
+              : () => _openRecovery('${jobs.first['id']}'),
+          child: Text('核对工单 ${jobs.first['id']}'),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _openRecovery(String id) => showDialog<void>(
+    context: context,
+    builder: (_) =>
+        PrintRecoveryDialog(bridge: bridge, jobId: id, perform: perform),
+  );
 
   Widget _embeddedWorkspace(bool putControlsInHeader) {
     final pad = MediaQuery.sizeOf(context).width >= 960 ? 20.0 : 12.0;
@@ -1734,14 +1783,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       return OutlinedButton(
         onPressed: bridge.working || bridge.state['manualPrintBusy'] == true
             ? null
-            : () => showDialog<void>(
-                context: context,
-                builder: (_) => PrintRecoveryDialog(
-                  bridge: bridge,
-                  jobId: id,
-                  perform: perform,
-                ),
-              ),
+            : () => _openRecovery(id),
         child: const Text('核对打印'),
       );
     }

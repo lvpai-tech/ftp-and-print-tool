@@ -268,6 +268,14 @@ class _WorkstationShellState extends State<WorkstationShell> {
                                     child: const Text('卸载客户端…'),
                                   ),
                                 ],
+                                if (session.exitClient case final exit?)
+                                  IconButton(
+                                    onPressed: exit,
+                                    tooltip: '退出客户端',
+                                    icon: const Icon(
+                                      Icons.exit_to_app_outlined,
+                                    ),
+                                  ),
                               ],
                             ),
                           )

@@ -61,9 +61,11 @@ Future<void> main(List<String> args) async {
     }
   }
   final navigatorKey = GlobalKey<NavigatorState>();
+  final lifecycle = DesktopLifecycle(session, navigatorKey);
+  session.exitClient = lifecycle.exitClient;
   runApp(PhotoFtpApp(session: session, navigatorKey: navigatorKey));
   try {
-    await DesktopLifecycle(session, navigatorKey).initialize();
+    await lifecycle.initialize();
     journal?.record(CrashEvent.desktopReady);
   } catch (error) {
     journal?.record(CrashEvent.desktopInitFailed);

@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:tray_manager/tray_manager.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'branding.dart';
@@ -11,7 +13,7 @@ import 'workstation_session.dart';
 
 enum _ExitPhase { idle, shuttingDown, showingNotice }
 
-/// 一个托盘管理整个客户端；上传/监听/打印期间不能直接退出。
+/// 窗口关闭收进托盘，明确退出时等待当前打印结束。
 class DesktopLifecycle with WindowListener, TrayListener {
   DesktopLifecycle(this.session, this.navigatorKey);
   final WorkstationSession session;
@@ -90,7 +92,10 @@ class DesktopLifecycle with WindowListener, TrayListener {
       await _showWindow();
       return;
     }
-    if (menuItem.key != 'exit') return;
+    if (menuItem.key == 'exit') await exitClient();
+  }
+
+  Future<void> exitClient() async {
     if (session.updating) {
       await _showWindow();
       return;
@@ -102,20 +107,33 @@ class DesktopLifecycle with WindowListener, TrayListener {
     if (_exitPhase == _ExitPhase.shuttingDown) return;
 
     try {
-      if (!session.canExit()) {
-        await _showExitNotice(
-          title: '当前无法退出',
-          message: '照片监听、上传或打印仍在进行。请停止监听，等当前任务完成后再退出。',
-        );
+      if (session.exitBlocked) {
+        await _showExitNotice(title: '当前无法退出', message: '请停止收图监听，等当前任务完成后再退出。');
         return;
       }
       _exitPhase = _ExitPhase.shuttingDown;
+      DialogRoute<void>? progress;
       try {
-        await session.printBridge.shutdown();
+        if (session.printBridge.busy || session.printBridge.starting) {
+          await _showWindow();
+          final navigator = navigatorKey.currentState;
+          if (navigator != null && navigator.mounted) {
+            progress = DialogRoute<void>(
+              context: navigator.context,
+              barrierDismissible: false,
+              builder: (_) => _exitProgress(),
+            );
+            unawaited(navigator.push(progress));
+          }
+        }
+        await session.finishPrintingAndExit();
         await trayManager.destroy();
         session.crashJournal?.close();
         await windowManager.destroy();
       } catch (error) {
+        if (progress?.isActive == true) {
+          progress!.navigator!.removeRoute(progress);
+        }
         session.crashJournal?.resume();
         await _showExitNotice(
           title: '退出失败',
@@ -125,6 +143,65 @@ class DesktopLifecycle with WindowListener, TrayListener {
     } finally {
       _exitPhase = _ExitPhase.idle;
     }
+  }
+
+  Widget _exitProgress() {
+    final bridge = session.printBridge;
+    return PopScope(
+      canPop: false,
+      child: ListenableBuilder(
+        listenable: bridge,
+        builder: (context, _) {
+          final state = bridge.state;
+          final active = (state['activePrintJobs'] as List? ?? const [])
+              .whereType<Map>();
+          final current = state['currentJob'] as Map?;
+          final printers = (state['occupiedPrinters'] as List? ?? const [])
+              .join('、');
+          return AlertDialog(
+            title: const Text('处理完当前任务后退出'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const LinearProgressIndicator(),
+                const SizedBox(height: 16),
+                Text(bridge.starting ? '正在等待打印连接初始化。' : '正在结束当前打印操作，退出期间暂停接单。'),
+                if (printers.isNotEmpty) Text('打印机 $printers'),
+                for (final job in active.take(4))
+                  Text(
+                    '工单 ${job['id']} · ${job['completedSheets'] ?? 0}/${job['totalSheets'] ?? '?'} 张',
+                  ),
+                if (active.isEmpty && current?['id'] != null)
+                  Text('工单 ${current!['id']} 正在处理'),
+              ],
+            ),
+            actions: [
+              if (Platform.isWindows)
+                TextButton(
+                  onPressed: () async {
+                    try {
+                      if (await launchUrl(Uri.parse('ms-settings:printers'))) {
+                        return;
+                      }
+                    } catch (_) {
+                      // 系统入口不可用时提示手动路径。
+                    }
+                    if (context.mounted) {
+                      await showAppMessage(
+                        context,
+                        title: '打开打印队列',
+                        message: '在 Windows「打印机和扫描仪」选择设备，再打开打印队列。',
+                      );
+                    }
+                  },
+                  child: const Text('打开系统打印机设置'),
+                ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _showWindow() async {

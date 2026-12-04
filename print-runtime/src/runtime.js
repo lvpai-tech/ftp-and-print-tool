@@ -12,7 +12,9 @@ const { acquireLock } = require('./single-instance');
 const { createPrinterMonitor } = require('./printer-monitor');
 const { createPrinterDiagnostics, formatPrinterDiagnostic } = require('./printer-diagnostics');
 
-const ZIP_DOWNLOAD_CONCURRENCY = 3;
+const ZIP_DOWNLOAD_CONCURRENCY = 6;
+const ZIP_DOWNLOAD_IDLE_MS = 45000;
+const ZIP_DOWNLOAD_LIMIT_MS = 10 * 60 * 1000;
 const ZIP_RETRY_HTTP_STATUS = new Set([408, 500, 502, 503, 504]);
 const ZIP_RETRY_NETWORK_CODES = new Set([
   'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT',
@@ -20,18 +22,25 @@ const ZIP_RETRY_NETWORK_CODES = new Set([
 ]);
 
 async function downloadZipImage(config, item, signal) {
-  const { downloadFile } = require('./api');
+  const { downloadFile, downloadSignedFile } = require('./api');
   for (let attempt = 0; ; attempt += 1) {
-    const deadline = AbortSignal.timeout(45000);
+    const idle = new AbortController();
+    const timeout = setTimeout(() => idle.abort(), ZIP_DOWNLOAD_IDLE_MS).unref();
     try {
-      return await downloadFile(config, item.fileUrl, AbortSignal.any([signal, deadline]));
+      const requestSignal = AbortSignal.any([signal, idle.signal]);
+      const activity = () => timeout.refresh();
+      return await (item.source === 'COS'
+        ? downloadSignedFile(item.url, requestSignal, activity)
+        : downloadFile(config, item.url, requestSignal, activity));
     } catch (error) {
       signal.throwIfAborted();
-      const retryable = deadline.aborted || ZIP_RETRY_HTTP_STATUS.has(error.httpStatus)
+      const retryable = idle.signal.aborted || ZIP_RETRY_HTTP_STATUS.has(error.httpStatus)
         || ZIP_RETRY_NETWORK_CODES.has(error.cause?.code);
       if (retryable && attempt === 0) continue;
-      if (deadline.aborted) throw new Error(`第 ${item.index} 张图片下载超时，请检查网络后重试`);
-      throw error;
+      if (idle.signal.aborted) throw new Error(`第 ${item.index} 张图片连续 45 秒未收到数据，请重试`);
+      throw new Error(`第 ${item.index} 张图片下载失败${error.httpStatus ? `（HTTP ${error.httpStatus}）` : ''}，请重试`);
+    } finally {
+      clearTimeout(timeout);
     }
   }
 }
@@ -441,38 +450,57 @@ async function createRuntime(options = {}) {
    */
   async function downloadJobZip(jobId, targetPath, onProgress) {
     const path = require('path');
+    const { callJson } = require('./api');
     const { writeStoreZipFile } = require('./zip-store.cjs');
     if (!targetPath || typeof targetPath !== 'string' || !targetPath.toLowerCase().endsWith('.zip')) {
       throw new Error('请选择以 .zip 结尾的保存路径');
     }
-    const deadline = AbortSignal.timeout(120000);
+    if (!/^[1-9]\d*$/.test(String(jobId))) throw new Error('打印工单编号无效');
+    const deadline = AbortSignal.timeout(ZIP_DOWNLOAD_LIMIT_MS);
+    let total = 0;
+    let completed = 0;
     try {
-      const preview = await previewJob(jobId, deadline);
-      const total = preview.items.length;
-      if (!total) throw new Error('本单没有可下载图片');
-      for (const item of preview.items) {
-        if (!item.fileUrl || !item.fileUrl.includes('/preview-files/')) {
-          throw new Error(`条目 ${item.index} 缺少预览下载地址`);
+      const manifestDeadline = AbortSignal.timeout(30000);
+      const config = runtime.getConfig();
+      const manifest = await callJson(config, 'GET', `/print-agents/jobs/${jobId}/zip-manifest`, undefined,
+        AbortSignal.any([deadline, manifestDeadline])).catch(error => {
+        if (manifestDeadline.aborted && !deadline.aborted) throw new Error('读取工单下载清单超时，请重试');
+        throw error;
+      });
+      if (manifest?.id !== String(jobId) || !Array.isArray(manifest.items) || !manifest.items.length) {
+        throw new Error('工单下载清单不完整');
+      }
+      total = manifest.items.length;
+      const gatewayPath = new RegExp(`^/print-agents/jobs/${jobId}/preview-files/(COVER|PHOTO|WORK)/[1-9]\\d*$`);
+      for (const [index, item] of manifest.items.entries()) {
+        const url = typeof item?.url === 'string' ? URL.parse(item.url) : null;
+        const valid = typeof item?.kind === 'string' && item.kind && typeof item.url === 'string' && (
+          item.source === 'GATEWAY' && gatewayPath.test(item.url) ||
+          item.source === 'COS' && url?.protocol === 'https:' && url.hostname && !url.username &&
+            !url.password && !url.hash && Date.parse(item.expiresAt) > Date.now());
+        if (!valid) {
+          throw new Error(`第 ${index + 1} 张图片的下载链接无效或已过期`);
         }
       }
-      const config = runtime.getConfig();
       const failure = new AbortController();
       const signal = AbortSignal.any([deadline, failure.signal]);
       const entries = new Array(total);
       let next = 0;
-      let completed = 0;
       onProgress?.({ completed, total, saving: false });
 
       async function downloadNextImages() {
         try {
           while (!signal.aborted && next < total) {
             const index = next++;
-            const item = preview.items[index];
+            const item = { ...manifest.items[index], index: index + 1 };
             const { buffer, contentType } = await downloadZipImage(config, item, signal);
             signal.throwIfAborted();
-            const mime = (contentType && contentType.split(';')[0].trim()) || 'image/jpeg';
-            const ext = mime.includes('png') ? '.png' : '.jpg';
-            const kind = String(item.kind || item.label || 'PHOTO').replace(/[^\w\u4e00-\u9fff-]+/g, '_');
+            const mime = contentType.split(';')[0].trim().toLowerCase();
+            if (!buffer.length || !['image/jpeg', 'image/png'].includes(mime)) {
+              throw new Error(`第 ${item.index} 张图片的下载内容无效`);
+            }
+            const ext = mime === 'image/png' ? '.png' : '.jpg';
+            const kind = item.kind.replace(/[^\w\u4e00-\u9fff-]+/g, '_');
             const name = `${String(item.index).padStart(2, '0')}-${kind}${ext}`;
             entries[index] = { name, data: buffer };
             logLine(`ZIP 已收录 ${name}（${buffer.length} 字节）`, 'info');
@@ -489,10 +517,10 @@ async function createRuntime(options = {}) {
       onProgress?.({ completed, total, saving: true });
       const destination = path.resolve(targetPath);
       writeStoreZipFile(destination, entries);
-      logLine(`任务 ${preview.id} 已打包 ${total} 张 → ${targetPath}`, 'info');
-      return { jobId: String(preview.id), count: total, path: destination };
+      logLine(`任务 ${manifest.id} 已打包 ${total} 张 → ${targetPath}`, 'info');
+      return { jobId: manifest.id, count: total, path: destination };
     } catch (error) {
-      if (deadline.aborted) throw new Error('下载 ZIP 超时，请检查网络后重试');
+      if (deadline.aborted) throw new Error(`下载 ZIP 超时（已下载 ${completed} / ${total} 张），请重试`);
       throw error;
     }
   }

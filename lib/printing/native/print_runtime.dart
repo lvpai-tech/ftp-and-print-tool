@@ -43,6 +43,7 @@ class NativePrintRuntime {
   PrintJson? _profile;
   NativePrintStore? _store;
   bool _locked = false,
+      _draining = false,
       _closed = false,
       _auto = false,
       _mutating = false,
@@ -281,6 +282,9 @@ class NativePrintRuntime {
     if (_closed) throw StateError('打印内核正在退出');
     final stopping = method == 'autoPrint' && args.firstOrNull == false;
     final mutation = _mutations.contains(method) && !stopping;
+    if (_draining && mutation) {
+      throw StateError('工作台正在退出，已停止接受新任务');
+    }
     final recovery =
         method == 'recoverPrintJob' && !_manual && _reconciling == null;
     if (mutation && (_mutating || (_busy && !recovery))) {
@@ -293,6 +297,8 @@ class NativePrintRuntime {
           'resumePersonnel',
           'shutdown',
           'lockPersonnel',
+          'pauseForExit',
+          'resumeAfterExitPause',
         }.contains(method)) {
       throw StateError('工作台人员会话已锁定');
     }
@@ -324,6 +330,18 @@ class NativePrintRuntime {
         _locked = false;
         _schedule();
         _refreshLater();
+        return snapshot();
+      case 'pauseForExit':
+        _draining = true;
+        _stop();
+        _emit();
+        return snapshot();
+      case 'resumeAfterExitPause':
+        _draining = false;
+        if (!_locked) {
+          _schedule();
+          _refreshLater();
+        }
         return snapshot();
       case 'listPrinters':
         return devices.list(first == true);
