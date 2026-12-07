@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -26,6 +28,7 @@ class _PreviewDialogState extends State<PreviewDialog> {
   List<Json> items = [];
   int index = 0;
   Future<dynamic>? image;
+  Timer? _prepareTrialTimer;
   String? error;
   bool loading = true;
   bool trialPrintBusy = false;
@@ -40,6 +43,13 @@ class _PreviewDialogState extends State<PreviewDialog> {
   void initState() {
     super.initState();
     load();
+  }
+
+  @override
+  void dispose() {
+    _prepareTrialTimer?.cancel();
+    unawaited(_prepareTrialImage());
+    super.dispose();
   }
 
   Future<void> load() async {
@@ -80,6 +90,21 @@ class _PreviewDialogState extends State<PreviewDialog> {
     setState(() {
       image = future;
     });
+    _prepareTrialTimer?.cancel();
+    unawaited(_prepareTrialImage());
+    _prepareTrialTimer = Timer(
+      const Duration(milliseconds: 750),
+      () => unawaited(_prepareTrialImage(url)),
+    );
+  }
+
+  Future<void> _prepareTrialImage([String? fileUrl]) async {
+    if (!widget.bridge.canSend) return;
+    try {
+      await widget.bridge.call('prepareTrialPrintItem', [?fileUrl]);
+    } catch (_) {
+      // Background preparation is optional. Trial print reports its own errors.
+    }
   }
 
   @override
@@ -367,6 +392,7 @@ class _PreviewDialogState extends State<PreviewDialog> {
   }
 
   Future<void> _trialPrint() async {
+    _prepareTrialTimer?.cancel();
     setState(() => trialPrintBusy = true);
     final ok = await widget.perform('trialPrintItem', [items[index]]);
     if (!mounted) return;

@@ -194,7 +194,48 @@ class NativePrintApi {
       signedCos: signedCos,
     );
   }
+
+  Future<({Uint8List bytes, String mime, String source})> printImage(
+    String token,
+    String route, {
+    HttpClient? client,
+  }) async {
+    if (!_printFileRoute.hasMatch(route)) {
+      throw StateError('打印原图地址无效');
+    }
+    final link = printObject(
+      await json(token, '$route/url', timeout: const Duration(seconds: 10)),
+      '打印原图链接响应无效',
+    );
+    final source = link['source'];
+    final url = link['url'];
+    if (source == 'GATEWAY' && url == route) {
+      final original = await image(token, route, client: client);
+      return (bytes: original.bytes, mime: original.mime, source: 'GATEWAY');
+    }
+    final expiry = DateTime.tryParse('${link['expiresAt']}');
+    if (source != 'COS' ||
+        url is! String ||
+        !validPrintCosUrl(Uri.tryParse(url)) ||
+        expiry == null ||
+        !expiry.isAfter(DateTime.now())) {
+      throw StateError('打印原图链接无效或已过期');
+    }
+    try {
+      final original = await image(token, url, client: client, signedCos: true);
+      return (bytes: original.bytes, mime: original.mime, source: 'COS');
+    } on TimeoutException {
+      throw StateError('从 COS 下载打印原图超时');
+    } catch (_) {
+      // Transport exceptions may include the private signed URL.
+      throw StateError('从 COS 下载打印原图失败');
+    }
+  }
 }
+
+final _printFileRoute = RegExp(
+  r'^/print-agents/jobs/[1-9]\d*/(?:files|preview-files)/(PHOTO|WORK|COVER)/[1-9]\d*$',
+);
 
 bool validPrintCosUrl(Uri? url) =>
     url != null &&

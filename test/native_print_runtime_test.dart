@@ -13,6 +13,32 @@ import 'package:path/path.dart' as p;
 const profile = '00000000-0000-4000-8000-000000000001';
 final token = 'a' * 64;
 
+class _SystemHttpClient extends HttpOverrides {}
+
+class _CosTestClient implements HttpClient {
+  _CosTestClient(this.client, this.gateway);
+  final HttpClient client;
+  final Uri gateway;
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) {
+    if (url.host == 'test-print-cos.example') {
+      expect(url.scheme, 'https');
+      return client.openUrl(
+        method,
+        gateway.replace(path: url.path, query: url.query),
+      );
+    }
+    return client.openUrl(method, url);
+  }
+
+  @override
+  void close({bool force = false}) => client.close(force: force);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class TestPrinter extends NativePrintDevices {
   final submitted = <String>[];
   final jobs = <String, PrintJson>{};
@@ -77,6 +103,8 @@ class TestPrintServer {
   final reported = <PrintJson>[];
   final selections = <PrintJson>[];
   bool distinctPhotos = false;
+  bool useCosDownloads = false;
+  int cosStatus = HttpStatus.ok;
   void Function()? onSecondDownload;
   List<int> zipPhotoIds = [];
   Future<void> Function(int)? beforeZipPhoto;
@@ -110,6 +138,18 @@ class TestPrintServer {
 
   Future<void> handle(HttpRequest request) async {
     final response = request.response;
+    if (request.uri.path.startsWith('/cos-original/')) {
+      calls.add(request.uri.path);
+      expect(request.method, 'GET');
+      expect(request.uri.queryParameters, {'sign': 'fixture'});
+      expect(request.headers.value('X-Print-Agent-Token'), isNull);
+      expect(request.headers.value('Authorization'), isNull);
+      response.statusCode = cosStatus;
+      response.headers.contentType = ContentType('image', 'jpeg');
+      response.add([255, 216, 255, 0, 255, 217]);
+      await response.close();
+      return;
+    }
     final path = request.uri.path.replaceFirst(
       '/api/operation/print-agents',
       '',
@@ -117,6 +157,33 @@ class TestPrintServer {
     calls.add(path);
     if (request.headers.value('X-Print-Agent-Token') != token) {
       response.statusCode = 401;
+      await response.close();
+      return;
+    }
+    if (path.endsWith('/url') &&
+        (path.contains('/files/') || path.contains('/preview-files/'))) {
+      final route = path.substring(0, path.length - '/url'.length);
+      final trial = route.contains('/preview-files/');
+      expect(
+        request.headers.value('Authorization'),
+        trial ? 'Bearer staff-token' : isNull,
+      );
+      response.headers.contentType = ContentType.json;
+      response.write(
+        jsonEncode({
+          'code': 200,
+          'data': useCosDownloads
+              ? {
+                  'source': 'COS',
+                  'url':
+                      'https://test-print-cos.example/cos-original$route?sign=fixture',
+                  'expiresAt': DateTime.now()
+                      .add(const Duration(minutes: 5))
+                      .toIso8601String(),
+                }
+              : {'source': 'GATEWAY', 'url': '/print-agents$route'},
+        }),
+      );
       await response.close();
       return;
     }
@@ -337,11 +404,114 @@ void main() {
     device.states.remove('A');
     final preview = await runtime.call('previewJob', ['1']) as PrintJson;
     await runtime.call('trialPrintItem', [(preview['items'] as List).single]);
+    expect(backend.calls, contains('/jobs/1/preview-files/PHOTO/1/url'));
     expect(device.submitted, ['A']);
     expect(backend.reported, isEmpty);
     final zip = File(p.join(directory.path, 'photos.zip'));
     await runtime.call('downloadJobZip', ['1', zip.path]);
     expect(await zip.length(), greaterThan(20));
+  });
+
+  test('预览提前读取当前试印原图，点击后复用下载中的请求', () async {
+    await start();
+    final preview = await runtime.call('previewJob', ['1']) as PrintJson;
+    final item = (preview['items'] as List).single as PrintJson;
+    const path = '/jobs/1/preview-files/PHOTO/1';
+    backend.zipPhotoIds = [1];
+    final started = Completer<void>();
+    final finish = Completer<void>();
+    backend.beforeZipPhoto = (_) async {
+      if (!started.isCompleted) started.complete();
+      await finish.future;
+    };
+    Future<dynamic>? trial;
+    try {
+      await runtime.call('prepareTrialPrintItem', [item['fileUrl']]);
+      await started.future.timeout(const Duration(seconds: 2));
+      expect(device.submitted, isEmpty);
+      trial = runtime.call('trialPrintItem', [item]);
+      await runtime.call('prepareTrialPrintItem', []);
+      finish.complete();
+      await trial;
+      expect(backend.calls.where((call) => call == path), [path]);
+      expect(device.submitted, ['A']);
+      expect(backend.reported, isEmpty);
+      final diagnostics =
+          await runtime.call('readPrinterDiagnostics', []) as String;
+      expect(diagnostics, contains('试打印：已受理（系统作业 1）'));
+      expect(diagnostics, contains('等待预取原图'));
+      expect(diagnostics, contains('驱动提交'));
+    } finally {
+      if (!finish.isCompleted) finish.complete();
+      await trial;
+    }
+  });
+
+  test('试印和正式打印从签名地址下载，COS 请求不携带工作台认证', () async {
+    backend.useCosDownloads = true;
+    final systemHttp = _SystemHttpClient();
+    await HttpOverrides.runZoned(
+      () async {
+        await start();
+        final preview = await runtime.call('previewJob', ['1']) as PrintJson;
+        final item = (preview['items'] as List).single as PrintJson;
+        await runtime.call('trialPrintItem', [item]);
+        expect(backend.reported, isEmpty);
+        await runtime.call('printJobs', [
+          ['1'],
+        ]);
+      },
+      createHttpClient: (context) => _CosTestClient(
+        systemHttp.createHttpClient(context),
+        Uri.parse(backend.base),
+      ),
+    );
+    expect(
+      backend.calls,
+      containsAllInOrder([
+        '/jobs/1/preview-files/PHOTO/1/url',
+        '/cos-original/jobs/1/preview-files/PHOTO/1',
+        '/jobs/1/begin',
+        '/jobs/1/files/PHOTO/1/url',
+        '/cos-original/jobs/1/files/PHOTO/1',
+      ]),
+    );
+    expect(backend.calls, isNot(contains('/jobs/1/preview-files/PHOTO/1')));
+    expect(backend.calls, isNot(contains('/jobs/1/files/PHOTO/1')));
+    expect(device.submitted, ['A', 'A', 'A']);
+    expect(backend.reported.single, containsPair('status', 'PRINTED'));
+  });
+
+  test('COS 访问失败时试印报错并且不再走网关下载', () async {
+    backend.useCosDownloads = true;
+    backend.cosStatus = HttpStatus.forbidden;
+    final systemHttp = _SystemHttpClient();
+    await HttpOverrides.runZoned(
+      () async {
+        await start();
+        final preview = await runtime.call('previewJob', ['1']) as PrintJson;
+        await expectLater(
+          runtime.call('trialPrintItem', [(preview['items'] as List).single]),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              '从 COS 下载打印原图失败',
+            ),
+          ),
+        );
+      },
+      createHttpClient: (context) => _CosTestClient(
+        systemHttp.createHttpClient(context),
+        Uri.parse(backend.base),
+      ),
+    );
+    expect(
+      backend.calls,
+      contains('/cos-original/jobs/1/preview-files/PHOTO/1'),
+    );
+    expect(backend.calls, isNot(contains('/jobs/1/preview-files/PHOTO/1')));
+    expect(device.submitted, isEmpty);
   });
 
   test('Dart 内核并发下载六张，一张完成就补位并按工单顺序保存 ZIP', () async {
@@ -395,6 +565,7 @@ void main() {
     ]);
     expect(backend.selections.single, selection);
     expect(backend.calls.where((path) => path.contains('/files/')), [
+      '/jobs/9/files/PHOTO/5/url',
       '/jobs/9/files/PHOTO/5',
     ]);
     expect(backend.reported.single, containsPair('id', '9'));

@@ -237,18 +237,13 @@ extension _PrintOperations on NativePrintRuntime {
     };
   }
 
-  static final _previewRoute = RegExp(
-    r'^/print-agents/jobs/[1-9]\d*/preview-files/',
-  );
   static final _thumbnailRoute = RegExp(
     r'^/print-agents/generating/[1-9]\d*/original-thumbnails/[1-9]\d*$',
   );
 
   Future<PrintJson> _previewImage(String url) async {
     final uri = Uri.parse(url);
-    final job = RegExp(
-      r'^/print-agents/jobs/[1-9]\d*/preview-files/(PHOTO|WORK|COVER)/[1-9]\d*$',
-    ).hasMatch(uri.path);
+    final job = _previewFileRoute.hasMatch(uri.path);
     if (uri.hasAuthority || (!job && !_thumbnailRoute.hasMatch(uri.path))) {
       throw StateError('预览地址无效');
     }

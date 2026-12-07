@@ -126,17 +126,70 @@ extension _PrintExecution on NativePrintRuntime {
     return null;
   }
 
+  void _clearTrialImage() {
+    _trialImageExpiry?.cancel();
+    _trialImageExpiry = null;
+    _trialImage?.client.close(force: true);
+    _trialImage = null;
+  }
+
+  void _prepareTrialImage(String? url) {
+    if (url != null && _trialImage?.url == url) return;
+    _clearTrialImage();
+    if (url == null ||
+        _draining ||
+        _mutating ||
+        _busy ||
+        !_configured ||
+        _printer.isEmpty ||
+        _config['legacyExternalCommands'] == true) {
+      return;
+    }
+    if (!_previewFileRoute.hasMatch(url)) {
+      throw StateError('试打印原图地址无效');
+    }
+    final image = _TrialPrintImage(api, _token, url);
+    _trialImage = image;
+    _trialImageExpiry = Timer(const Duration(minutes: 1), _clearTrialImage);
+    unawaited(
+      image.result.then<void>(
+        (_) {},
+        onError: (Object _, StackTrace _) {
+          if (identical(_trialImage, image)) _clearTrialImage();
+        },
+      ),
+    );
+  }
+
   Future<PrintJson> _trial(PrintJson item, Object? options) async {
     final kind = item['kind'], url = item['fileUrl'];
     if (!NativePrintRuntime._kinds.contains(kind) ||
         url is! String ||
-        !_PrintOperations._previewRoute.hasMatch(url)) {
+        !_previewFileRoute.hasMatch(url)) {
       throw StateError('试打印只支持工单预览照片');
     }
     final printer = _requirePrinter();
     final config = {..._config, ..._device(printer)};
     final ignore = options is PrintJson && options['ignorePaperOut'] == true;
     final label = item['label'] ?? kind;
+    final imageRequest = _trialImage?.url == url ? _trialImage : null;
+    if (imageRequest != null) {
+      _trialImage = null;
+      _trialImageExpiry?.cancel();
+      _trialImageExpiry = null;
+    }
+    final clock = Stopwatch()..start();
+    final timings = <String>[];
+    var phase = '检查队列';
+    var last = 0;
+    void finishPhase() {
+      final now = clock.elapsedMilliseconds;
+      timings.add('$phase ${now - last}ms');
+      last = now;
+    }
+
+    var outcome = '未完成';
+    Directory? directory;
     try {
       final ready = await _ready(
         config,
@@ -144,31 +197,34 @@ extension _PrintExecution on NativePrintRuntime {
         ignorePaper: ignore,
         confirm: !ignore,
       );
-      if (ready != null) return {...ready, 'kind': kind, 'label': label};
-    } on _PrintNotReady catch (error) {
-      if (error.offline) {
-        return {'offlinePrinter': printer, 'message': error.message};
+      if (ready != null) {
+        outcome = '待确认缺纸';
+        return {...ready, 'kind': kind, 'label': label};
       }
-      rethrow;
-    }
-    final image = await api.image(_token, url);
-    if (_locked || _closed) throw StateError('工作台已停止接受打印');
-    final directory = await Directory.systemTemp.createTemp(
-      'lvpai-dart-trial-',
-    );
-    try {
+      finishPhase();
+      phase = imageRequest == null ? '下载原图' : '等待预取原图';
+      if (_locked || _closed) throw StateError('工作台已停止接受打印');
+      final image = await (imageRequest?.result ?? api.printImage(_token, url));
+      phase = '$phase（${image.source}）';
+      finishPhase();
+      phase = '写入暂存';
+      if (_locked || _closed) throw StateError('工作台已停止接受打印');
+      directory = await Directory.systemTemp.createTemp('lvpai-dart-trial-');
       final file = File(
         p.join(directory.path, 'trial${_extension(image.mime)}'),
       );
       await file.writeAsBytes(image.bytes);
       if (_locked || _closed) throw StateError('工作台已停止接受打印');
-      await devices.submit(
+      finishPhase();
+      phase = '驱动提交';
+      final spool = await devices.submit(
         config,
         item,
         file,
         printer,
         'lvpai-trial-${printUuid()}',
       );
+      outcome = spool == null ? '已受理' : '已受理（系统作业 $spool）';
       _log('试打印已受理：$label → $printer');
       _emit();
       return {
@@ -179,8 +235,24 @@ extension _PrintExecution on NativePrintRuntime {
         'bytes': image.bytes.length,
         'ignoredPaperOut': ignore,
       };
+    } on _PrintNotReady catch (error) {
+      if (error.offline) {
+        outcome = '打印机离线';
+        return {'offlinePrinter': printer, 'message': error.message};
+      }
+      rethrow;
     } finally {
-      await _cleanTemp(directory);
+      finishPhase();
+      clock.stop();
+      imageRequest?.client.close(force: true);
+      if (directory != null) await _cleanTemp(directory);
+      await _writeDiagnostic({
+        'printer': printer,
+        'status': outcome,
+        'reportedFlags':
+            '${timings.join(' / ')} / 合计 ${clock.elapsedMilliseconds}ms',
+        'elapsedMs': clock.elapsedMilliseconds,
+      }, '试打印');
     }
   }
 
@@ -691,7 +763,7 @@ extension _PrintExecution on NativePrintRuntime {
         Future<File> loadFile(String url, {HttpClient? client}) async {
           final cached = files[url];
           if (cached != null) return cached;
-          final image = await api.image(token, url, client: client);
+          final image = await api.printImage(token, url, client: client);
           final file = await File(
             p.join(temp.path, '${files.length}${_extension(image.mime)}'),
           ).writeAsBytes(image.bytes);
@@ -1067,4 +1139,18 @@ extension _PrintExecution on NativePrintRuntime {
 class _PrintNotReady extends StateError {
   _PrintNotReady(super.message, {required this.offline});
   final bool offline;
+}
+
+final _previewFileRoute = RegExp(
+  r'^/print-agents/jobs/[1-9]\d*/preview-files/(PHOTO|WORK|COVER)/[1-9]\d*$',
+);
+
+class _TrialPrintImage {
+  _TrialPrintImage(NativePrintApi api, String token, this.url) {
+    result = api.printImage(token, url, client: client);
+  }
+
+  final String url;
+  final client = HttpClient();
+  late final Future<({Uint8List bytes, String mime, String source})> result;
 }

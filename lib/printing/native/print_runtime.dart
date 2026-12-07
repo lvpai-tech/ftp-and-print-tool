@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
@@ -62,6 +63,8 @@ class NativePrintRuntime {
   final _printerErrors = <String, String>{};
   final _printerStates = <String, PrintJson>{};
   final _probing = <String, Future<PrintJson>>{};
+  _TrialPrintImage? _trialImage;
+  Timer? _trialImageExpiry;
   final _logs = <PrintJson>[];
   final _history = <PrintJson>[];
   PrintJson _query = {
@@ -218,6 +221,7 @@ class NativePrintRuntime {
   }
 
   void _stop() {
+    _clearTrialImage();
     _auto = false;
     _visible = false;
     _dispatchVersion++;
@@ -438,6 +442,9 @@ class NativePrintRuntime {
         return _probe(first as String, manual: true);
       case 'readPrinterDiagnostics':
         return _diagnostics();
+      case 'prepareTrialPrintItem':
+        _prepareTrialImage(first as String?);
+        return null;
       case 'trialPrintItem':
         return _trial(printObject(first, '试打印条目无效'), args.elementAtOrNull(1));
       case 'previewJob':
@@ -505,6 +512,7 @@ class NativePrintRuntime {
       );
       if (!readOnly) await store.load();
     }
+    _clearTrialImage();
     _queryVersion++;
     _raw = raw;
     _profiles = profiles;
