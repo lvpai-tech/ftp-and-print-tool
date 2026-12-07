@@ -19,6 +19,10 @@ class _SavePicker extends FileSelectorPlatform {
 }
 
 class _PreviewBridge extends PrintBridge {
+  _PreviewBridge() {
+    connected = true;
+  }
+
   final downloads = <Completer<Json>>[];
   @override
   ZipExportProgress? zipProgress;

@@ -14,7 +14,6 @@ const profile = '00000000-0000-4000-8000-000000000001';
 final token = 'a' * 64;
 
 class TestPrinter extends NativePrintDevices {
-  TestPrinter() : super('', '');
   final submitted = <String>[];
   final jobs = <String, PrintJson>{};
   final blocking = <String, Completer<void>>{};
@@ -64,12 +63,7 @@ class TestPrinter extends NativePrintDevices {
   }
 
   @override
-  Future<void> cancel(
-    PrintJson config,
-    String printer,
-    String document,
-    int? id,
-  ) async {}
+  Future<void> cancel(String printer, String document, int? id) async {}
 }
 
 class TestPrintServer {
@@ -308,8 +302,6 @@ void main() {
       'printerSheetSettleMs': 1,
       'printerWatchMaxMs': 90,
       'printerSettleMs': 1,
-      'command': NativePrintDevices.windowsPrint,
-      'statusCommand': NativePrintDevices.windowsStatus,
       'photoPrinters': [
         for (final name in ['A', 'B'])
           {
@@ -664,7 +656,7 @@ void main() {
     }
   }, skip: !const bool.fromEnvironment('VALIDATE_NODE_INTEROP'));
 
-  test('Dart 首次开通授权保存 Node 可读取的配置且不落盘凭据', () async {
+  test('Dart 首次开通授权保存系统打印配置且不落盘凭据', () async {
     await config.delete();
     await start();
     expect(snapshot['configured'], isFalse);
@@ -676,31 +668,59 @@ void main() {
     expect(text, isNot(contains(token)));
     final saved = jsonDecode(text) as PrintJson;
     expect(saved['activeScenicProfileId'], profile);
-    expect(saved['command'], isA<List>());
+    expect(saved.containsKey('command'), isFalse);
+    expect(saved.containsKey('statusCommand'), isFalse);
     expect(saved['autoPrint'], isFalse);
-    if (const bool.fromEnvironment('VALIDATE_NODE_INTEROP')) {
-      final module = p.join(
-        Directory.current.path,
-        'print-runtime',
-        'src',
-        'config.js',
+  });
+
+  test('旧版自定义命令报错并可切换到系统队列，保留门店配置', () async {
+    final raw = jsonDecode(await config.readAsString()) as PrintJson;
+    await savePrintJson(config, {
+      ...raw,
+      'command': ['custom-external-print'],
+      'statusCommand': ['{node}', 'custom-status'],
+    });
+    await start();
+    expect(snapshot['config']['legacyExternalCommands'], isTrue);
+    await expectLater(runtime.call('autoPrint', [true]), throwsStateError);
+    expect(device.submitted, isEmpty);
+    await runtime.call('saveConfig', [
+      {'useSystemPrinting': true},
+    ]);
+    expect(snapshot['config']['legacyExternalCommands'], isFalse);
+    final updated = jsonDecode(await config.readAsString()) as PrintJson;
+    expect(updated['photoPrinters'], raw['photoPrinters']);
+    expect(updated['scenicProfiles'], raw['scenicProfiles']);
+    expect(updated.containsKey('command'), isFalse);
+    expect(updated.containsKey('statusCommand'), isFalse);
+  });
+
+  test('持有系统租约时拒绝并发，同 PID 留下的 Dart 标记可接管', () async {
+    final root = Directory(p.join(directory.path, '.runtime'));
+    await root.create();
+    final marker = File(p.join(root.path, 'print-desktop.lock'));
+    final guard = File(p.join(root.path, 'print-desktop.takeover'));
+    const old = '2026-12-07T01:02:03Z';
+    await marker.writeAsString('$pid\n$old\nDart\n');
+    await guard.writeAsString('$pid\n$old\nDart\n');
+    final first = NativePrintLock(root);
+    await first.acquire();
+    try {
+      expect(await guard.exists(), isFalse);
+      expect(await marker.readAsString(), isNot(contains(old)));
+      await expectLater(
+        NativePrintLock(root).acquire(),
+        throwsA(isA<PrintLockOccupied>()),
       );
-      final result = await Process.run('node', [
-        '-e',
-        r"""
-        const {normalizeConfig} = require(process.argv[1]);
-        const fs = require('node:fs');
-        const raw = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-        const config = normalizeConfig({...raw, token:'test', scenicProfiles:
-          raw.scenicProfiles.map((profile) => ({...profile, token:'test'}))});
-        console.log(config.activeScenicProfileId);
-      """,
-        module,
-        config.path,
-      ]);
-      expect(result.exitCode, 0, reason: result.stderr as String);
-      expect((result.stdout as String).trim(), profile);
+    } finally {
+      await first.release();
     }
+    await marker.writeAsString('$pid\n$old\n');
+    await expectLater(
+      NativePrintLock(root).acquire(),
+      throwsA(isA<PrintLockOccupied>()),
+    );
+    expect(await marker.readAsString(), contains(old));
   });
 
   test('已有活动锁时拒绝启动第二内核', () async {

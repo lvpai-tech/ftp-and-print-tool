@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 个人跨机用 macOS 包：临时签名、随包打印内核、.command 启动器。
+# 个人跨机用 macOS 包：临时签名、内置打印内核、.command 启动器。
 # 不做 Developer ID / 公证。其他 Mac 首次需右键打开或「仍要打开」。
 set -euo pipefail
 
@@ -12,7 +12,6 @@ case "$CHANNEL" in
   prd) APP_NAME='帧集快拍' ;;
   *) echo 'Invalid update channel' >&2; exit 2 ;;
 esac
-NODE_VERSION="${LVPAI_PRINT_NODE_VERSION:-v20.18.1}"
 DIST_NAME="${DIST_NAME:-lvpai-ftp-macos-personal}"
 OUT_DIR="${OUT_DIR:-$ROOT/dist}"
 
@@ -26,8 +25,8 @@ if [[ ! -d "$APP_PATH" ]]; then
 fi
 ARCH="$(uname -m)"
 case "$ARCH" in
-  arm64) NODE_ARCH=arm64 ;;
-  x86_64) NODE_ARCH=x64 ;;
+  arm64) ;;
+  x86_64) ;;
   *) echo "不支持的架构：$ARCH" >&2; exit 1 ;;
 esac
 
@@ -44,23 +43,13 @@ plutil -replace CFBundleDisplayName -string "$APP_NAME" "$INFO"
 plutil -replace CFBundleName -string "$APP_NAME" "$INFO"
 plutil -insert LvpaiUpdateChannel -string "$CHANNEL" "$INFO"
 plutil -insert LvpaiUnsandboxedDistribution -bool YES "$INFO"
+test ! -e "$APP/Contents/Resources/print-runtime"
 test -x "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate"
-RUNTIME="$APP/Contents/Resources/print-runtime"
-NODE_TGZ="$WORK/node.tar.gz"
-NODE_URL="https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-darwin-${NODE_ARCH}.tar.gz"
-echo "下载 Node ${NODE_VERSION} (${NODE_ARCH})…"
-curl -fsSL "$NODE_URL" -o "$NODE_TGZ"
-mkdir -p "$WORK/node"
-tar -xzf "$NODE_TGZ" -C "$WORK/node" --strip-components=1
-python3 "$ROOT/tool/bundle_print_runtime.py" --destination "$RUNTIME" \
-  --node "$WORK/node/bin/node" --node-license "$WORK/node/LICENSE"
-
 # 个人包：临时签名，不带 App Sandbox，避免无开发证书时无法启动。
 find "$APP/Contents/Frameworks" -name '*.framework' -maxdepth 1 -print0 2>/dev/null \
   | while IFS= read -r -d '' framework; do
       codesign --force --sign - --timestamp=none "$framework"
     done
-codesign --force --sign - --timestamp=none "$RUNTIME/node"
 codesign --force --sign - --timestamp=none "$APP"
 codesign --verify --strict "$APP"
 
@@ -89,7 +78,6 @@ chmod 755 "$LAUNCHER"
 cat > "$STAGE/使用说明.txt" <<EOF
 ${APP_NAME} · macOS 个人包（${CHANNEL}）
 架构：${ARCH}
-Node：${NODE_VERSION}
 
 1. 解压整个文件夹，不要只抽出 .app。
 2. 第一次：右键「打开帧集快拍.command」，或选「仍要打开」。

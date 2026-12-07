@@ -55,15 +55,6 @@ done
 for framework in "$frameworks"/*.framework; do
     "${sign[@]}" "$framework"
 done
-cat > "$stage/node-entitlements.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-  <key>com.apple.security.cs.allow-jit</key><true/>
-</dict></plist>
-PLIST
-node="$app/Contents/Resources/print-runtime/node"
-"${sign[@]}" --entitlements "$stage/node-entitlements.plist" "$node"
-"$node" --version
 # Keep the same sandbox mode as the existing personal DMG and its data paths.
 "${sign[@]}" "$app"
 codesign --verify --deep --strict "$app"

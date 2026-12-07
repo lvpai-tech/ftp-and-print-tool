@@ -31,7 +31,7 @@ iOS 清单用 `storeUrl` 替代文件地址、大小及校验值，不通过本�
 
 ## Windows 本地打包
 
-需要 Python 3.11+、Flutter、Windows C++ 工具链和 x64 Node 20 或更高版本（CI 使用 Node 22），在 Flutter 仓库根目录执行：
+需要 Python 3.11+、Flutter和 Windows C++ 工具链（含 C++/WinRT Windows SDK），在 Flutter 仓库根目录执行：
 
 ```powershell
 $env:PUB_HOSTED_URL='https://pub.dev'
@@ -42,9 +42,8 @@ flutter test
 python tool/package_release.py --platform windows-x64 --channel test
 ```
 
-也可通过 `--flutter`、`--node` 指定本机工具。Node 发行包若将 `LICENSE` 放在其它目录，使用 `--node-license` 指定该版本的许可证。
-脚本重新构建指定通道，打包 EXE、DLL、data 和从本仓生成的 `print-runtime`，排除 PDB，输出到 `build/releases/test/windows-x64/`。
-如果需要每用户一键安装器，安装 Inno Setup 6.7 后加 `--iscc` 传入 `ISCC.exe` 的完整路径。同一次构建额外生成 `*-setup.exe`、`*.exe.sha256` 和 `setup-release-info.json`，安装器会带上构建所用 Visual Studio 的 x64 VC++ 可再分发 DLL。
+可通过 `--flutter` 指定本机 SDK。脚本重新构建指定通道，打包 EXE、打印 DLL、构建所用 Visual Studio 的 x64 VC++ 可再分发 DLL 及 data，排除 PDB 和旧打印内核，输出到 `build/releases/test/windows-x64/`。跨机使用时完整解压 ZIP 并保留目录结构。
+如果需要每用户一键安装器，安装 Inno Setup 6.7 后加 `--iscc` 传入 `ISCC.exe` 的完整路径。同一次构建使用与 ZIP 相同的程序和运行库生成 `*-setup.exe`、`*.exe.sha256` 和 `setup-release-info.json`。
 安装器默认使用 `%LOCALAPPDATA%\Programs\Lvpai\ZhenjiWorkstation`，提供桌面与开始菜单快捷方式，并在 Windows「已安装的应用」登记卸载。先从系统托盘退出工作台，再安装或卸载。相同 Windows 账户继续使用 `%APPDATA%\ai.lvpai\lvpai_ftp_client` 中的现有配置及队列。
 便携 ZIP 沿用原有清单。带更新器的签名安装版使用独立的 Setup.exe 清单。测试安装器也可从 Windows Actions 的 `lvpai-ftp-windows-x64-setup` 产物领取。
 若 MSBuild 报路径过长，从较短的源码路径构建。使用 `subst` 时，将项目放在映射盘的子目录。
@@ -69,7 +68,7 @@ workflow 文件进入默认分支后，在 GitHub Actions 选择对应构建任�
 | --- | --- | --- |
 | `Build Android APK` | `lvpai-ftp-android-debug.apk` | Android 调试签名包，可安装测试手动上传 |
 | `Build iOS` | `lvpai-ftp-ios-unsigned.zip` | iPhone/iPad 设备 Release 构建，内含未签名 `Runner.app`，真机安装需另行签名 |
-| `Build Windows` | `lvpai-ftp-<版本>-<构建号>-windows-x64.zip` | 未签名的完整 x64 Release，含 Node 打印内核；SHA-256 见随包的 `release-info.json` |
+| `Build Windows` | `lvpai-ftp-<版本>-<构建号>-windows-x64.zip` | 未签名的完整 x64 Release，含进程内 Win32 打印库；SHA-256 见随包的 `release-info.json` |
 | `Build Windows` | `lvpai-ftp-<版本>-<构建号>-windows-x64-setup.exe` | 未签名的每用户 x64 安装器，附独立 SHA-256 和 `setup-release-info.json` |
 | `Build macOS` | `lvpai-ftp-macos-personal.zip` | 个人跨机包：临时签名 `.app` + 随包打印内核 +「打开旅派客户端.command」；其他 Mac 首次需右键打开。不是公证正式包 |
 | `Build macOS` | `lvpai-ftp-<版本>-<构建号>-macos-<架构>-personal.dmg` | 选择 `lvpai-ftp-macos-personal-dmg` 产物并解压，挂载 DMG 后将工作台拖入「应用程序」。使用 ad hoc 签名，首次打开可能需在「隐私与安全性」选择「仍要打开」。附 SHA-256 文件 |
@@ -93,18 +92,7 @@ workflow 文件进入默认分支后，在 GitHub Actions 选择对应构建任�
 
 先按 [APPLE_TESTING.md](APPLE_TESTING.md) 配置 Xcode、依赖及应用标识，完成目录授权与 FTP 实测。
 在对应架构 Mac 上执行 `flutter build macos --release --dart-define=LVPAI_UPDATE_ENV=test`。
-在最终构建完成后，把与应用同架构的 Node 和打印内核加入 `.app`，再签名。
-
-```sh
-python3 tool/bundle_print_runtime.py \
-  --destination 'build/macos/Build/Products/Release/lvpai_ftp_client.app/Contents/Resources/print-runtime' \
-  --node '/absolute/path/to/node/bin/node' \
-  --node-license '/absolute/path/to/node/LICENSE'
-```
-
-用 Xcode 配置所属 Team、唯一 Bundle ID、Developer ID Application、Hardened Runtime 和必要 entitlements，
-签署 `print-runtime/node`、嵌套 Framework 和插件，再签署外层 `.app`。保留网络客户端、用户选择目录只读及书签权限。
-如 Xcode 重新构建，须保留相同 Flutter 通道配置并重新加入打印内核。签名后执行：
+直接签名构建完成的 .app。用 Xcode 配置所属 Team、唯一 Bundle ID、Developer ID Application、Hardened Runtime 和必要 entitlements。先签署嵌套 Framework 和插件，再签署外层 .app，并保留网络客户端、用户选择目录只读及书签权限。Xcode 重新构建时保留相同 Flutter 通道配置。签名后执行：
 
 ```sh
 python3 tool/package_release.py --platform macos-arm64 --channel test \
@@ -114,7 +102,7 @@ python3 tool/package_release.py --platform macos-arm64 --channel test \
 ```
 
 Intel 包用 `--platform macos-x64`，不把同一架构包冒充另一架构。
-`--app` 必须是当前版本、当前通道的已签名 Release；脚本检查版本、签名、Hardened Runtime、打印内核文件和目标 CPU，
+`--app` 必须是当前版本、当前通道的已签名 Release；脚本检查版本、签名、Hardened Runtime、旧打印内核残留和目标 CPU，
 但无法从二进制独立核验 Dart 编译通道，因此构建者必须核对构建记录。
 脚本创建含 Applications 快捷方式的 DMG，签署 DMG，提交 Apple 公证、staple 并运行 Gatekeeper 检查，
 任一步失败均不生成最终发布文件。公证凭据只存系统钥匙串，不提交到仓库。

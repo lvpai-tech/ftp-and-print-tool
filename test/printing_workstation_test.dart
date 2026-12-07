@@ -38,7 +38,7 @@ class ControlledBridge extends PrintBridge {
             'scenicIds': ['1'],
           },
         ],
-        'statusCommand': ['controlled'],
+        'printerStatusAvailable': true,
         'printers': {},
       },
       'state': {
@@ -315,6 +315,33 @@ Future<void> openCurrentPrintLocation(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('待打印工单的创建时间按北京时间显示', (tester) async {
+    final bridge = ControlledBridge();
+    addTearDown(bridge.dispose);
+    (bridge.snapshot['state'] as Json)['jobPage'] = {
+      'total': 3,
+      'pageNum': 1,
+      'list': [
+        {'id': '651', 'status': 'QUEUED', 'createdAt': '2026-12-07T03:08:00Z'},
+        {
+          'id': '650',
+          'status': 'QUEUED',
+          'createdAt': '2026-12-06T23:50:00+01:00',
+        },
+        {'id': '649', 'status': 'QUEUED'},
+      ],
+    };
+    await tester.pumpWidget(
+      MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
+    );
+    await openCurrentPrintLocation(tester);
+
+    expect(find.text('创建时间'), findsOneWidget);
+    expect(find.text('2026-12-07 11:08'), findsOneWidget);
+    expect(find.text('2026-12-07 06:50'), findsOneWidget);
+    expect(find.text('—'), findsOneWidget);
+  });
+
   testWidgets('打印锁占用时自动重连，打印点首页提示待核对工单', (tester) async {
     final bridge = _ReconnectingBridge()
       ..connected = false
@@ -482,6 +509,13 @@ void main() {
   testWidgets('打印机状态可以复制专用诊断摘要', (tester) async {
     final bridge = OfflineTrialBridge();
     addTearDown(bridge.dispose);
+    bridge.printerStates.single['lastReadAt'] = DateTime.utc(
+      2026,
+      12,
+      7,
+      4,
+      26,
+    ).millisecondsSinceEpoch;
     Object? clipboardText;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -500,7 +534,7 @@ void main() {
       ),
     );
     await openCurrentPrintLocation(tester);
-    await tester.tap(find.text('Epson · 离线'));
+    await tester.tap(find.text('Epson · 离线 · 上次读数 12:26'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('复制诊断'));
     await tester.pumpAndSettle();
@@ -1074,10 +1108,7 @@ void main() {
     await tester.pumpAndSettle();
     final newest = find.text('代理已启动');
     final oldest = find.text('配置 $path');
-    final displayTime = DateTime.parse(at)
-        .toLocal()
-        .toIso8601String()
-        .replaceFirst('T', ' ');
+    const displayTime = '2026-11-25 17:21:03.123';
     final dialogSurface = find
         .descendant(of: dialog, matching: find.byType(Material))
         .first;
@@ -1087,6 +1118,7 @@ void main() {
       lessThan(tester.getTopLeft(oldest).dy),
     );
     expect(tester.getTopLeft(find.text('事件')).dx, tester.getTopLeft(newest).dx);
+    expect(find.text('北京时间'), findsOneWidget);
     expect(find.text(displayTime), findsNWidgets(2));
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();

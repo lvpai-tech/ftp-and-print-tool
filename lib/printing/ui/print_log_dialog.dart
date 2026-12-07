@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../ui/design.dart';
+import '../../workstation_time.dart';
 import '../print_bridge.dart';
 
 class PrintLogDialog extends StatefulWidget {
@@ -169,7 +170,7 @@ class _PrintLogDialogState extends State<PrintLogDialog> {
                         children: [
                           SizedBox(
                             width: timeColumnWidth,
-                            child: const Text('本机时间', style: _muted),
+                            child: const Text('北京时间', style: _muted),
                           ),
                           if (timeColumnWidth != null)
                             const Text('事件', style: _muted),
@@ -204,11 +205,13 @@ class _PrintLogDialogState extends State<PrintLogDialog> {
 
   String _displayTime(Json entry) {
     final rawTime = '${entry['at'] ?? ''}';
-    return DateTime.tryParse(rawTime)
-            ?.toLocal()
-            .toIso8601String()
-            .replaceFirst('T', ' ') ??
-        rawTime;
+    final instant = DateTime.tryParse(rawTime);
+    return instant == null
+        ? rawTime
+        : shanghaiWallClock(instant)
+              .toIso8601String()
+              .replaceFirst('T', ' ')
+              .replaceFirst('Z', '');
   }
 
   Widget _logRow(Json entry, {required double? timeColumnWidth}) {

@@ -490,7 +490,7 @@ extension _PrintOperations on NativePrintRuntime {
     if (_closed ||
         _locked ||
         !_configured ||
-        _config['statusCommand'] == null ||
+        _config['printerStatusAvailable'] != true ||
         (!_auto && !_visible)) {
       return;
     }
@@ -515,7 +515,7 @@ extension _PrintOperations on NativePrintRuntime {
 
   Future<PrintJson> _probe(String printer, {bool manual = false}) {
     if (!_devices.any((device) => device['printer'] == printer) ||
-        _config['statusCommand'] == null) {
+        _config['printerStatusAvailable'] != true) {
       throw StateError('当前打印档案未配置该队列的状态检查');
     }
     final existing = _probing[printer];

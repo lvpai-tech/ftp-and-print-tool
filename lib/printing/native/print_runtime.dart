@@ -312,7 +312,6 @@ class NativePrintRuntime {
         !const {
           'snapshot',
           'resumePersonnel',
-          'shutdown',
           'lockPersonnel',
           'pauseForExit',
           'resumeAfterExitPause',
@@ -335,9 +334,6 @@ class NativePrintRuntime {
     switch (method) {
       case 'snapshot':
         return snapshot();
-      case 'shutdown':
-        await close();
-        return {'stopped': true};
       case 'lockPersonnel':
         _locked = true;
         _stop();
@@ -502,7 +498,7 @@ class NativePrintRuntime {
             : Directory(
                 p.isAbsolute(configuredRuntime)
                     ? configuredRuntime
-                    : p.join(devices.root, configuredRuntime),
+                    : p.join(_legacyRuntimeDirectory, configuredRuntime),
               ),
         api.base,
         next['id'] as String,
@@ -525,6 +521,16 @@ class NativePrintRuntime {
     _printerErrors.clear();
     _emit();
   }
+
+  // Interpret relative paths from the old bridge as they were before upgrade.
+  String get _legacyRuntimeDirectory =>
+      Platform.environment['LVPAI_PRINT_RUNTIME'] ??
+      p.normalize(
+        p.join(
+          p.dirname(Platform.resolvedExecutable),
+          Platform.isMacOS ? '../Resources/print-runtime' : 'print-runtime',
+        ),
+      );
 
   PrintJson _profileData(PrintJson raw) {
     final id = raw['id'];
@@ -602,45 +608,7 @@ class NativePrintRuntime {
         settings.where((entry) => entry['printer'] == printer).firstOrNull ??
         settings.firstOrNull;
     if (list != null) printer = primary?['printer'] as String? ?? '';
-    final command = _command(
-      raw['command'],
-      Platform.isMacOS
-          ? NativePrintDevices.macPrint
-          : NativePrintDevices.windowsPrint,
-    );
-    final nativeWin =
-        Platform.isWindows &&
-        (command.first == '{winPrint}' ||
-            command.join('\u0000') ==
-                _legacyWin('print-image.ps1', [
-                  '-File',
-                  '{file}',
-                  '-Printer',
-                  '{printer}',
-                  '-Copies',
-                  '{copies}',
-                  '-Kind',
-                  '{kind}',
-                ]));
-    final nativeMac =
-        Platform.isMacOS && command.contains('{scriptDir}/print-image-mac.sh');
-    final statusRaw = raw['statusCommand'];
-    final status =
-        Platform.isWindows &&
-            (statusRaw == null &&
-                    (nativeWin || !raw.containsKey('statusCommand')) ||
-                statusRaw is List &&
-                    statusRaw.join('\u0000') ==
-                        _legacyWin('printer-status.ps1', [
-                          '-Printer',
-                          '{printer}',
-                        ]))
-        ? NativePrintDevices.windowsStatus
-        : nativeMac && statusRaw == null
-        ? NativePrintDevices.macStatus
-        : statusRaw == null
-        ? null
-        : _command(statusRaw, []);
+    final (systemPrint, systemStatus) = _systemCommands(raw);
     final quality = raw['highPrintQuality'] ?? false;
     if (quality is! bool) throw StateError('高画质设置无效');
     int positive(String key, int defaultValue) {
@@ -668,13 +636,80 @@ class NativePrintRuntime {
         'printerSheetSettleMs',
         min(10000, positive('printerSettleMs', 30000)),
       ),
-      'command': nativeWin ? NativePrintDevices.windowsPrint : command,
-      'statusCommand': status,
+      'printerStatusAvailable': systemStatus,
+      'legacyExternalCommands': !systemPrint || !systemStatus,
     };
   }
 
-  List<String> _command(Object? raw, List<String> initial) {
-    if (raw == null) return initial;
+  (bool, bool) _systemCommands(PrintJson raw) {
+    final command = _savedCommand(raw['command']);
+    final status = _savedCommand(raw['statusCommand']);
+    final bool systemPrint, systemStatus;
+    if (Platform.isWindows) {
+      systemPrint =
+          command.isEmpty ||
+          _matchesCommand(command, const [
+            '{winPrint}',
+            'print',
+            '{printer}',
+            '{file}',
+            '{documentName}',
+            '{copies}',
+            '{dpi}',
+            '{highQuality}',
+          ]) ||
+          _legacyWin(command, 'print-image.ps1', const [
+            '-File',
+            '{file}',
+            '-Printer',
+            '{printer}',
+            '-Copies',
+            '{copies}',
+            '-Kind',
+            '{kind}',
+          ]);
+      systemStatus =
+          _matchesCommand(status, const [
+            '{winPrint}',
+            'status',
+            '{printer}',
+          ]) ||
+          _legacyWin(status, 'printer-status.ps1', const [
+            '-Printer',
+            '{printer}',
+          ]);
+    } else if (Platform.isMacOS) {
+      systemPrint =
+          command.isEmpty ||
+          _matchesCommand(command, const ['{cups}', 'print']) ||
+          _matchesCommand(command, const [
+            '/bin/bash',
+            '{scriptDir}/print-image-mac.sh',
+            '-File',
+            '{file}',
+            '-Printer',
+            '{printer}',
+            '-Copies',
+            '{copies}',
+            '-Kind',
+            '{kind}',
+          ]);
+      systemStatus =
+          _matchesCommand(status, const ['{cups}', 'status']) ||
+          _matchesCommand(status, const [
+            '{node}',
+            '{scriptDir}/../src/mac-printer.js',
+            '{printer}',
+            '{jobId}',
+          ]);
+    } else {
+      return (false, false);
+    }
+    return (systemPrint, systemStatus || (status.isEmpty && systemPrint));
+  }
+
+  List<String> _savedCommand(Object? raw) {
+    if (raw == null) return const [];
     if (raw is! List ||
         raw.isEmpty ||
         raw.any((part) => part is! String || part.isEmpty)) {
@@ -683,35 +718,35 @@ class NativePrintRuntime {
     return raw.cast<String>();
   }
 
-  String _legacyWin(String script, List<String> args) => [
-    'powershell',
-    '-NoProfile',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-File',
-    '{scriptDir}/$script',
-    ...args,
-  ].join('\u0000');
+  bool _matchesCommand(List<String> saved, List<String> known) =>
+      saved.length == known.length &&
+      saved.indexed.every((entry) => entry.$2 == known[entry.$1]);
+
+  bool _legacyWin(List<String> command, String script, List<String> args) {
+    if (command.isEmpty ||
+        !RegExp(
+          r'^powershell(?:\.exe)?$',
+          caseSensitive: false,
+        ).hasMatch(command.first)) {
+      return false;
+    }
+    return _matchesCommand(command.sublist(1), [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      '{scriptDir}/$script',
+      ...args,
+    ]);
+  }
 
   Future<void> _persist(PrintJson values) async {
-    _settings(values);
+    final normalized = _settings(values);
     final clean = {...values}..remove('token');
-    // Node requires an explicit command when an authorization is first saved by Dart.
-    clean.putIfAbsent(
-      'command',
-      () => Platform.isMacOS
-          ? NativePrintDevices.macPrint
-          : _legacyWin('print-image.ps1', [
-              '-File',
-              '{file}',
-              '-Printer',
-              '{printer}',
-              '-Copies',
-              '{copies}',
-              '-Kind',
-              '{kind}',
-            ]).split('\u0000'),
-    );
+    if (normalized['legacyExternalCommands'] != true) {
+      clean.remove('command');
+      clean.remove('statusCommand');
+    }
     clean['scenicProfiles'] = [
       for (final raw in clean['scenicProfiles'] as List? ?? [])
         {...raw as PrintJson}..remove('token'),
@@ -823,7 +858,13 @@ class NativePrintRuntime {
       ])
         if (patch.containsKey(key)) key: patch[key],
     };
-    final settings = _settings({..._raw, ...changes});
+    final values = {..._raw, ...changes};
+    if (patch['useSystemPrinting'] == true) {
+      if (_auto) throw StateError('请先关闭自动打印');
+      values.remove('command');
+      values.remove('statusCommand');
+    }
+    final settings = _settings(values);
     if (changes.containsKey('photoPrinters')) {
       final available = {
         ...await devices.list(false),
@@ -835,7 +876,7 @@ class NativePrintRuntime {
         throw StateError('所选照片打印机已移除，请刷新并重新选择');
       }
     }
-    await _persist({..._raw, ...changes});
+    await _persist(values);
     return snapshot();
   }
 }

@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../ui/workstation_form_dialog.dart';
-import '../job_query_time.dart';
+import '../../workstation_time.dart';
 import '../print_bridge.dart';
 
 class PhotoBatchSplitDialog extends StatelessWidget {
@@ -372,8 +372,7 @@ class _SplitPhoto extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final raw = photo['shotAt'];
-    final time = raw is String ? DateTime.tryParse(raw) : null;
+    final time = parseCameraWallClock(photo['shotAt']);
     final full = time == null ? '拍摄时间未知' : formatWallClock(time);
     final caption = time == null ? full : full.split(' ').last;
     final ending = photo['ending'] == true;

@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import 'print_api.dart';
+import 'print_lock_file.dart';
 
 Future<void> savePrintJson(File file, PrintJson value) async {
   final temporary = File('${file.path}.tmp');
@@ -32,69 +33,79 @@ class NativePrintLock {
   NativePrintLock(this.directory);
   final Directory directory;
   File? _lock;
+  PrintLockFile? _lease;
 
   Future<void> acquire() async {
+    if (_lease != null) throw PrintLockOccupied();
     await directory.create(recursive: true);
+    final lease = PrintLockFile.tryOpen(
+      p.join(directory.path, 'dart-print.lease'),
+    );
+    if (lease == null) throw PrintLockOccupied();
+    _lease = lease;
     final file = File(p.join(directory.path, 'print-desktop.lock'));
     final guard = File(p.join(directory.path, 'print-desktop.takeover'));
+    final marker = File(
+      p.join(directory.path, 'dart-print-${printUuid()}.tmp'),
+    );
     try {
-      await file.create(exclusive: true);
-    } on FileSystemException {
-      if (!await file.exists()) rethrow;
-      await guard.create(exclusive: true);
-      try {
-        if (await file.exists()) {
-          final owner = int.tryParse(
-            (await file.readAsLines()).firstOrNull ?? '',
-          );
-          if (owner == null || owner < 1 || await _isAlive(owner)) {
-            throw PrintLockOccupied();
-          }
-          await file.delete();
-        }
-        await file.create(exclusive: true);
-      } finally {
-        await guard.delete();
-      }
-    }
-    _lock = file;
-    try {
-      await file.writeAsString(
-        '$pid\n${DateTime.now().toUtc().toIso8601String()}\n',
+      await marker.writeAsString(
+        '$pid\n${DateTime.now().toUtc().toIso8601String()}\nDart\n',
         flush: true,
       );
+      if (PrintLockFile.publish(marker.path, file.path) == LockLink.exists) {
+        // Also honor the takeover protocol used by previous installations.
+        if (PrintLockFile.publish(marker.path, guard.path) == LockLink.exists) {
+          final lines = await guard.readAsLines();
+          // No other Dart owner can hold this guard while we hold the lease.
+          if (lines.elementAtOrNull(2) != 'Dart') throw PrintLockOccupied();
+          await guard.delete();
+          if (PrintLockFile.publish(marker.path, guard.path) !=
+              LockLink.created) {
+            throw PrintLockOccupied();
+          }
+        }
+        try {
+          if (await file.exists()) {
+            final lines = await file.readAsLines();
+            final owner = int.tryParse(lines.firstOrNull ?? '');
+            final sameHostAfterRestart =
+                owner == pid && lines.elementAtOrNull(2) == 'Dart';
+            if (owner == null ||
+                owner < 1 ||
+                (!sameHostAfterRestart && PrintLockFile.ownerIsAlive(owner))) {
+              throw PrintLockOccupied();
+            }
+            await file.delete();
+          }
+          if (PrintLockFile.publish(marker.path, file.path) !=
+              LockLink.created) {
+            throw PrintLockOccupied();
+          }
+          _lock = file;
+        } finally {
+          await guard.delete();
+        }
+      } else {
+        _lock = file;
+      }
     } catch (_) {
       await release();
       rethrow;
+    } finally {
+      if (await marker.exists()) await marker.delete();
     }
-  }
-
-  Future<bool> _isAlive(int owner) async {
-    if (owner == pid) return true;
-    if (Platform.isWindows) {
-      final result = await Process.run('tasklist.exe', [
-        '/FI',
-        'PID eq $owner',
-        '/FO',
-        'CSV',
-        '/NH',
-      ]);
-      if (result.exitCode != 0) throw StateError('无法核对旧打印进程');
-      return (result.stdout as String).contains(',"$owner",');
-    }
-    final result = await Process.run('/bin/ps', ['-p', '$owner', '-o', 'pid=']);
-    if (result.exitCode == 1 && (result.stderr as String).trim().isEmpty) {
-      return false;
-    }
-    if (result.exitCode != 0) throw StateError('无法核对旧打印进程');
-    return int.tryParse((result.stdout as String).trim()) == owner;
   }
 
   Future<void> release() async {
     final file = _lock;
-    if (file == null) return;
-    await file.delete();
-    _lock = null;
+    try {
+      if (file != null) await file.delete();
+    } finally {
+      _lock = null;
+      _lease?.close();
+      _lease = null;
+    }
   }
 }
 

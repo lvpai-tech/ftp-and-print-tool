@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../ui/app_dialogs.dart';
+import '../../workstation_time.dart';
 import '../print_bridge.dart';
 
 String _label(Object? status) => switch (status) {
@@ -13,16 +14,14 @@ String _label(Object? status) => switch (status) {
   _ => '等待检测',
 };
 
-String _detail(BuildContext context, Json reading) {
+String _detail(Json reading) {
   final status = _label(reading['status']);
   final reason = reading['reason'];
   final checkedAt = reading['lastReadAt'];
   final time = checkedAt is int
-      ? MaterialLocalizations.of(context).formatTimeOfDay(
-          TimeOfDay.fromDateTime(
-            DateTime.fromMillisecondsSinceEpoch(checkedAt),
-          ),
-        )
+      ? formatWallClock(
+          shanghaiWallClock(DateTime.fromMillisecondsSinceEpoch(checkedAt)),
+        ).substring(11, 16)
       : null;
   return [
     if (reading['location'] case final String location when location.isNotEmpty)
@@ -53,7 +52,7 @@ class PrinterStatusStrip extends StatelessWidget {
       );
     }
     final summary = readings.length == 1
-        ? '${readings.single['printer']} · ${_detail(context, readings.single)}'
+        ? '${readings.single['printer']} · ${_detail(readings.single)}'
         : counts.entries
               .map((entry) => '${entry.value} 台${entry.key}')
               .join(' · ');
@@ -77,7 +76,7 @@ class PrinterStatusStrip extends StatelessWidget {
                         Padding(
                           padding: const EdgeInsets.only(bottom: 12),
                           child: Text(
-                            '${reading['printer']}\n${_detail(context, reading)}',
+                            '${reading['printer']}\n${_detail(reading)}',
                           ),
                         ),
                   ],
@@ -184,7 +183,7 @@ class _PrinterOfflineDialogState extends State<_PrinterOfflineDialog> {
                   ? '${widget.printer} 已就绪。关闭后可以重新试印。'
                   : reading == null
                   ? widget.message
-                  : '${widget.printer}\n${_detail(context, reading)}\n请检查打印机电源和连接。'),
+                  : '${widget.printer}\n${_detail(reading)}\n请检查打印机电源和连接。'),
         ),
         actions: [
           TextButton(

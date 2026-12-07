@@ -10,7 +10,7 @@ import '../ui/design.dart';
 import '../ui/update_button.dart';
 import '../workstation_session.dart';
 import '../workstation_result_error.dart';
-import 'job_query_time.dart';
+import '../workstation_time.dart';
 import 'native/print_store.dart';
 import 'print_bridge.dart';
 import 'ui/date_time_range_field.dart';
@@ -26,6 +26,9 @@ import 'ui/printer_status.dart';
 import 'ui/settings_panel.dart';
 
 const _generatingFilter = 'GENERATING';
+
+String _formatQueueTime(DateTime time) =>
+    formatWallClock(shanghaiWallClock(time)).substring(0, 16);
 
 class _GenerationCheckFeedback {
   _GenerationCheckFeedback(this.label, this.cardTail);
@@ -275,14 +278,13 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         )
       else
         _serviceStatus(),
-      if (bridge.canSend || (!bridge.stopping && bridge.canConfigureEngine))
+      if (bridge.canSend)
         Expanded(
           child: SettingsPanel(
             bridge: bridge,
             perform: perform,
             embedded: embedded,
             session: widget.session,
-            engineOnly: !bridge.canSend,
           ),
         ),
     ],
@@ -297,7 +299,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         lifecycle != AppLifecycleState.detached &&
         bridge.canSend &&
         bridge.configured &&
-        bridge.config['statusCommand'] != null;
+        bridge.config['printerStatusAvailable'] == true;
     if (visible == _monitoringPrinters) return;
     _monitoringPrinters = visible;
     unawaited(bridge.setPrinterMonitoring(visible));
@@ -598,7 +600,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             ),
           ],
         ),
-      if (bridge.configured && bridge.config['statusCommand'] == null)
+      if (bridge.configured && bridge.config['printerStatusAvailable'] != true)
         const Padding(
           padding: EdgeInsets.all(12),
           child: Text(
@@ -824,7 +826,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             ),
           if (bridge.canSend &&
               bridge.configured &&
-              bridge.config['statusCommand'] == null)
+              bridge.config['printerStatusAvailable'] != true)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 6),
               child: Text(
@@ -842,9 +844,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
 
   Widget _printSettingsButton() => TextButton.icon(
     key: const ValueKey('print-settings-button'),
-    onPressed: bridge.configured || bridge.canConfigureEngine || !bridge.canSend
-        ? openConfig
-        : null,
+    onPressed: openConfig,
     style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
     icon: const Icon(Icons.tune_outlined, size: 18),
     label: const Text('打印设置'),
@@ -1529,12 +1529,10 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         : localResult ?? remote;
     final outcome = current['outcome'];
     final state = current['status'];
-    final checkedAt = DateTime.tryParse('${current['checkedAt'] ?? ''}')
-        ?.toUtc()
-        .add(const Duration(hours: 8));
+    final checkedAt = DateTime.tryParse('${current['checkedAt'] ?? ''}');
     final time = checkedAt == null
         ? ''
-        : ' · ${checkedAt.hour.toString().padLeft(2, '0')}:${checkedAt.minute.toString().padLeft(2, '0')}';
+        : ' · ${_formatQueueTime(checkedAt).substring(11)}';
     final message = local?.submitting == true
         ? '正在提交核对…'
         : local?.message ??
@@ -1598,10 +1596,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   Widget _generatingRow(Json receipt, {required bool table}) {
     final id = receipt['receiptId'] as String;
     final tail = (receipt['cardTail'] as String?)?.trim() ?? '';
-    final submitted = DateTime.parse(receipt['submittedAt'] as String);
-    final time = formatWallClock(
-      submitted.toUtc().add(const Duration(hours: 8)),
-    ).substring(0, 16);
+    final time = _formatQueueTime(
+      DateTime.parse(receipt['submittedAt'] as String),
+    );
     final identity = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1755,8 +1752,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final locations = (job['pickupLocations'] as List? ?? const []).cast<Map>();
     final printer = '${job['printer'] ?? ''}'.trim();
     final printerLocation = '${job['printerLocation'] ?? ''}'.trim();
-    final created = '${job['createdAt'] ?? '—'}'.replaceFirst('T', ' ');
-    final time = created.length >= 16 ? created.substring(0, 16) : created;
+    final created = DateTime.tryParse('${job['createdAt']}');
+    final time = created == null ? '—' : _formatQueueTime(created);
     final isSelected = selected.contains(id);
     void openPreview() => showDialog<void>(
       context: context,

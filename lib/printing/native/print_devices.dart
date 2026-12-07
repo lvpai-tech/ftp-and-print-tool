@@ -1,11 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
+import 'package:image/image.dart' as image;
 import 'package:path/path.dart' as p;
 
 import '../pickup_cards/layout.dart';
 import 'cups.dart';
 import 'print_api.dart';
+import 'windows_printing.dart' as win;
 
 final class PrintSubmissionError extends StateError {
   PrintSubmissionError(super.message, {this.beforeSubmission = false});
@@ -13,40 +16,9 @@ final class PrintSubmissionError extends StateError {
 }
 
 class NativePrintDevices {
-  NativePrintDevices(this.root, this.windowsHelper);
-  final String root;
-  final String windowsHelper;
   final cups = PrintCups();
 
-  static const windowsPrint = [
-    '{winPrint}',
-    'print',
-    '{printer}',
-    '{file}',
-    '{documentName}',
-    '{copies}',
-    '{dpi}',
-    '{highQuality}',
-  ];
-  static const windowsStatus = ['{winPrint}', 'status', '{printer}'];
-  static const macPrint = [
-    '/bin/bash',
-    '{scriptDir}/print-image-mac.sh',
-    '-File',
-    '{file}',
-    '-Printer',
-    '{printer}',
-    '-Copies',
-    '{copies}',
-    '-Kind',
-    '{kind}',
-  ];
-  static const macStatus = [
-    '{node}',
-    '{scriptDir}/../src/mac-printer.js',
-    '{printer}',
-    '{jobId}',
-  ];
+  static const legacyCommandError = '请在打印设置中将旧版自定义命令切换到系统打印';
 
   static const faults = {
     'PaperOut': '缺纸',
@@ -140,98 +112,33 @@ class NativePrintDevices {
     };
   }
 
-  Future<ProcessResult> _run(
-    String exe,
-    List<String> args, {
-    Duration timeout = const Duration(seconds: 20),
-    Map<String, String>? environment,
-  }) async {
-    final executable = p.basename(exe.replaceAll('\\', '/')).toLowerCase();
-    if (executable == 'node' || executable == 'node.exe') {
-      throw StateError('自定义打印命令依赖 Node，请调整打印设置');
-    }
-    final process = await Process.start(exe, args, environment: environment);
-    try {
-      final output = await Future.wait<Object>([
-        process.exitCode,
-        process.stdout
-            .transform(const Utf8Decoder(allowMalformed: true))
-            .join(),
-        process.stderr
-            .transform(const Utf8Decoder(allowMalformed: true))
-            .join(),
-      ]).timeout(timeout);
-      return ProcessResult(process.pid, output[0] as int, output[1], output[2]);
-    } catch (_) {
-      process.kill();
-      await process.exitCode;
-      rethrow;
-    }
-  }
-
-  String _stdout(ProcessResult result, String operation) {
-    if (result.exitCode != 0) {
-      throw StateError(
-        '$operation失败（退出码 ${result.exitCode}）：${(result.stderr as String).trim()}',
-      );
-    }
-    return result.stdout as String;
-  }
-
-  Future<dynamic> _windows(List<String> args) async =>
-      jsonDecode(_stdout(await _run(windowsHelper, args), '读取 Windows 打印服务'));
-
   Future<List<dynamic>> list(bool drivers) async {
     if (Platform.isWindows) {
-      final printers = (await _windows(['list']) as List).cast<PrintJson>();
+      final printers = (await win.windowsPrint(
+        win.WindowsPrintOperation.list,
+      ) as List).cast<PrintJson>();
       return drivers
           ? printers
           : printers.map((row) => row['Name'] as String).toList();
     }
-    if (Platform.isMacOS) {
-      final result = await _run('/usr/bin/lpstat', [
-        '-e',
-      ], environment: PrintCups.environment);
-      return _stdout(result, '读取系统打印队列')
-          .split('\n')
-          .map((name) => name.trim())
-          .where((name) => name.isNotEmpty)
-          .toList();
-    }
+    if (Platform.isMacOS) return cups.list();
     throw StateError('当前平台不支持桌面打印');
   }
 
   Future<List<String>> listDrivers() async {
     if (!Platform.isWindows) throw StateError('当前平台不支持读取 Windows 打印驱动');
-    return (await _windows(['drivers']) as List).cast<String>();
+    return (await win.windowsPrint(win.WindowsPrintOperation.drivers) as List)
+        .cast<String>();
   }
 
   Future<PrintJson> preferences(String printer) async {
     if (!Platform.isWindows) throw StateError('请在系统打印设置中调整打印机偏好');
     if (!(await list(false)).contains(printer)) throw StateError('打印机未安装');
-    await Process.start('rundll32.exe', [
-      'printui.dll,PrintUIEntry',
-      '/e',
-      '/n',
-      printer,
-    ], mode: ProcessStartMode.detached);
-    return {'opened': true};
+    return printObject(
+      await win.windowsPrint(win.WindowsPrintOperation.preferences, [printer]),
+      'Windows 未返回打印首选项状态',
+    );
   }
-
-  bool _uses(List<String> command, String file) =>
-      command.any((part) => part.replaceAll('\\', '/').split('/').last == file);
-
-  List<String> _expand(List<String> command, Map<String, String> values) =>
-      command
-          .map(
-            (part) =>
-                part.replaceAllMapped(RegExp(r'\{([A-Za-z]+)\}'), (match) {
-                  final key = match[1]!;
-                  if (key == 'node') throw StateError('自定义打印命令依赖 Node，请调整打印设置');
-                  return values[key] ?? match[0]!;
-                }),
-          )
-          .toList();
 
   Future<PrintJson> probe(
     PrintJson config,
@@ -239,24 +146,19 @@ class NativePrintDevices {
     int? id,
     bool capabilities = false,
   }) async {
-    final command = (config['statusCommand'] as List?)?.cast<String>();
-    if (command == null) throw StateError('当前未配置打印机状态观察');
+    if (config['printerStatusAvailable'] != true) {
+      throw StateError(legacyCommandError);
+    }
     final PrintJson status;
-    if (_uses(command, 'mac-printer.js') && command.first == '{node}') {
+    if (Platform.isMacOS) {
       status = await cups.probe(printer, id);
-    } else {
-      final args = _expand(command, {
-        'printer': printer,
-        'jobId': id?.toString() ?? '',
-        'winPrint': windowsHelper,
-        'scriptDir': p.join(root, 'scripts'),
-      });
-      final result = await _run(
-        args.first,
-        args.skip(1).toList(),
-        timeout: const Duration(seconds: 15),
+    } else if (Platform.isWindows) {
+      status = printObject(
+        await win.windowsPrint(win.WindowsPrintOperation.status, [printer]),
+        '打印机状态输出无效',
       );
-      status = printObject(jsonDecode(_stdout(result, '读取打印机状态')), '打印机状态输出无效');
+    } else {
+      throw StateError('当前平台不支持桌面打印');
     }
     if (status['printerStatus'] is! String ||
         (status['printerStatus'] as String).isEmpty ||
@@ -269,7 +171,10 @@ class NativePrintDevices {
     if (capabilities && Platform.isWindows) {
       return {
         ...status,
-        'capabilities': await _windows(['capabilities', printer]),
+        'capabilities': await win.windowsPrint(
+          win.WindowsPrintOperation.capabilities,
+          [printer],
+        ),
       };
     }
     return status;
@@ -282,121 +187,119 @@ class NativePrintDevices {
     String printer,
     String name,
   ) async {
-    final command = (config['command'] as List).cast<String>();
-    final windows =
-        command.first == '{winPrint}' && command.elementAtOrNull(1) == 'print';
-    final mac = _uses(command, 'print-image-mac.sh');
-    final dpi = '${config['printDpi']}';
-    final quality = config['highPrintQuality'] == true ? '1' : '0';
-    final args = _expand(command, {
-      'file': file.path,
-      'printer': printer,
-      'documentName': name,
-      'copies': '1',
-      'kind': '${sheet['kind']}',
-      'label': '${sheet['label'] ?? sheet['kind']}',
-      'scriptDir': p.join(root, 'scripts'),
-      'winPrint': windowsHelper,
-      'dpi': dpi,
-      'highQuality': quality,
-    });
-    final environment = {
-      'LVPAI_PRINT_DPI': dpi,
-      'LVPAI_PRINT_HIGH_QUALITY': quality,
-      'LVPAI_PRINT_DOCUMENT_NAME': name,
-      if (mac) 'LVPAI_PRINT_NODE': '',
-      if (mac) 'LVPAI_PRINT_IPP_MEDIA': '',
-    };
-    final timeout = Duration(milliseconds: config['printerWatchMaxMs'] as int);
-    var result = await _run(
-      args.first,
-      args.skip(1).toList(),
-      environment: environment,
-      timeout: timeout,
-    );
-    if (mac &&
-        result.exitCode == 2 &&
-        (result.stderr as String).contains('选择 6 寸纸')) {
+    if (config['legacyExternalCommands'] == true) {
+      throw PrintSubmissionError(legacyCommandError, beforeSubmission: true);
+    }
+    final dpi = config['printDpi'] as int;
+    if (Platform.isMacOS) {
       final String media;
+      final (String format, int orientation) photo;
       try {
         media = await cups.media(printer);
+        final filename = file.path;
+        photo = await Isolate.run(() => _photoProperties(filename));
       } catch (error) {
         throw PrintSubmissionError('$error', beforeSubmission: true);
       }
-      result = await _run(
-        args.first,
-        args.skip(1).toList(),
-        environment: {...environment, 'LVPAI_PRINT_IPP_MEDIA': media},
-        timeout: timeout,
-      );
+      try {
+        return await cups.submit(
+          printer,
+          file,
+          name,
+          media: media,
+          format: photo.$1,
+          orientation: photo.$2,
+          dpi: dpi,
+        );
+      } on CupsPrintRejected catch (error) {
+        throw PrintSubmissionError(error.message, beforeSubmission: true);
+      }
     }
-    if (result.exitCode != 0) {
+    if (!Platform.isWindows) {
+      throw PrintSubmissionError('当前平台不支持桌面打印', beforeSubmission: true);
+    }
+    final PrintJson response;
+    try {
+      response = printObject(
+        await win.windowsPrint(win.WindowsPrintOperation.print, [
+          printer,
+          file.path,
+          name,
+          '1',
+          '$dpi',
+          config['highPrintQuality'] == true ? '1' : '0',
+        ]),
+        'Win32 未返回系统作业编号',
+      );
+    } on win.WindowsPrintFailure catch (error) {
       throw PrintSubmissionError(
-        '打印命令退出码 ${result.exitCode}：${(result.stderr as String).trim()}',
-        beforeSubmission: (windows || mac) && result.exitCode == 2,
+        error.message,
+        beforeSubmission: !error.submissionAttempted,
       );
     }
-    if (mac) return PrintCups.jobId(result.stdout as String, printer);
-    if (!windows) return null;
-    final id = printObject(
-      jsonDecode(result.stdout as String),
-      'Win32 未返回系统作业编号',
-    )['jobId'];
+    final id = response['jobId'];
     if (id is! int || id < 1) throw StateError('Win32 未返回可核对的系统作业编号');
     return id;
   }
 
-  Future<void> cancel(
-    PrintJson config,
-    String printer,
-    String document,
-    int? id,
-  ) async {
+  static (String, int) _photoProperties(String filename) {
+    final bytes = File(filename).readAsBytesSync();
+    final decoder = image.findDecoderForData(bytes);
+    final decoded = decoder?.decode(bytes);
+    final format = switch (decoder) {
+      image.JpegDecoder() => 'image/jpeg',
+      image.PngDecoder() => 'image/png',
+      _ => throw StateError('系统照片送打仅支持 JPEG 或 PNG'),
+    };
+    if (decoded == null) throw StateError('无法读取待打印照片');
+    final exif = decoded.exif.imageIfd.orientation ?? 1;
+    final landscape = exif >= 5 && exif <= 8
+        ? decoded.height > decoded.width
+        : decoded.width > decoded.height;
+    return (format, landscape ? 4 : 3);
+  }
+
+  Future<void> cancel(String printer, String document, int? id) async {
     if (id == null) return;
-    final command = (config['command'] as List).cast<String>();
-    if (_uses(command, 'print-image-mac.sh')) {
-      await cups.cancel(printer, id);
-    } else if (command.first == '{winPrint}') {
-      await _windows(['cancel', printer, '$id', document]);
+    if (Platform.isMacOS) {
+      final status = await cups.probe(printer, id);
+      if (jobs(status)
+          .any((job) => job['id'] == id && job['documentName'] == document)) {
+        await cups.cancel(printer, id);
+      }
+    } else if (Platform.isWindows) {
+      await win.windowsPrint(win.WindowsPrintOperation.cancel, [
+        printer,
+        '$id',
+        document,
+      ]);
     }
   }
 
-  Future<ProcessResult> _runWindowsPickup(
+  Future<PrintJson> _windowsPickup(
+    win.WindowsPrintOperation operation,
     String printer,
-    PickupPaper paper, {
-    String? filename,
-    bool register = false,
-  }) => _run(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      p.join(root, 'scripts', 'print-pickup-card.ps1'),
-      if (filename == null) register ? '-RegisterPaper' : '-CheckPaper',
-    ],
-    environment: {
-      'LVPAI_PICKUP_PRINTER': printer,
-      'LVPAI_PICKUP_PDF': filename ?? '',
-      'LVPAI_PICKUP_WIDTH_MM': '${paper.width}',
-      'LVPAI_PICKUP_HEIGHT_MM': '${paper.height}',
-    },
-    timeout: filename == null
-        ? const Duration(seconds: 20)
-        : const Duration(minutes: 15),
+    PickupPaper paper, [
+    List<String> arguments = const [],
+  ]) async => printObject(
+    await win.windowsPrint(operation, [
+      printer,
+      '${(paper.width * 1000).round()}',
+      '${(paper.height * 1000).round()}',
+      ...arguments,
+    ]),
+    'Windows 未返回取片卡打印状态',
   );
 
   Future<bool> checkPickupCardPaper(String printer, PickupPaper paper) async {
     if (!Platform.isWindows) throw StateError('当前平台不支持读取 Windows 纸型');
     if (printer.isEmpty) throw StateError('请选择取片卡打印机');
-    final result = await _runWindowsPickup(printer, paper);
-    return switch (result.exitCode) {
-      0 => true,
-      21 => false,
-      _ => throw StateError('无法读取所选打印机的纸型，请检查系统队列后刷新'),
-    };
+    final result = await _windowsPickup(
+      win.WindowsPrintOperation.pickupCheck,
+      printer,
+      paper,
+    );
+    return result['paper'] != 'unsupported';
   }
 
   Future<String> registerPickupCardPaper(
@@ -404,17 +307,13 @@ class NativePrintDevices {
     PickupPaper paper,
   ) async {
     if (!Platform.isWindows) throw StateError('当前平台不支持登记 Windows 纸型');
-    if (!(await list(false)).contains(printer)) {
-      throw StateError('所选打印机已移除，请刷新并重新选择');
-    }
-    final result = await _runWindowsPickup(printer, paper, register: true);
-    return switch ((result.exitCode, (result.stdout as String).trim())) {
-      (0, final status)
-          when const {'listed', 'registered', 'custom'}.contains(status) =>
-        status,
-      (21, _) => 'unsupported',
-      _ => throw StateError('无法配置所选打印机的纸型，请检查系统队列后重试'),
-    };
+    final result = await _windowsPickup(
+      win.WindowsPrintOperation.pickupRegister,
+      printer,
+      paper,
+      ['Zhenji ${paper.width}x${paper.height}mm'],
+    );
+    return result['paper'] as String;
   }
 
   Future<PrintJson> pickup(
@@ -439,73 +338,44 @@ class NativePrintDevices {
     }
     const unknown = '送打结果无法确认，请核对系统队列和已出卡片后再决定是否补打';
     if (Platform.isWindows) {
-      final result = await _runWindowsPickup(
-        printer,
-        paper,
-        filename: filename,
-      );
-      if (result.exitCode == 21) throw StateError('所选打印机未提供 ${paper.label} 纸型');
-      if (result.exitCode == 22) {
+      final PrintJson result;
+      try {
+        result = await _windowsPickup(
+          win.WindowsPrintOperation.pickupPrint,
+          printer,
+          paper,
+          [filename, p.basename(filename)],
+        );
+      } on win.WindowsPrintFailure catch (error) {
+        if (error.submissionAttempted) throw StateError(unknown);
+        rethrow;
+      }
+      if (result['paper'] == 'unsupported') {
+        throw StateError('所选打印机未提供 ${paper.label} 纸型');
+      }
+      if (result['invalidPdf'] == true) {
         throw StateError('无法读取取片卡 PDF，或页面尺寸不是 ${paper.label}');
       }
-      if (result.exitCode != 0) throw StateError(unknown);
-      return {'submitted': true};
+      final id = result['jobId'];
+      if (id is! int || id < 1) throw StateError(unknown);
+      return {'submitted': true, 'jobId': '$id'};
     }
-    final options = _stdout(
-      await _run('/usr/bin/lpoptions', [
-        '-p',
+    if (!Platform.isMacOS) throw StateError('当前平台不支持桌面打印');
+    final media = await cups.pickupMedia(printer, paper.width, paper.height);
+    final int jobId;
+    try {
+      jobId = await cups.submit(
         printer,
-        '-l',
-      ], environment: PrintCups.environment),
-      '读取取片卡纸型',
-    );
-    final line =
-        options
-            .split('\n')
-            .where((line) => line.startsWith('PageSize/'))
-            .firstOrNull ??
-        '';
-    final sizes = line
-        .split(': ')
-        .last
-        .trim()
-        .split(RegExp(r'\s+'))
-        .map((value) => value.replaceFirst(RegExp(r'^\*'), ''));
-    final dimensions = RegExp(
-      r'(?:^|_)(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)(?:mm)?$',
-      caseSensitive: false,
-    );
-    final media =
-        sizes.where((size) {
-          final match = dimensions.firstMatch(size);
-          return match != null &&
-              (double.parse(match[1]!) - paper.width).abs() < .1 &&
-              (double.parse(match[2]!) - paper.height).abs() < .1;
-        }).firstOrNull ??
-        (sizes.contains('Custom')
-            ? 'Custom.${paper.width}x${paper.height}mm'
-            : null);
-    if (media == null) throw StateError('所选打印机未提供 ${paper.label} 或自定义纸型');
-    final result = await _run('/usr/bin/lp', [
-      '-d',
-      printer,
-      '-n',
-      '1',
-      '-t',
-      p.basename(filename),
-      '-o',
-      'media=$media',
-      '-o',
-      'sides=one-sided',
-      '-o',
-      'print-scaling=none',
-      '-o',
-      'ipp-attribute-fidelity=true',
-      '--',
-      filename,
-    ], environment: PrintCups.environment);
-    if (result.exitCode != 0) throw StateError(unknown);
-    final jobId = PrintCups.jobId(result.stdout as String, printer);
+        File(filename),
+        p.basename(filename),
+        media: media,
+        format: 'application/pdf',
+      );
+    } on CupsPrintRejected {
+      rethrow;
+    } catch (_) {
+      throw StateError(unknown);
+    }
     return {'submitted': true, 'jobId': '$printer-$jobId'};
   }
 }

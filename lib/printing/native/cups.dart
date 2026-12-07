@@ -8,8 +8,16 @@ const cupsSocket = '/private/var/run/cupsd';
 typedef _Attribute = (int, String, List<Object>);
 typedef _Group = (int, Map<String, List<Object>>);
 
+final class CupsPrintRejected extends StateError {
+  CupsPrintRejected(super.message);
+}
+
 class PrintCups {
-  static const environment = {'CUPS_SERVER': cupsSocket, 'LC_ALL': 'C'};
+  PrintCups({this.connectionFactory});
+
+  final Future<ConnectionTask<Socket>> Function(Uri, String?, int?)?
+  connectionFactory;
+
   static const _deviceFaults = {
     'media-empty': 'PaperOut',
     'media-needed': 'PaperOut',
@@ -27,68 +35,76 @@ class PrintCups {
     'interlock-open': 'DoorOpen',
   };
 
-  static int jobId(String output, String printer) {
-    final pattern = RegExp(
-      r'(?:^|[^\w.-])' + RegExp.escape(printer) + r'-([1-9]\d*)\b',
-      caseSensitive: false,
-    );
-    final ids = pattern
-        .allMatches(output)
-        .map((match) => int.tryParse(match[1]!))
-        .toSet();
-    if (ids.length == 1 && ids.single != null && ids.single! <= 0x7fffffff) {
-      return ids.single!;
-    }
-    throw StateError('系统未返回可核对的 CUPS 作业编号');
-  }
-
   Future<(int, List<_Group>)> _call(
     int operation,
-    String printer, {
+    String? printer, {
     int? id,
     List<String> fields = const [],
     bool list = false,
+    List<_Attribute> operationAttributes = const [],
+    List<_Attribute> jobAttributes = const [],
+    File? document,
   }) async {
-    if (printer.isEmpty ||
-        RegExp(r'[\s/#?]').hasMatch(printer) ||
-        printer == '.' ||
-        printer == '..') {
+    if (printer != null &&
+        (printer.isEmpty ||
+            RegExp(r'[\s/#?]').hasMatch(printer) ||
+            printer == '.' ||
+            printer == '..')) {
       throw StateError('缺少有效的 CUPS 打印队列');
     }
     if (id != null && (id < 1 || id > 0x7fffffff)) {
       throw StateError('无效的 CUPS 作业编号');
     }
-    final resource = '/printers/${Uri.encodeComponent(printer)}';
+    final resource = printer == null
+        ? '/'
+        : '/printers/${Uri.encodeComponent(printer)}';
     final attributes = <_Attribute>[
       (0x47, 'attributes-charset', ['utf-8']),
       (0x48, 'attributes-natural-language', ['en']),
-      (0x45, 'printer-uri', ['ipp://localhost$resource']),
+      if (printer != null) (0x45, 'printer-uri', ['ipp://localhost$resource']),
       if (id != null) (0x21, 'job-id', [id]),
       (0x42, 'requesting-user-name', [Platform.environment['USER'] ?? '']),
       if (list) (0x21, 'limit', [50]),
       if (fields.isNotEmpty) (0x44, 'requested-attributes', fields),
+      ...operationAttributes,
     ];
-    final data = BytesBuilder()..add([1, 1, 0, operation, 0, 0, 0, 1, 1]);
-    for (final (tag, key, values) in attributes) {
-      for (var i = 0; i < values.length; i++) {
-        final name = i == 0 ? utf8.encode(key) : const <int>[];
-        final item = values[i];
-        final value = item is int
-            ? (ByteData(4)..setInt32(0, item)).buffer.asUint8List()
-            : utf8.encode(item as String);
-        data.add([tag, name.length >> 8, name.length & 255]);
-        data.add(name);
-        data.add([value.length >> 8, value.length & 255]);
-        data.add(value);
+    final data = BytesBuilder()
+      ..add([1, 1, operation >> 8, operation & 255, 0, 0, 0, 1, 1]);
+    void addAttributes(List<_Attribute> fields) {
+      for (final (tag, key, values) in fields) {
+        for (var i = 0; i < values.length; i++) {
+          final name = i == 0 ? utf8.encode(key) : const <int>[];
+          final value = switch (values[i]) {
+            final int number => (ByteData(
+              4,
+            )..setInt32(0, number)).buffer.asUint8List(),
+            final bool flag => [flag ? 1 : 0],
+            final List<int> bytes => bytes,
+            final String string => utf8.encode(string),
+            _ => throw StateError('无效的 IPP 请求属性'),
+          };
+          data.add([tag, name.length >> 8, name.length & 255]);
+          data.add(name);
+          data.add([value.length >> 8, value.length & 255]);
+          data.add(value);
+        }
       }
+    }
+
+    addAttributes(attributes);
+    if (jobAttributes.isNotEmpty) {
+      data.addByte(2);
+      addAttributes(jobAttributes);
     }
     data.addByte(3);
     final client = HttpClient();
     client.findProxy = (_) => 'DIRECT';
-    client.connectionFactory = (_, _, _) => Socket.startConnect(
-      InternetAddress(cupsSocket, type: InternetAddressType.unix),
-      0,
-    );
+    client.connectionFactory =
+        connectionFactory ??
+        (_, _, _) => Socket.startConnect(
+          InternetAddress(cupsSocket, type: InternetAddressType.unix),
+          0,
+        );
     try {
       return await (() async {
         final request = await client.postUrl(
@@ -96,8 +112,9 @@ class PrintCups {
         );
         request.followRedirects = false;
         request.headers.set('Content-Type', 'application/ipp');
-        request.contentLength = data.length;
+        request.contentLength = data.length + (await document?.length() ?? 0);
         request.add(data.takeBytes());
+        if (document != null) await request.addStream(document.openRead());
         final response = await request.close();
         if (response.statusCode != 200) {
           throw StateError('无法读取 CUPS（HTTP ${response.statusCode}）');
@@ -108,7 +125,11 @@ class PrintCups {
           if (bytes.length > 1024 * 1024) throw StateError('CUPS 响应超出大小限制');
         }
         return _decode(bytes.takeBytes());
-      })().timeout(const Duration(seconds: 5));
+      })().timeout(
+        document == null
+            ? const Duration(seconds: 5)
+            : const Duration(minutes: 2),
+      );
     } finally {
       client.close(force: true);
     }
@@ -263,31 +284,152 @@ class PrintCups {
   Future<bool> cancel(String printer, int id) async =>
       (await _call(8, printer, id: id)).$1 < 0x100;
 
-  Future<String> media(String printer) async {
+  Future<List<String>> list() async {
+    final (status, groups) = await _call(
+      0x4002,
+      null,
+      fields: ['printer-name'],
+    );
+    // CUPS reports not-found when no local destinations are installed.
+    if (status == 0x406) return [];
+    if (status >= 0x100) throw StateError('无法读取 CUPS 打印队列');
+    return [
+      for (final (tag, attributes) in groups)
+        if (tag == 4)
+          if (attributes['printer-name']?.firstOrNull case final String name)
+            name,
+    ];
+  }
+
+  Future<int> submit(
+    String printer,
+    File file,
+    String title, {
+    required String media,
+    required String format,
+    int? orientation,
+    int? dpi,
+  }) async {
+    final resolution = dpi == null
+        ? null
+        : (ByteData(9)
+            ..setInt32(0, dpi)
+            ..setInt32(4, dpi)
+            ..setUint8(8, 3));
+    final (status, groups) = await _call(
+      2,
+      printer,
+      operationAttributes: [
+        (0x42, 'job-name', [title]),
+        (0x49, 'document-format', [format]),
+        if (orientation == null) (0x22, 'ipp-attribute-fidelity', [true]),
+      ],
+      jobAttributes: [
+        (0x21, 'copies', [1]),
+        (0x44, 'media', [media]),
+        (0x44, 'sides', ['one-sided']),
+        (0x44, 'print-scaling', [orientation == null ? 'none' : 'fit']),
+        if (orientation != null) (0x23, 'orientation-requested', [orientation]),
+        if (resolution != null)
+          (0x32, 'printer-resolution', [resolution.buffer.asUint8List()]),
+      ],
+      document: file,
+    );
+    if (status >= 0x400 && status < 0x500) {
+      throw CupsPrintRejected('CUPS 拒绝送打（IPP $status）');
+    }
+    final id = groups
+        .where((group) => group.$1 == 2)
+        .firstOrNull
+        ?.$2['job-id']
+        ?.firstOrNull;
+    if (status >= 0x100 || id is! int || id < 1) {
+      throw StateError('CUPS 未返回可核对的作业编号，请核对系统队列');
+    }
+    return id;
+  }
+
+  Future<List<String>> _mediaSupported(String printer) async {
     final (status, groups) = await _call(
       0x0b,
       printer,
       fields: ['media-supported'],
     );
     if (status >= 0x100) throw StateError('无法读取 CUPS 纸型');
-    final supported =
-        groups
+    return groups
             .where((group) => group.$1 == 4)
             .firstOrNull
             ?.$2['media-supported']
             ?.cast<String>() ??
         [];
+  }
+
+  Future<String> media(String printer) async {
+    final supported = await _mediaSupported(printer);
     const standard = 'na_index-4x6_4x6in';
     if (supported.contains(standard)) return standard;
-    final match = supported
-        .where(
-          RegExp(
-            r'^(?:4x6|(?:[a-z][a-z0-9.-]*_)+(?:4x6in|101\.6x152\.4mm|102x152mm))$',
-            caseSensitive: false,
-          ).hasMatch,
-        )
-        .firstOrNull;
+    final match =
+        supported
+            .where(
+              RegExp(
+                r'^(?:4x6|4x6in|Photo4x6|w288h432|101\.6x152\.4mm|102x152mm|(?:[a-z][a-z0-9.-]*_)+(?:4x6in|101\.6x152\.4mm|102x152mm))$',
+                caseSensitive: false,
+              ).hasMatch,
+            )
+            .firstOrNull ??
+        supported
+            .where(
+              RegExp(
+                r'^(?:4x6|Photo4x6|w288h432)\.(?:Borderless|FullBleed)(?:\..+)?$',
+                caseSensitive: false,
+              ).hasMatch,
+            )
+            .firstOrNull;
     if (match == null) throw StateError('CUPS 未报告支持 6 寸纸（4×6 英寸）');
     return match;
+  }
+
+  Future<String> pickupMedia(
+    String printer,
+    double width,
+    double height,
+  ) async {
+    final supported = await _mediaSupported(printer);
+    final pattern = RegExp(
+      r'(?:^|_)(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)(mm|in)?$',
+      caseSensitive: false,
+    );
+    (double, double)? dimensions(String name) {
+      final match = pattern.firstMatch(name);
+      if (match == null) return null;
+      final factor = match[3]?.toLowerCase() == 'in' ? 25.4 : 1.0;
+      return (
+        double.parse(match[1]!) * factor,
+        double.parse(match[2]!) * factor,
+      );
+    }
+
+    (double, double)? minimum, maximum;
+    for (final name in supported) {
+      final size = dimensions(name);
+      if (size == null) continue;
+      if (name.startsWith('custom_min_')) {
+        minimum = size;
+      } else if (name.startsWith('custom_max_')) {
+        maximum = size;
+      } else if ((size.$1 - width).abs() < .1 &&
+          (size.$2 - height).abs() < .1) {
+        return name;
+      }
+    }
+    if (minimum != null &&
+        maximum != null &&
+        width >= minimum.$1 &&
+        width <= maximum.$1 &&
+        height >= minimum.$2 &&
+        height <= maximum.$2) {
+      return 'Custom.${width}x${height}mm';
+    }
+    throw StateError('CUPS 未提供所需的取片卡纸型');
   }
 }

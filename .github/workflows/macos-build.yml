@@ -37,7 +37,6 @@ jobs:
     timeout-minutes: 60
     env:
       PUB_HOSTED_URL: https://pub.dev
-      LVPAI_PRINT_NODE_VERSION: v20.18.1
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -61,6 +60,7 @@ jobs:
       - name: Test
         run: |
           flutter test
+          dart --packages=.dart_tool/package_config.json tool/print_lease_smoke.dart
           python3 -m unittest discover -s tool -p test_desktop_publishing.py
 
       - name: Build macOS release

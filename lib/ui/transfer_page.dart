@@ -20,6 +20,7 @@ import '../profile_store.dart';
 import '../workstation_account.dart';
 import '../workstation_session.dart';
 import '../workstation_storage.dart';
+import '../workstation_time.dart';
 import 'android_upload_panel.dart';
 import 'app_dialogs.dart';
 import 'auto_upload_panel.dart';
@@ -643,7 +644,7 @@ class _TransferPageState extends State<TransferPage>
                           station.status,
                         '待传 ${station.pending} · 异常 ${station.failures}',
                         if (station.latestIngested case final DateTime time)
-                          '最近入库 ${MaterialLocalizations.of(context).formatShortDate(time)} ${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(time), alwaysUse24HourFormat: true)}',
+                          '最近入库 ${formatWallClock(shanghaiWallClock(time)).substring(0, 16)}',
                       ].join('  ·  '),
                     ),
                   ],

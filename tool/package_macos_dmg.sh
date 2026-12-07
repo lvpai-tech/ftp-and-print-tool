@@ -48,12 +48,9 @@ mounted=true
 
 test "$(readlink "$mount/Applications")" = /Applications
 app="$mount/$app_name"
-node="$app/Contents/Resources/print-runtime/node"
+test ! -e "$app/Contents/Resources/print-runtime"
 codesign --verify --deep --strict "$app"
-codesign --verify --strict "$node"
 lipo "$app/Contents/MacOS/$executable" -verify_arch "$arch"
-lipo "$node" -verify_arch "$arch"
-"$node" --version
 hdiutil detach "$mount"
 mounted=false
 

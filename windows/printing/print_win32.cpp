@@ -1,6 +1,11 @@
 #include <windows.h>
 #include <winspool.h>
 #include <gdiplus.h>
+#include <shlwapi.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Data.Pdf.h>
+#include <winrt/Windows.Storage.h>
+#include <winrt/Windows.Storage.Streams.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -8,7 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
-#include <iostream>
+#include <sstream>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -81,34 +86,34 @@ std::vector<BYTE> QueueInfo(HANDLE printer) {
   });
 }
 
-void ListPrinters() {
+void ListPrinters(std::ostream& output) {
   DWORD count = 0;
   const auto buffer = ReadSpooler("EnumPrintersW", [&](BYTE* data, DWORD size, DWORD* needed) {
     return EnumPrintersW(PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS, nullptr, 2,
                          data, size, needed, &count);
   });
   const auto* printers = reinterpret_cast<const PRINTER_INFO_2W*>(buffer.data());
-  std::cout << '[';
+  output << '[';
   for (DWORD i = 0; i < count; ++i) {
-    if (i) std::cout << ',';
-    std::cout << "{\"Name\":" << Json(printers[i].pPrinterName)
+    if (i) output << ',';
+    output << "{\"Name\":" << Json(printers[i].pPrinterName)
               << ",\"DriverName\":" << Json(printers[i].pDriverName) << '}';
   }
-  std::cout << "]\n";
+  output << "]\n";
 }
 
-void ListPrinterDrivers() {
+void ListPrinterDrivers(std::ostream& output) {
   DWORD count = 0;
   const auto buffer = ReadSpooler("EnumPrinterDriversW", [&](BYTE* data, DWORD size, DWORD* needed) {
     return EnumPrinterDriversW(nullptr, nullptr, 1, data, size, needed, &count);
   });
   const auto* drivers = reinterpret_cast<const DRIVER_INFO_1W*>(buffer.data());
-  std::cout << '[';
+  output << '[';
   for (DWORD i = 0; i < count; ++i) {
-    if (i) std::cout << ',';
-    std::cout << Json(drivers[i].pName);
+    if (i) output << ',';
+    output << Json(drivers[i].pName);
   }
-  std::cout << "]\n";
+  output << "]\n";
 }
 
 std::wstring Flags(DWORD value, std::initializer_list<std::pair<DWORD, const wchar_t*>> names) {
@@ -140,7 +145,7 @@ std::wstring PrinterFlags(const PRINTER_INFO_2W& info) {
   });
 }
 
-void PrinterStatus(const wchar_t* name) {
+void PrinterStatus(std::ostream& output, const wchar_t* name) {
   const auto queue = OpenQueue(name);
   const auto info = QueueInfo(queue.get());
   const auto& printer = *reinterpret_cast<const PRINTER_INFO_2W*>(info.data());
@@ -154,7 +159,7 @@ void PrinterStatus(const wchar_t* name) {
   const wchar_t* portType = portName.rfind(L"WSD-", 0) == 0 ? L"WSD"
       : portName.rfind(L"USB", 0) == 0 ? L"USB"
       : portName.rfind(L"IP_", 0) == 0 ? L"TCP/IP" : L"";
-  std::cout << "{\"printer\":" << Json(printer.pPrinterName)
+  output << "{\"printer\":" << Json(printer.pPrinterName)
             << ",\"driver\":" << Json(printer.pDriverName)
             << ",\"portType\":" << Json(portType)
             << ",\"printerStatus\":" << Json(status.empty() ? L"Normal" : status.c_str()) << ",\"jobs\":[";
@@ -174,14 +179,14 @@ void PrinterStatus(const wchar_t* name) {
                   static_cast<unsigned>(time.wYear), static_cast<unsigned>(time.wMonth),
                   static_cast<unsigned>(time.wDay), static_cast<unsigned>(time.wHour),
                   static_cast<unsigned>(time.wMinute), static_cast<unsigned>(time.wSecond));
-    if (i) std::cout << ',';
-    std::cout << "{\"id\":" << job.JobId << ",\"documentName\":" << Json(job.pDocument)
+    if (i) output << ',';
+    output << "{\"id\":" << job.JobId << ",\"documentName\":" << Json(job.pDocument)
               << ",\"status\":" << Json(flags.c_str()) << ",\"submittedAt\":\"" << timestamp << "\"}";
   }
-  std::cout << "]}\n";
+  output << "]}\n";
 }
 
-void Cancel(const wchar_t* name, DWORD id, const wchar_t* title) {
+void Cancel(std::ostream& output, const wchar_t* name, DWORD id, const wchar_t* title) {
   const auto queue = OpenQueue(name);
   const auto info = ReadSpooler("GetJobW", [&](BYTE* data, DWORD size, DWORD* needed) {
     return GetJobW(queue.get(), id, 1, data, size, needed);
@@ -189,11 +194,11 @@ void Cancel(const wchar_t* name, DWORD id, const wchar_t* title) {
   const auto& job = *reinterpret_cast<const JOB_INFO_1W*>(info.data());
   if (!job.pDocument || std::wstring(job.pDocument) != title ||
       (job.Status & (JOB_STATUS_PRINTED | JOB_STATUS_COMPLETE | JOB_STATUS_DELETING | JOB_STATUS_DELETED))) {
-    std::cout << "{\"cancelled\":0}\n";
+    output << "{\"cancelled\":0}\n";
     return;
   }
   if (!SetJobW(queue.get(), id, 0, nullptr, JOB_CONTROL_DELETE)) WinError("SetJobW");
-  std::cout << "{\"cancelled\":1}\n";
+  output << "{\"cancelled\":1}\n";
 }
 
 class Driver {
@@ -212,6 +217,16 @@ class Driver {
   void Apply() {
     if (Properties(Mode(), Mode(), DM_IN_BUFFER | DM_OUT_BUFFER) != IDOK) {
       WinError("DocumentPropertiesW (validate)");
+    }
+  }
+
+  void ShowPreferences() {
+    const LONG result = Properties(Mode(), Mode(), DM_IN_BUFFER | DM_OUT_BUFFER | DM_IN_PROMPT);
+    if (result == IDCANCEL) return;
+    if (result != IDOK) WinError("DocumentPropertiesW (preferences)");
+    PRINTER_INFO_9W settings{Mode()};
+    if (!SetPrinterW(queue_.get(), 9, reinterpret_cast<BYTE*>(&settings), 0)) {
+      WinError("SetPrinterW (preferences)");
     }
   }
 
@@ -256,22 +271,22 @@ void SetQuality(Driver& driver, int dpi, bool high) {
   }
 }
 
-void PrintCapabilities(const wchar_t* name) {
+void PrintCapabilities(std::ostream& output, const wchar_t* name) {
   Driver driver(name);
   const auto resolutions = driver.Capabilities<POINT>(DC_ENUMRESOLUTIONS);
   SetQuality(driver, 0, true);
   driver.Apply();
   const auto& mode = *driver.Mode();
   const bool high = (mode.dmFields & DM_PRINTQUALITY) && mode.dmPrintQuality == DMRES_HIGH;
-  std::cout << "{\"high\":" << (high ? "true" : "null") << ",\"resolutions\":[";
+  output << "{\"high\":" << (high ? "true" : "null") << ",\"resolutions\":[";
   bool first = true;
   for (const auto& value : resolutions) {
     if (value.x <= 0 || value.y <= 0) continue;
-    if (!first) std::cout << ',';
+    if (!first) output << ',';
     first = false;
-    std::cout << '"' << value.x << " x " << value.y << '"';
+    output << '"' << value.x << " x " << value.y << '"';
   }
-  std::cout << "]}\n";
+  output << "]}\n";
 }
 
 void SetPaper(Driver& driver, bool landscape) {
@@ -308,7 +323,7 @@ struct DeleteContext {
   void operator()(HDC context) const { DeleteDC(context); }
 };
 
-int PrintPhoto(const wchar_t* name, const wchar_t* file, const wchar_t* title, int copies,
+int PrintPhoto(std::ostream& output, const wchar_t* name, const wchar_t* file, const wchar_t* title, int copies,
                int dpi, bool high, bool layoutOnly, bool& submissionAttempted) {
   const Imaging imaging;
   Gdiplus::Image image(file);
@@ -355,7 +370,7 @@ int PrintPhoto(const wchar_t* name, const wchar_t* file, const wchar_t* title, i
     }
   }
   if (layoutOnly) {
-    std::cout << "{\"landscape\":" << (landscape ? "true" : "false")
+    output << "{\"landscape\":" << (landscape ? "true" : "false")
               << ",\"dpiX\":" << driverX << ",\"dpiY\":" << driverY
               << ",\"paperWidth\":" << paperWidth << ",\"paperHeight\":" << paperHeight
               << ",\"quality\":" << driver.Mode()->dmPrintQuality
@@ -411,7 +426,7 @@ int PrintPhoto(const wchar_t* name, const wchar_t* file, const wchar_t* title, i
     throw;
   }
   bitmap.UnlockBits(&pixels);
-  std::cout << "{\"jobId\":" << id << "}\n";
+  output << "{\"jobId\":" << id << "}\n";
   return 0;
 }
 
@@ -422,26 +437,215 @@ long long Number(const wchar_t* value, long long min, long long max) {
   return number;
 }
 
+using PrinterContext = std::unique_ptr<std::remove_pointer_t<HDC>, DeleteContext>;
+
+PrinterContext PickupContext(const wchar_t* name, Driver& driver, int width, int height, WORD code) {
+  auto* mode = driver.Mode();
+  mode->dmFields = (mode->dmFields | DM_PAPERSIZE | DM_ORIENTATION | DM_COPIES)
+      & ~(DM_PAPERLENGTH | DM_PAPERWIDTH | DM_FORMNAME);
+  mode->dmPaperSize = static_cast<short>(code);
+  if (code == DMPAPER_USER) {
+    mode->dmFields |= DM_PAPERLENGTH | DM_PAPERWIDTH;
+    mode->dmPaperWidth = static_cast<short>(std::lround(width / 100.0));
+    mode->dmPaperLength = static_cast<short>(std::lround(height / 100.0));
+  }
+  mode->dmOrientation = DMORIENT_PORTRAIT;
+  mode->dmCopies = 1;
+  if (mode->dmFields & DM_DUPLEX) mode->dmDuplex = DMDUP_SIMPLEX;
+  driver.Apply();
+  PrinterContext context(CreateDCW(L"WINSPOOL", name, nullptr, mode));
+  if (!context) return {};
+  const int dpiX = GetDeviceCaps(context.get(), LOGPIXELSX);
+  const int dpiY = GetDeviceCaps(context.get(), LOGPIXELSY);
+  constexpr double micronsPerInch = 25400.0;
+  constexpr double tolerance = 508.0;
+  if (dpiX <= 0 || dpiY <= 0 ||
+      std::abs(micronsPerInch * GetDeviceCaps(context.get(), PHYSICALWIDTH) / dpiX - width) > tolerance ||
+      std::abs(micronsPerInch * GetDeviceCaps(context.get(), PHYSICALHEIGHT) / dpiY - height) > tolerance) {
+    return {};
+  }
+  return context;
+}
+
+bool RegisterForm(const wchar_t* name, const wchar_t* label, int width, int height) {
+  HANDLE handle = nullptr;
+  PRINTER_DEFAULTSW access{nullptr, nullptr, PRINTER_ACCESS_ADMINISTER | PRINTER_ACCESS_USE};
+  if (!OpenPrinterW(const_cast<wchar_t*>(name), &handle, &access)) return false;
+  const Queue printer(handle);
+  FORM_INFO_1W form{FORM_PRINTER, const_cast<wchar_t*>(label), {width, height}, {0, 0, width, height}};
+  AddFormW(handle, 1, reinterpret_cast<BYTE*>(&form));
+  try {
+    const auto result = ReadSpooler("GetFormW", [&](BYTE* data, DWORD size, DWORD* needed) {
+      return GetFormW(handle, const_cast<wchar_t*>(label), 1, data, size, needed);
+    });
+    const auto& saved = *reinterpret_cast<const FORM_INFO_1W*>(result.data());
+    return saved.Size.cx == width && saved.Size.cy == height;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+struct WinRtApartment {
+  WinRtApartment() { winrt::init_apartment(winrt::apartment_type::multi_threaded); }
+  ~WinRtApartment() { winrt::uninit_apartment(); }
+};
+
+int PrintPickup(HDC context, const wchar_t* filename, const wchar_t* title,
+                int width, int height, bool& submissionAttempted) {
+  const WinRtApartment apartment;
+  using namespace winrt::Windows;
+  Data::Pdf::PdfDocument pdf{nullptr};
+  try {
+    const auto file = Storage::StorageFile::GetFileFromPathAsync(filename).get();
+    pdf = Data::Pdf::PdfDocument::LoadFromFileAsync(file).get();
+    const auto count = pdf.PageCount();
+    if (count == 0 || count > 500) return -1;
+    for (uint32_t index = 0; index < count; ++index) {
+      const auto page = pdf.GetPage(index);
+      const auto size = page.Size();
+      page.Close();
+      if (std::abs(size.Width * 25400.0 / 96 - width) > 254 ||
+          std::abs(size.Height * 25400.0 / 96 - height) > 254) return -1;
+    }
+  } catch (const winrt::hresult_error&) {
+    return -1;
+  }
+
+  const Imaging imaging;
+  const int paperWidth = GetDeviceCaps(context, PHYSICALWIDTH);
+  const int paperHeight = GetDeviceCaps(context, PHYSICALHEIGHT);
+  const int x = -GetDeviceCaps(context, PHYSICALOFFSETX);
+  const int y = -GetDeviceCaps(context, PHYSICALOFFSETY);
+  DOCINFOW document{};
+  document.cbSize = sizeof(document);
+  document.lpszDocName = title;
+  submissionAttempted = true;
+  const int id = StartDocW(context, &document);
+  if (id <= 0) WinError("StartDocW (pickup)");
+  try {
+    for (uint32_t index = 0; index < pdf.PageCount(); ++index) {
+      const auto page = pdf.GetPage(index);
+      const Storage::Streams::InMemoryRandomAccessStream rendered;
+      const Data::Pdf::PdfPageRenderOptions options;
+      options.DestinationWidth(static_cast<uint32_t>(std::lround(width * 600.0 / 25400)));
+      options.DestinationHeight(static_cast<uint32_t>(std::lround(height * 600.0 / 25400)));
+      page.RenderToStreamAsync(rendered, options).get();
+      page.Close();
+      const Storage::Streams::DataReader reader(rendered.GetInputStreamAt(0));
+      const auto size = rendered.Size();
+      if (size == 0 || size > 256 * 1024 * 1024) throw std::runtime_error("Invalid PDF page bitmap");
+      std::vector<BYTE> bytes(static_cast<size_t>(size));
+      if (reader.LoadAsync(static_cast<uint32_t>(size)).get() != size) {
+        throw std::runtime_error("Could not read the rendered PDF page");
+      }
+      reader.ReadBytes(bytes);
+      winrt::com_ptr<IStream> stream;
+      stream.attach(SHCreateMemStream(bytes.data(), static_cast<UINT>(bytes.size())));
+      if (!stream) throw std::runtime_error("Could not open the rendered PDF page");
+      Gdiplus::Image image(stream.get());
+      if (image.GetLastStatus() != Gdiplus::Ok) throw std::runtime_error("Invalid rendered PDF page");
+      if (StartPage(context) <= 0) WinError("StartPage (pickup)");
+      {
+        Gdiplus::Graphics graphics(context);
+        if (graphics.SetPageUnit(Gdiplus::UnitPixel) != Gdiplus::Ok ||
+            graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic) != Gdiplus::Ok ||
+            graphics.DrawImage(&image, x, y, paperWidth, paperHeight) != Gdiplus::Ok) {
+          throw std::runtime_error("Could not draw the rendered PDF page");
+        }
+      }
+      if (EndPage(context) <= 0) WinError("EndPage (pickup)");
+    }
+    if (EndDoc(context) <= 0) WinError("EndDoc (pickup)");
+  } catch (...) {
+    AbortDoc(context);
+    throw;
+  }
+  return id;
+}
+
+void Pickup(std::ostream& output, int argc, wchar_t** argv, bool& submissionAttempted) {
+  const std::wstring operation(argv[0]);
+  const bool print = operation == L"pickup-print";
+  const bool registerPaper = operation == L"pickup-register";
+  if (argc != (print ? 6 : registerPaper ? 5 : 4)) throw std::runtime_error("Invalid pickup arguments");
+  const auto* printer = argv[1];
+  const int width = static_cast<int>(Number(argv[2], 30000, 300000));
+  const int height = static_cast<int>(Number(argv[3], 30000, 400000));
+  Driver driver(printer);
+  const auto sizes = driver.Capabilities<POINT>(DC_PAPERSIZE);
+  const auto codes = driver.Capabilities<WORD>(DC_PAPERS);
+  PrinterContext context;
+  for (size_t i = 0; i < (std::min)(sizes.size(), codes.size()); ++i) {
+    if (codes[i] == DMPAPER_USER || std::abs(sizes[i].x * 100 - width) > 508 ||
+        std::abs(sizes[i].y * 100 - height) > 508) continue;
+    context = PickupContext(printer, driver, width, height, codes[i]);
+    if (context) break;
+  }
+  const bool listed = static_cast<bool>(context);
+  if (!listed) context = PickupContext(printer, driver, width, height, DMPAPER_USER);
+  if (!context) {
+    output << "{\"paper\":\"unsupported\"}";
+  } else if (print) {
+    const int id = PrintPickup(context.get(), argv[4], argv[5], width, height, submissionAttempted);
+    if (id > 0) output << "{\"jobId\":" << id << '}';
+    else output << "{\"invalidPdf\":true}";
+  } else {
+    const char* paper = listed ? "listed" :
+        registerPaper && RegisterForm(printer, argv[4], width, height) ? "registered" : "custom";
+    output << "{\"paper\":\"" << paper << "\"}";
+  }
+}
+
+void Preferences(std::ostream& output, const wchar_t* name) {
+  Driver driver(name);
+  driver.ShowPreferences();
+  output << "{\"opened\":true}";
+}
+
 }  // namespace
 
-int wmain(int argc, wchar_t** argv) {
+extern "C" __declspec(dllexport) void LvpaiFreePrintResult(char* result) noexcept {
+  delete[] result;
+}
+
+extern "C" __declspec(dllexport) char* LvpaiPrint(int argc, wchar_t** argv,
+                                                int* status) noexcept {
   bool submissionAttempted = false;
   try {
-    if (argc < 2) throw std::runtime_error("Missing print operation");
-    const std::wstring operation(argv[1]);
-    if (operation == L"list" && argc == 2) ListPrinters();
-    else if (operation == L"drivers" && argc == 2) ListPrinterDrivers();
-    else if (operation == L"status" && argc == 3) PrinterStatus(argv[2]);
-    else if (operation == L"capabilities" && argc == 3) PrintCapabilities(argv[2]);
-    else if (operation == L"cancel" && argc == 5) Cancel(argv[2], static_cast<DWORD>(Number(argv[3], 1, MAXDWORD)), argv[4]);
-    else if ((operation == L"print" || operation == L"layout") && argc == 8) {
-      return PrintPhoto(argv[2], argv[3], argv[4], static_cast<int>(Number(argv[5], 1, 32767)),
-                        static_cast<int>(Number(argv[6], 72, 1200)), Number(argv[7], 0, 1) == 1,
-                        operation == L"layout", submissionAttempted);
-    } else throw std::runtime_error("Invalid print operation or arguments");
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << error.what() << '\n';
-    return submissionAttempted ? 3 : 2;
+    std::ostringstream output;
+    try {
+      *status = 0;
+      if (argc < 1) throw std::runtime_error("Missing print operation");
+      const std::wstring operation(argv[0]);
+      if (operation == L"list" && argc == 1) ListPrinters(output);
+      else if (operation == L"drivers" && argc == 1) ListPrinterDrivers(output);
+      else if (operation == L"status" && argc == 2) PrinterStatus(output, argv[1]);
+      else if (operation == L"capabilities" && argc == 2) PrintCapabilities(output, argv[1]);
+      else if (operation == L"preferences" && argc == 2) Preferences(output, argv[1]);
+      else if (operation == L"pickup-print" || operation == L"pickup-check" ||
+               operation == L"pickup-register") Pickup(output, argc, argv, submissionAttempted);
+      else if (operation == L"cancel" && argc == 4) {
+        Cancel(output, argv[1], static_cast<DWORD>(Number(argv[2], 1, MAXDWORD)), argv[3]);
+      } else if ((operation == L"print" || operation == L"layout") && argc == 7) {
+        *status = PrintPhoto(output, argv[1], argv[2], argv[3],
+                             static_cast<int>(Number(argv[4], 1, 32767)),
+                             static_cast<int>(Number(argv[5], 72, 1200)),
+                             Number(argv[6], 0, 1) == 1,
+                             operation == L"layout", submissionAttempted);
+      } else throw std::runtime_error("Invalid print operation or arguments");
+    } catch (const winrt::hresult_error& error) {
+      *status = submissionAttempted ? 3 : 2;
+      output.str(Utf8(error.message().c_str()));
+    } catch (const std::exception& error) {
+      *status = submissionAttempted ? 3 : 2;
+      output.str(error.what());
+    }
+    const auto value = output.str();
+    auto result = std::make_unique<char[]>(value.size() + 1);
+    std::memcpy(result.get(), value.c_str(), value.size() + 1);
+    return result.release();
+  } catch (...) {
+    *status = submissionAttempted ? 3 : 2;
+    return nullptr;
   }
 }

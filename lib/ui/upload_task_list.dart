@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../auto_upload/folder_uploader.dart';
-import '../printing/job_query_time.dart';
+import '../workstation_time.dart';
 import 'app_dialogs.dart';
 import 'design.dart';
 import 'workstation_form_dialog.dart';
@@ -394,13 +394,16 @@ DateTime? _fileStamp(String? signature) {
   return DateTime.fromMicrosecondsSinceEpoch(micros, isUtc: true);
 }
 
-DateTime _beijing(DateTime stamp) => stamp.add(const Duration(hours: 8));
-String? _clock(DateTime? stamp) =>
-    stamp == null ? null : formatWallClock(_beijing(stamp)).split(' ').last;
+String? _clock(DateTime? stamp) => stamp == null
+    ? null
+    : formatWallClock(shanghaiWallClock(stamp)).substring(11);
 
 bool _sameTimeGroup(DateTime? stamp, DateTime? previous) {
   if (stamp == null || previous == null) return stamp == previous;
-  return DateUtils.isSameDay(_beijing(stamp), _beijing(previous)) &&
+  return DateUtils.isSameDay(
+        shanghaiWallClock(stamp),
+        shanghaiWallClock(previous),
+      ) &&
       stamp.difference(previous).abs() < const Duration(minutes: 1);
 }
 
@@ -541,7 +544,7 @@ class _TaskGroup extends StatelessWidget {
     final color = attention ? WorkstationStyle.warn : WorkstationStyle.accent;
     final wall = stamp == null
         ? null
-        : formatWallClock(_beijing(stamp!)).split(' ');
+        : formatWallClock(shanghaiWallClock(stamp!)).split(' ');
     Widget marker(bool wide) => Padding(
       padding: wide
           ? const EdgeInsets.only(top: 11, right: 8)

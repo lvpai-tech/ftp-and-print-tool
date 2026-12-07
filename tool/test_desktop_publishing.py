@@ -3,11 +3,36 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from package_release import write_release_info
+from package_release import windows_payload, write_release_info
 from publish_desktop_update import CHANNELS, package_metadata, upload_parts
 
 
 class DesktopPublishingTest(unittest.TestCase):
+    def test_windows_payload_contains_the_print_library_and_its_runtime(self):
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            release = root / 'build' / 'runner' / 'Release'
+            (release / 'print-runtime').mkdir(parents=True)
+            for name in ('lvpai_ftp_client.exe', 'lvpai_print_win32.dll',
+                         'lvpai_print_win32.exe', 'print-runtime/node.exe'):
+                (release / name).write_bytes(name.encode())
+            (release.parents[1] / 'CMakeCache.txt').write_text(
+                f'CMAKE_GENERATOR_INSTANCE:INTERNAL={root / "vs"}\n',
+                encoding='utf-8',
+            )
+            runtime = root / 'vs/VC/Redist/MSVC/14.44.0/x64/Microsoft.VC143.CRT'
+            runtime.mkdir(parents=True)
+            required = {'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'}
+            for name in required:
+                (runtime / name).write_bytes(name.encode())
+            payload = root / 'payload'
+            windows_payload(release, payload)
+            self.assertEqual({path.name for path in payload.iterdir()},
+                             required | {'lvpai_ftp_client.exe', 'lvpai_print_win32.dll'})
+            (runtime / 'vcruntime140_1.dll').unlink()
+            with self.assertRaisesRegex(RuntimeError, 'missing vcruntime140_1.dll'):
+                windows_payload(release, payload)
+
     def test_selected_channel_and_exact_build_bytes_match_on_both_platforms(self):
         with TemporaryDirectory() as scratch:
             directory = Path(scratch)

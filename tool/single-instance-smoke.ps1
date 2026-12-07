@@ -33,7 +33,7 @@ function Start-TestClient([string]$ConfigPath) {
     $info = [Diagnostics.ProcessStartInfo]::new($Executable)
     $info.WorkingDirectory = Split-Path -Parent $Executable
     $info.UseShellExecute = $false
-    # 未配置的打印服务只会创建测试锁，不访问业务服务或打印机。
+    # 窗口测试使用单独的打印配置。打印租约由 print_lease_smoke.dart 检查。
     $info.Environment['PRINT_AGENT_CONFIG'] = $ConfigPath
     $process = [Diagnostics.Process]::Start($info)
     $processes.Add($process)
@@ -42,16 +42,13 @@ function Start-TestClient([string]$ConfigPath) {
 
 $fixture = [IO.Directory]::CreateTempSubdirectory('zhenji-single-instance-')
 $config = Join-Path $fixture.FullName 'config.json'
-$lock = Join-Path $fixture.FullName '.runtime/print-desktop.lock'
 try {
     $primary = Start-TestClient $config
     Wait-ForCondition {
         $primary.Refresh()
-        $primary.MainWindowHandle -ne [IntPtr]::Zero -and
-            (Test-Path -LiteralPath $lock -PathType Leaf)
-    } '首次启动未出现窗口或未启动测试打印服务'
+        $primary.MainWindowHandle -ne [IntPtr]::Zero
+    } '首次启动未出现工作台窗口'
     $window = $primary.MainWindowHandle
-    $printOwner = Get-Content -LiteralPath $lock -TotalCount 1 -Encoding utf8
     if (-not [WorkstationSmokeWindow]::PostMessage($window, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)) {
         throw '无法向工作台发送关闭窗口消息'
     }
@@ -64,9 +61,7 @@ try {
     }
     if ($second.ExitCode -ne 0 -or $third.ExitCode -ne 0) { throw '重复启动未成功交给原窗口' }
     Wait-ForCondition { [WorkstationSmokeWindow]::IsWindowVisible($window) } '原窗口未从托盘恢复'
-    if ($primary.HasExited -or (Get-Content -LiteralPath $lock -TotalCount 1 -Encoding utf8) -ne $printOwner) {
-        throw '原客户端或原打印服务被替换'
-    }
+    if ($primary.HasExited) { throw '原客户端已退出' }
     # WM_SYSCOMMAND / SC_MINIMIZE
     if (-not [WorkstationSmokeWindow]::PostMessage($window, 0x0112, [UIntPtr]::new(0xF020), [IntPtr]::Zero)) {
         throw '无法向工作台发送最小化消息'
@@ -78,18 +73,20 @@ try {
 
     $primary.Kill()
     if (-not $primary.WaitForExit(10000)) { throw '无法结束受控客户端' }
-    Wait-ForCondition { -not (Test-Path -LiteralPath $lock -PathType Leaf) } '受控打印服务未在窗口进程退出后释放锁'
     $restart = Start-TestClient $config
     Wait-ForCondition {
         $restart.Refresh()
-        $restart.MainWindowHandle -ne [IntPtr]::Zero -and
-            (Test-Path -LiteralPath $lock -PathType Leaf)
+        $restart.MainWindowHandle -ne [IntPtr]::Zero
     } '原进程结束后无法重新启动工作台'
-    Write-Output '通过：重复启动恢复托盘中和最小化的原窗口，打印服务保持原进程，退出后可重新启动。'
+    Write-Output '通过：重复启动恢复托盘中和最小化的原窗口，退出后可重新启动。'
 } finally {
     foreach ($process in $processes) {
         if (-not $process.HasExited) { $process.Kill() }
         $process.WaitForExit()
         $process.Dispose()
+    }
+    $resolved = (Resolve-Path -LiteralPath $fixture.FullName).Path
+    if ($resolved -eq $fixture.FullName -and $fixture.Name -like 'zhenji-single-instance-*') {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
     }
 }

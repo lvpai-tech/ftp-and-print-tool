@@ -11,8 +11,6 @@ import sys
 import tempfile
 import zipfile
 
-from bundle_print_runtime import bundle, require_bundle
-
 # Keep a Windows subst drive in the path passed to Flutter and MSBuild.
 APP = pathlib.Path(__file__).absolute().parents[1]
 CHANNEL_APP_NAMES = {'local': '帧集快拍（本地版）', 'test': '帧集快拍（测试版）', 'prd': '帧集快拍'}
@@ -23,14 +21,14 @@ def run(*args):
                           capture_output=False)
 
 
-def windows_payload(release, payload, node, node_license):
+def windows_payload(release, payload):
     if not (release / 'lvpai_ftp_client.exe').is_file():
         raise RuntimeError('release EXE is missing')
-    if not (release / 'lvpai_print_win32.exe').is_file():
-        raise RuntimeError('Win32 print helper is missing')
+    if not (release / 'lvpai_print_win32.dll').is_file():
+        raise RuntimeError('Win32 print library is missing')
     for path in sorted(release.rglob('*')):
         relative = path.relative_to(release)
-        if relative.parts[0].casefold() == 'print-runtime':
+        if relative.parts[0].casefold() in ('print-runtime', 'lvpai_print_win32.exe'):
             continue
         if path.is_symlink():
             raise RuntimeError('unexpected symlink in Windows release')
@@ -38,7 +36,7 @@ def windows_payload(release, payload, node, node_license):
             target = payload / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target)
-    bundle(payload / 'print-runtime', node, node_license)
+    add_msvc_runtime(release, payload)
 
 
 def add_msvc_runtime(release, payload):
@@ -53,6 +51,9 @@ def add_msvc_runtime(release, payload):
     if not runtimes:
         raise RuntimeError(f'No redistributable x64 Visual C++ runtime found under {redist}')
     runtime = max(runtimes, key=lambda file: tuple(map(int, file.parents[2].name.split('.'))))
+    for name in ('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'):
+        if not runtime.with_name(name).is_file():
+            raise RuntimeError(f'Visual C++ runtime is missing {name} under {runtime.parent}')
     for dll in runtime.parent.glob('*.dll'):
         shutil.copy2(dll, payload / dll.name)
 
@@ -74,8 +75,6 @@ def main():
                         choices=['windows-x64', 'macos-arm64', 'macos-x64'])
     parser.add_argument('--channel', required=True, choices=['local', 'test', 'prd'])
     parser.add_argument('--flutter', default='flutter')
-    parser.add_argument('--node', help='Windows: path to x64 Node executable (defaults to PATH)')
-    parser.add_argument('--node-license', help='Windows: path to the corresponding Node LICENSE')
     parser.add_argument('--iscc', type=pathlib.Path, help='Windows: Inno Setup ISCC.exe, also emit Setup.exe')
     parser.add_argument('--windows-sign-tool', type=pathlib.Path, help='Windows: signtool.exe')
     parser.add_argument('--windows-sign-thumbprint', help='Windows: certificate in CurrentUser/My')
@@ -121,16 +120,15 @@ def main():
                 f'--dart-define=LVPAI_WINDOWS_AUTO_UPDATE={str(signing).lower()}')
             release = APP / 'build/windows/x64/runner/Release'
             payload = staging / 'payload'
-            windows_payload(release, payload, args.node, args.node_license)
+            windows_payload(release, payload)
             if signing:
                 sign_windows(args, payload / 'lvpai_ftp_client.exe')
-                sign_windows(args, payload / 'lvpai_print_win32.exe')
+                sign_windows(args, payload / 'lvpai_print_win32.dll')
             with zipfile.ZipFile(package, 'w', zipfile.ZIP_DEFLATED) as archive:
                 for path in sorted(payload.rglob('*')):
                     if path.is_file():
                         archive.write(path, path.relative_to(payload).as_posix())
             if setup:
-                add_msvc_runtime(release, payload)
                 run(args.iscc.resolve(), f'/O{staging}', f'/F{setup.stem}',
                     f'/DPayloadDir={payload}', f'/DAppVersion={version}+{code}',
                     f'/DWorkstation={CHANNEL_APP_NAMES[args.channel]}',
@@ -158,11 +156,9 @@ def main():
             if 'Authority=Developer ID Application:' not in signature.stderr or 'runtime' not in signature.stderr:
                 raise RuntimeError('app must have Developer ID Application signature and hardened runtime')
             arch = 'arm64' if args.platform == 'macos-arm64' else 'x86_64'
-            runtime = app / 'Contents/Resources/print-runtime'
-            require_bundle(runtime, windows=False)
-            run('codesign', '--verify', '--strict', runtime / 'node')
+            if (app / 'Contents/Resources/print-runtime').exists():
+                raise RuntimeError('obsolete print runtime in the app bundle')
             run('lipo', '-verify_arch', arch, app / 'Contents/MacOS' / info['CFBundleExecutable'])
-            run('lipo', '-verify_arch', arch, runtime / 'node')
             content = staging / 'image'
             content.mkdir()
             shutil.copytree(app, content / f'{display_name}.app', symlinks=True)

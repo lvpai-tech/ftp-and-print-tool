@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lvpai_ftp_client/printing/app.dart';
-import 'package:lvpai_ftp_client/printing/job_query_time.dart';
 import 'package:lvpai_ftp_client/printing/ui/date_time_range_field.dart';
+import 'package:lvpai_ftp_client/workstation_time.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'printing_workstation_test.dart';
@@ -18,6 +18,38 @@ void main() {
     );
   });
 
+  test('带偏移的时间点跨日转换，拍摄墙钟保留相机钟点', () {
+    final instant = DateTime.parse('2026-11-30T23:50:00+01:00');
+    expect(formatWallClock(shanghaiWallClock(instant)), '2026-12-01 06:50:00');
+    expect(shanghaiWallClock(instant.toLocal()), shanghaiWallClock(instant));
+    expect(
+      parseCameraWallClock('2026-03-08T02:30:00'),
+      DateTime.utc(2026, 3, 8, 2, 30),
+    );
+  });
+
+  testWidgets('日期范围在北京时间跨月时打开当月', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: JobCreatedRangeField(
+            now: DateTime.utc(2026, 11, 30, 16, 30),
+            value: null,
+            onChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('开始时间 至 结束时间'));
+    await tester.pumpAndSettle();
+    expect(find.text('2026年12月'), findsOneWidget);
+    expect(find.text('2027年1月'), findsOneWidget);
+  });
+
   testWidgets('确定后交出开始和结束的日期与时分秒', (tester) async {
     tester.view.physicalSize = const Size(900, 760);
     tester.view.devicePixelRatio = 1;
@@ -31,7 +63,7 @@ void main() {
             initial: null,
             firstDate: DateTime(2024),
             lastDate: DateTime(2027, 6),
-            now: DateTime(2026, 11, 21, 15),
+            now: DateTime.utc(2026, 11, 21, 15),
             onConfirm: (range) => picked = range,
             onClear: () {},
           ),
@@ -72,8 +104,8 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('created-range-confirm')));
     await tester.pump();
-    expect(picked?.start, DateTime(2026, 11, 10, 9, 30));
-    expect(picked?.end, DateTime(2026, 11, 21, 18, 59, 45));
+    expect(picked?.start, DateTime.utc(2026, 11, 10, 9, 30));
+    expect(picked?.end, DateTime.utc(2026, 11, 21, 18, 59, 45));
 
     await tester.enterText(
       find.byKey(const ValueKey('created-range-right-hour')),
@@ -96,7 +128,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final bridge = ControlledBridge();
-    final now = DateTime.now();
+    final now = shanghaiWallClock(DateTime.now());
     await tester.pumpWidget(MaterialApp(home: Workstation(bridge: bridge)));
     await tester.pumpAndSettle();
 

@@ -2,11 +2,11 @@
 
 独立 Flutter 应用，共用 Windows / macOS / iOS 的 Dart 上传队列；苹果端包含原生目录授权代码，待 Mac 编译及真机验收。
 
-公开仓可用 GitHub Actions 打 **macOS 个人跨机包**：仓库 Actions 页手动运行 `Build macOS`，下载 Artifact `lvpai-ftp-macos-personal`。解压后双击「打开旅派客户端.command」；其他 Mac 首次需右键打开或「仍要打开」。包内含临时签名的 `.app`、随包 `print-runtime`（Node + 打印内核）与说明。正式对外分发仍须按 [RELEASING.md](RELEASING.md) 签名与公证，不能把本个人包当公证安装包。
+公开仓可用 GitHub Actions 打 **macOS 个人跨机包**：仓库 Actions 页手动运行 `Build macOS`，下载 Artifact `lvpai-ftp-macos-personal`。解压后双击「打开旅派客户端.command」；其他 Mac 首次需右键打开或「仍要打开」。包内含临时签名的 `.app`与说明。正式对外分发仍须按 [RELEASING.md](RELEASING.md) 签名与公证，不能把本个人包当公证安装包。
 
 同一工作流生成 Apple 芯片个人 DMG，挂载后将应用拖入「应用程序」。需要 CDN 下载链接时，按发布手册将已有产物分块上传到 COS。 [macOS 内测 DMG 的 COS 存档](RELEASING.md#macos-内测-dmg-的-cos-存档)
 
-Windows 和 macOS 打印使用本仓的 [Node 打印内核](print-runtime/README.md)。
+Windows 和 macOS 的 Dart 打印内核随工作台启动。Windows 在工作台进程内调用 Win32 打印库，macOS 连接系统 CUPS。
 
 拷到 Mac 后的完整运行、签名和测试步骤见 [APPLE_TESTING.md](APPLE_TESTING.md)。
 
@@ -42,11 +42,30 @@ Windows 和 macOS 工作台首页提供「上传照片」与「打印照片」�
 完整包包含EXE、Flutter引擎、插件DLL和data；SDK、编译器、源码、测试与业务照片不打进发布包。
 这是该版本构建实测，并非后续版本的体积保证。
 
+### 工作台时间
+
+打印工单、生成进度、打印机读数、打印记录、机位入库和照片收图均按北京时间显示。业务日期筛选也按北京时间选取，接口边界带 `+08:00`。新增界面从 ISO 时间点或 Unix 时间戳取值时，统一使用 [workstation_time.dart](lib/workstation_time.dart) 转显示字段。持久化、排序、签名过期判断和机器诊断文件使用原始时间点。
+
+照片批次接口以无偏移的 `shotAt` 返回拍摄钟点，切分预览按原钟点展示。收图时间 `receivedAt` 按它的时区偏移换算到北京时间。
+
 ## 桌面打印工作台
 
 在打印页「景区密钥档案 → 添加景区」输入从旅派运营后台获取的工作台打印密钥，再激活对应档案。每个档案只拉取该密钥授权的景区任务，各景区共用「打印设置」中选定的 6 寸照片打印机。打印中或自动打印开启时无法切换景区。
 
-打印页通过 `print-runtime/src/flutter-bridge.cjs` 启动打印内核。开发联调和测试见[打印内核说明](print-runtime/README.md)，打包见[发布手册](RELEASING.md)。景区档案名称应取自该档案密钥的服务端鉴权结果，验证两把景区密钥时分别检查显示名称与待打印列表。
+打印运行、设备配置和逐张恢复由 [Dart 内核](lib/printing/native/print_runtime.dart)管理，打包见[发布手册](RELEASING.md)。景区档案名称应取自该档案密钥的服务端鉴权结果，验证两把景区密钥时分别检查显示名称与待打印列表。
+
+### 打印开发与排障
+
+| 改动 | 入口 |
+| --- | --- |
+| 页面、工作台启停与只读状态 | [print_bridge.dart](lib/printing/print_bridge.dart) |
+| 领单、逐张恢复、送打结果回写 | [print_execution.dart](lib/printing/native/print_execution.dart) |
+| 平台纸型、打印状态、送打和取消 | [print_devices.dart](lib/printing/native/print_devices.dart)、[Windows FFI](lib/printing/native/windows_printing.dart)、[macOS CUPS](lib/printing/native/cups.dart) |
+| 配置、恢复文件和本机打印租约 | [print_store.dart](lib/printing/native/print_store.dart) |
+
+先写入待核对记录，再调用系统送打。系统返回作业编号后更新记录，用原作业编号和文档名核对状态。遇到已送打但结果未知的作业，保留记录走核对流程。平台差异集中在设备适配器，通过系统打印 API 扩展功能。
+
+修改打印后运行 `flutter analyze --no-pub`、`flutter test --no-pub` 和 `dart --packages=.dart_tool/package_config.json tool/print_lease_smoke.dart`。前两项走常规 Flutter 检查，租约冒烟覆盖同进程热重启模型和受控强退。涉及 Win32 或 CUPS 纸型、出纸状态时，在对应平台用真实队列补验。托盘窗口单实例可在隔离 Windows 会话运行 [single-instance-smoke.ps1](tool/single-instance-smoke.ps1)。
 
 在首页「更多操作 → 打印取片码 → 排版设置」可自定义纸张宽与长，默认 80 × 120 mm。画布支持拖动太阳码、条形码和编号，也可输入坐标和尺寸，或对选中的元素点击「左右居中」。预览的太阳码来自[微信官方小程序示例](https://github.com/wechat-miniprogram/miniprogram-demo)。工作台生成的新 PDF 和试打样张只打印太阳码、条形码和编号。旧批次沿用各自纸型及卡面。排版按本机的服务地址、人员及景区保存。「试打一张」使用当前草稿，无需生成取片码批次。
 
@@ -102,13 +121,13 @@ macOS 和 iPad 为每个自选目录保存独立安全书签。已有机位可�
 
 ## Windows 开发
 
-使用 PowerShell 7、Flutter、已加入 `PATH` 的 Node.js 22 和 Visual Studio 的 Desktop development with C++ 工作负载。先从系统托盘退出已运行的工作台，再在本目录启动源码调试。
+使用 PowerShell 7、Flutter 和 Visual Studio 的 Desktop development with C++ 工作负载。先从系统托盘退出已运行的工作台，再在本目录启动源码调试。
 
 ```powershell
 .\run-windows.ps1
 ```
 
-脚本从 `PATH` 或 `%USERPROFILE%\develop\flutter` 查找 Flutter，也可用 `-Flutter` 指定 `flutter.bat`。保存 Dart 修改后，在运行终端按 `r` 热重载，修改入口或初始化逻辑后按 `R` 热重启。修改 Windows 原生代码、依赖或 Node 打印内核后，按 `q` 退出并重跑命令。
+脚本从 `PATH` 或 `%USERPROFILE%\develop\flutter` 查找 Flutter，也可用 `-Flutter` 指定 `flutter.bat`。保存 Dart 修改后，在运行终端按 `r` 热重载，修改入口或初始化逻辑后按 `R` 热重启。修改 Windows 原生代码、或依赖后，按 `q` 退出并重跑命令。
 
 启动前在终端显示 Epson L8050 专用驱动和打印队列状态。加 `-WhatIf` 可检查状态而无需启动 Flutter。驱动安装入口在工作台 `Setup.exe`。爱普生的「软件更新」弹窗可在其窗口内选择自动检查方式。
 

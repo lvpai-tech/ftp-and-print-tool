@@ -50,6 +50,9 @@ extension _PrintExecution on NativePrintRuntime {
   }
 
   String _requirePrinter([String? name]) {
+    if (_config['legacyExternalCommands'] == true) {
+      throw StateError(NativePrintDevices.legacyCommandError);
+    }
     final printer = name ?? _printer;
     if (printer.isEmpty) throw StateError('请先在打印设置中选择并保存本机打印机');
     return printer;
@@ -89,7 +92,7 @@ extension _PrintExecution on NativePrintRuntime {
     bool confirm = false,
     bool idle = false,
   }) async {
-    if (config['statusCommand'] == null) {
+    if (config['printerStatusAvailable'] != true) {
       if (idle) throw StateError('自动派单需要可用的打印机状态检查');
       return null;
     }
@@ -735,7 +738,7 @@ extension _PrintExecution on NativePrintRuntime {
           }
           bool verified;
           try {
-            if (config['statusCommand'] != null) {
+            if (config['printerStatusAvailable'] == true) {
               final currentSheets = _sheets(record);
               var next = index + 1;
               while (next < currentSheets.length &&
@@ -758,7 +761,7 @@ extension _PrintExecution on NativePrintRuntime {
             verified = await _watch(config, printer, name, spool, ignorePaper);
           } catch (error) {
             try {
-              await devices.cancel(config, printer, name, spool);
+              await devices.cancel(printer, name, spool);
             } catch (_) {}
             throw StateError('$error。请核对纸面和系统队列');
           }
@@ -822,10 +825,8 @@ extension _PrintExecution on NativePrintRuntime {
     int? spool,
     bool ignorePaper,
   ) async {
-    if (config['statusCommand'] == null) return false;
-    final mac = (config['command'] as List).any(
-      (part) => '$part'.endsWith('/print-image-mac.sh'),
-    );
+    if (config['printerStatusAvailable'] != true) return false;
+    final mac = Platform.isMacOS;
     final clock = Stopwatch()..start();
     final max = config['printerWatchMaxMs'] as int;
     final settle = config['printerSheetSettleMs'] as int;
@@ -921,8 +922,11 @@ extension _PrintExecution on NativePrintRuntime {
   }
 
   void _setAuto(bool enabled) {
+    if (enabled && _config['legacyExternalCommands'] == true) {
+      throw StateError(NativePrintDevices.legacyCommandError);
+    }
     if (enabled &&
-        (_config['statusCommand'] == null ||
+        (_config['printerStatusAvailable'] != true ||
             !_devices.any((row) => row['autoPrint'] == true))) {
       throw StateError('请先启用至少一台自动派单且可检查状态的打印机');
     }

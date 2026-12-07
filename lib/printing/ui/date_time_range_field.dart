@@ -3,7 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../ui/design.dart';
-import '../job_query_time.dart';
+import '../../workstation_time.dart';
 
 /// 打印任务创建时间范围。点开后在按钮下方弹出双月历，左右分别选开始、结束的日期和时分秒。
 class JobCreatedRangeField extends StatefulWidget {
@@ -19,7 +19,7 @@ class JobCreatedRangeField extends StatefulWidget {
   final ValueChanged<DateTimeRange?> onChanged;
   final bool enabled;
 
-  /// 测试注入的当前时间。缺省为打开面板时的本机时间。
+  /// 测试可注入当前时间点，日历按它对应的北京时间展开。
   final DateTime? now;
 
   @override
@@ -144,7 +144,7 @@ class _JobCreatedRangeFieldState extends State<JobCreatedRangeField> {
       final estimated = stacked ? 680.0 : 420.0;
       above = below < estimated && origin.dy > below;
     }
-    final now = widget.now ?? DateTime.now();
+    final now = shanghaiWallClock(widget.now ?? DateTime.now());
     return Stack(
       children: [
         Positioned.fill(
@@ -167,7 +167,7 @@ class _JobCreatedRangeFieldState extends State<JobCreatedRangeField> {
               child: DateTimeRangePanel(
                 key: ValueKey(_session),
                 initial: widget.value,
-                firstDate: DateTime(2024),
+                firstDate: DateTime.utc(2024),
                 lastDate: now.add(const Duration(days: 1)),
                 now: now,
                 onConfirm: (range) {
@@ -238,7 +238,7 @@ class _DateTimeRangePanelState extends State<DateTimeRangePanel> {
     _endMinute = TextEditingController(text: _two(end?.minute ?? 59));
     _endSecond = TextEditingController(text: _two(end?.second ?? 59));
     final anchor = _startDay ?? widget.now;
-    _leftMonth = DateTime(anchor.year, anchor.month);
+    _leftMonth = DateTime.utc(anchor.year, anchor.month);
   }
 
   @override
@@ -252,12 +252,16 @@ class _DateTimeRangePanelState extends State<DateTimeRangePanel> {
     super.dispose();
   }
 
-  DateTime get _rightMonth => DateTime(_leftMonth.year, _leftMonth.month + 1);
+  DateTime get _rightMonth =>
+      DateTime.utc(_leftMonth.year, _leftMonth.month + 1);
 
   void _shift(int months) {
-    final next = DateTime(_leftMonth.year, _leftMonth.month + months);
-    final earliest = DateTime(widget.firstDate.year, widget.firstDate.month);
-    final latest = DateTime(widget.lastDate.year, widget.lastDate.month);
+    final next = DateTime.utc(_leftMonth.year, _leftMonth.month + months);
+    final earliest = DateTime.utc(
+      widget.firstDate.year,
+      widget.firstDate.month,
+    );
+    final latest = DateTime.utc(widget.lastDate.year, widget.lastDate.month);
     if (next.isBefore(earliest) || next.isAfter(latest)) return;
     setState(() => _leftMonth = next);
   }
@@ -293,7 +297,7 @@ class _DateTimeRangePanelState extends State<DateTimeRangePanel> {
       setState(() => _error = '请填写有效的时分秒');
       return;
     }
-    final start = DateTime(
+    final start = DateTime.utc(
       _startDay!.year,
       _startDay!.month,
       _startDay!.day,
@@ -301,7 +305,7 @@ class _DateTimeRangePanelState extends State<DateTimeRangePanel> {
       startClock.$2,
       startClock.$3,
     );
-    final end = DateTime(
+    final end = DateTime.utc(
       _endDay!.year,
       _endDay!.month,
       _endDay!.day,
@@ -330,10 +334,9 @@ class _DateTimeRangePanelState extends State<DateTimeRangePanel> {
             month: _leftMonth,
             showPrevious: true,
             showNext: false,
-            canRetreat: !DateTime(_leftMonth.year, _leftMonth.month)
-                .isAtSameMomentAs(
-                  DateTime(widget.firstDate.year, widget.firstDate.month),
-                ),
+            canRetreat:
+                _leftMonth !=
+                DateTime.utc(widget.firstDate.year, widget.firstDate.month),
             canAdvance: false,
             onRetreat: () => _shift(-1),
             onAdvance: () {},
@@ -355,10 +358,9 @@ class _DateTimeRangePanelState extends State<DateTimeRangePanel> {
             showPrevious: false,
             showNext: true,
             canRetreat: false,
-            canAdvance: !DateTime(_leftMonth.year, _leftMonth.month)
-                .isAtSameMomentAs(
-                  DateTime(widget.lastDate.year, widget.lastDate.month),
-                ),
+            canAdvance:
+                _leftMonth !=
+                DateTime.utc(widget.lastDate.year, widget.lastDate.month),
             onRetreat: () {},
             onAdvance: () => _shift(1),
             startDay: _startDay,
@@ -835,17 +837,14 @@ class _ClockColon extends StatelessWidget {
 }
 
 List<DateTime> _monthCells(DateTime month) {
-  final first = DateTime(month.year, month.month);
+  final first = DateTime.utc(month.year, month.month);
   final lead = first.weekday % 7;
   final start = first.subtract(Duration(days: lead));
-  return List.generate(
-    42,
-    (index) => DateTime(start.year, start.month, start.day + index),
-  );
+  return List.generate(42, (index) => start.add(Duration(days: index)));
 }
 
 DateTime? _dateOnly(DateTime? value) =>
-    value == null ? null : DateTime(value.year, value.month, value.day);
+    value == null ? null : DateTime.utc(value.year, value.month, value.day);
 
 String _two(int value) => value.toString().padLeft(2, '0');
 

@@ -12,7 +12,7 @@ import '../../ui/design.dart';
 import '../../ui/dropdown_field.dart';
 import '../../ui/workstation_form_dialog.dart';
 import '../../workstation_result_error.dart';
-import '../job_query_time.dart';
+import '../../workstation_time.dart';
 import '../print_bridge.dart';
 import 'photo_batch_split_dialog.dart';
 
@@ -1516,10 +1516,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     }
   }
 
-  DateTime? _shotAt(Json photo) {
-    final value = photo['shotAt'];
-    return value is String ? DateTime.tryParse(value) : null;
-  }
+  DateTime? _shotAt(Json photo) => parseCameraWallClock(photo['shotAt']);
 
   Future<void> _runPhotoAction(_PhotoAction action, _Dragged item) async {
     final photo = item.photo;
@@ -2303,7 +2300,7 @@ typedef _SelectedGroup = ({Json batch, List<Json> photos});
 typedef _Dragged = ({Json photo, Json batch});
 
 DateTime _shanghaiToday() {
-  final wall = DateTime.now().toUtc().add(const Duration(hours: 8));
+  final wall = shanghaiWallClock(DateTime.now());
   return DateTime.utc(wall.year, wall.month, wall.day);
 }
 
@@ -2331,8 +2328,7 @@ String _label(Json batch) => switch (batch['cardTail']) {
 };
 DateTime _received(Json row) =>
     DateTime.parse(row['receivedAt'] as String).toUtc();
-String _wall(Json row) =>
-    formatWallClock(_received(row).add(const Duration(hours: 8)));
+String _wall(Json row) => formatWallClock(shanghaiWallClock(_received(row)));
 String _time(Json row) => _wall(row).substring(11);
 String _gap(int seconds) {
   final hours = seconds ~/ 3600;

@@ -17,12 +17,11 @@ class SettingsPanel extends StatefulWidget {
     required this.perform,
     this.embedded = false,
     this.showChecks = false,
-    this.engineOnly = false,
     this.session,
   });
   final PrintBridge bridge;
   final Perform perform;
-  final bool embedded, showChecks, engineOnly;
+  final bool embedded, showChecks;
   final WorkstationSession? session;
   @override
   State<SettingsPanel> createState() => _SettingsPanelState();
@@ -387,44 +386,9 @@ class _SettingsPanelState extends State<SettingsPanel> {
     );
   }
 
-  Widget _engineSwitch(BuildContext context) => SwitchListTile(
-    key: const ValueKey('print-engine-switch'),
-    contentPadding: EdgeInsets.zero,
-    title: const Text('使用 Node 打印内核'),
-    subtitle: Text(
-      widget.bridge.useNodeEngine == widget.bridge.useNodeOnRestart
-          ? widget.bridge.useNodeEngine
-                ? '当前使用 Node。关闭后重启，切换到 Dart。'
-                : '当前使用 Dart。开启后重启，切回 Node。'
-          : widget.bridge.useNodeOnRestart
-          ? '已保存。完全退出工作台后重新打开，将使用 Node 内核。'
-          : '已保存。完全退出工作台后重新打开，将使用 Dart 内核。',
-    ),
-    value: widget.bridge.useNodeOnRestart,
-    onChanged: !widget.bridge.canChangeEngine
-        ? null
-        : (value) async {
-            try {
-              await widget.bridge.saveEnginePreference(value);
-            } catch (error) {
-              if (!context.mounted) return;
-              await showAppMessage(
-                context,
-                title: '保存打印内核失败',
-                message: appErrorMessage(error),
-              );
-            }
-          },
-  );
-
   @override
   Widget build(BuildContext context) => widget.showChecks
       ? _checks()
-      : widget.engineOnly
-      ? ListView(
-          padding: const EdgeInsets.all(16),
-          children: [_engineSwitch(context)],
-        )
       : ListView(
           padding: EdgeInsets.all(widget.embedded ? 16 : 32),
           children: [
@@ -437,8 +401,18 @@ class _SettingsPanelState extends State<SettingsPanel> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (widget.bridge.canConfigureEngine)
-                      _engineSwitch(context),
+                    if (widget.bridge.config['legacyExternalCommands'] == true)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton(
+                          onPressed: widget.bridge.busy
+                              ? null
+                              : () => widget.perform('saveConfig', [
+                                  {'useSystemPrinting': true},
+                                ]),
+                          child: const Text('将旧版自定义命令切换到系统打印'),
+                        ),
+                      ),
                     if (!widget.embedded) ...[
                       const Text(
                         '景区档案',
@@ -753,7 +727,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
 
   Widget _checks() {
     final bridge = widget.bridge;
-    final supported = bridge.config['statusCommand'] != null;
+    final supported = bridge.config['printerStatusAvailable'] == true;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [

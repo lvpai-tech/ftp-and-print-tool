@@ -59,6 +59,20 @@ Name: "zenpert4t530"; Description: "安装取片码打印驱动（Zenpert 4T530�
 ; Only staged program files. AppData and the user's photo folder are outside the payload.
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+Type: files; Name: "{app}\lvpai_print_win32.exe"
+Type: files; Name: "{app}\print-runtime\node.exe"
+Type: files; Name: "{app}\print-runtime\NODE-LICENSE.txt"
+Type: files; Name: "{app}\print-runtime\config.example.json"
+Type: files; Name: "{app}\print-runtime\src\*.js"
+Type: files; Name: "{app}\print-runtime\src\*.cjs"
+Type: files; Name: "{app}\print-runtime\scripts\print-image.ps1"
+Type: files; Name: "{app}\print-runtime\scripts\printer-status.ps1"
+Type: files; Name: "{app}\print-runtime\scripts\print-pickup-card.ps1"
+Type: dirifempty; Name: "{app}\print-runtime\src"
+Type: dirifempty; Name: "{app}\print-runtime\scripts"
+Type: dirifempty; Name: "{app}\print-runtime"
+
 [Icons]
 Name: "{group}\{#Workstation}"; Filename: "{app}\{#WorkstationExe}"; WorkingDir: "{app}"
 Name: "{group}\{#Workstation}（图形兼容模式）"; Filename: "{app}\{#WorkstationExe}"; Parameters: "--graphics-compatibility"; WorkingDir: "{app}"

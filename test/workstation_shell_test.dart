@@ -28,6 +28,7 @@ Future<void> open(WidgetTester tester, String key) async {
 class WorkstationBridge extends ControlledBridge {
   static const printer = '隔离测试打印机';
   static const alternatePrinter = '备用测试打印机';
+  int shutdownCount = 0;
 
   WorkstationBridge({bool needsPrinterSelection = false}) {
     snapshot['config']['printer'] = needsPrinterSelection ? '' : printer;
@@ -37,6 +38,12 @@ class WorkstationBridge extends ControlledBridge {
   void setPrinting(bool printing) {
     snapshot['state'] = {...state, 'printBusy': printing};
     notifyListeners();
+  }
+
+  @override
+  Future<void> shutdown() async {
+    await super.shutdown();
+    shutdownCount++;
   }
 
   @override
@@ -451,7 +458,7 @@ void main() {
     await lifecycle.onTrayMenuItemClick(exit);
     await tester.pumpAndSettle();
     expect(dialog, findsOneWidget);
-    expect(bridge.calls, isNot(contains('shutdown')));
+    expect(bridge.shutdownCount, 0);
     expect(nativeCalls, isNot(contains('window:destroy')));
 
     await tester.tap(find.text('知道了'));
@@ -463,6 +470,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('退出失败'), findsOneWidget);
     expect(find.textContaining('托盘暂时无法关闭'), findsOneWidget);
+    expect(bridge.shutdownCount, 1);
     expect(nativeCalls, isNot(contains('window:destroy')));
     await tester.tap(find.text('知道了'));
     await tester.pumpAndSettle();
@@ -470,7 +478,7 @@ void main() {
 
     trayDestroyFails = false;
     await lifecycle.onTrayMenuItemClick(exit);
-    expect(bridge.calls, contains('shutdown'));
+    expect(bridge.shutdownCount, 2);
     expect(nativeCalls.sublist(nativeCalls.length - 2), [
       'tray:destroy',
       'window:destroy',
@@ -530,7 +538,7 @@ void main() {
     await tester.tap(find.text('知道了'));
     await tester.pumpAndSettle();
     expect(session.transferActive, isTrue);
-    expect(bridge.calls, isNot(contains('shutdown')));
+    expect(bridge.shutdownCount, 0);
     await open(tester, 'open-upload');
     expect(uninstall, findsNothing);
   }, skip: !Platform.isWindows);
