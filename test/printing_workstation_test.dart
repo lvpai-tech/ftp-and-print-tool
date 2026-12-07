@@ -248,6 +248,8 @@ class OfflineTrialBridge extends ControlledBridge {
     setStatus('offline');
   }
 
+  Completer<Json>? trialResult;
+
   void setStatus(String status) {
     snapshot['state'] = {
       ...state,
@@ -262,6 +264,8 @@ class OfflineTrialBridge extends ControlledBridge {
   Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
     if (method == 'trialPrintItem') {
       calls.add(method);
+      final pending = trialResult;
+      if (pending != null) return pending.future;
       return printerStates.single['status'] == 'ready'
           ? {'skipped': false}
           : {'offlinePrinter': 'Epson', 'message': '打印机未就绪：Epson（离线）'};
@@ -312,6 +316,27 @@ Future<void> openCurrentPrintLocation(WidgetTester tester) async {
   await tester.pumpAndSettle();
   await tester.tap(find.byKey(const ValueKey('print-location-default')));
   await tester.pumpAndSettle();
+}
+
+void testWidgetsWithThumbnailDownloads(
+  String description,
+  Future<void> Function(WidgetTester tester, List<Uri> downloads) callback,
+) {
+  testWidgets(description, (tester) async {
+    final downloads = <Uri>[];
+    final client = MockClient((request) async {
+      expect(request.url.host, 'preview.example.test');
+      downloads.add(request.url);
+      return http.Response.bytes(
+        base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNwaDgAAAKEAYEml6crAAAAAElFTkSuQmCC',
+        ),
+        200,
+        headers: {'content-type': 'image/png'},
+      );
+    });
+    await http.runWithClient(() => callback(tester, downloads), () => client);
+  });
 }
 
 void main() {
@@ -466,7 +491,10 @@ void main() {
     expect(selection['reprintRequestId'], matches(RegExp(r'^[0-9a-f-]{36}$')));
   });
 
-  testWidgets('试印离线弹窗可只读重检，恢复后由用户重新试印', (tester) async {
+  testWidgetsWithThumbnailDownloads('试印离线弹窗可只读重检，恢复后由用户重新试印', (
+    tester,
+    _,
+  ) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -503,6 +531,38 @@ void main() {
       bridge.calls.where((method) => method == 'trialPrintItem'),
       hasLength(2),
     );
+    expect(find.textContaining('试打印命令已受理'), findsOneWidget);
+  });
+
+  testWidgetsWithThumbnailDownloads('试印未完成时关闭预览，工作台仍会显示受理结果', (
+    tester,
+    _,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final pending = Completer<Json>();
+    final bridge = OfflineTrialBridge()..trialResult = pending;
+    addTearDown(bridge.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Workstation(bridge: bridge, embedded: true, onBack: () {}),
+      ),
+    );
+    await openCurrentPrintLocation(tester);
+    await tester.tap(find.byTooltip('查看照片'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('试打印当前张（实际出纸）'));
+    await tester.pump();
+    expect(find.text('正在试打印…'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭预览'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byTooltip('关闭预览'), findsNothing);
+
+    pending.complete({'skipped': false});
+    await tester.pumpAndSettle();
     expect(find.textContaining('试打印命令已受理'), findsOneWidget);
   });
 
@@ -692,7 +752,10 @@ void main() {
     (768.0, true),
     (1280.0, true),
   ]) {
-    testWidgets('生成中在宽度 $width 显示只读取片单并支持刷新', (tester) async {
+    testWidgetsWithThumbnailDownloads('生成中在宽度 $width 显示只读取片单并支持刷新', (
+      tester,
+      _,
+    ) async {
       tester.view.physicalSize = Size(width, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -1204,7 +1267,10 @@ void main() {
     expect(bridge.calls, isNot(contains('autoPrint')));
   });
 
-  testWidgets('勾选后原位显示批量操作，缩略图可直接打开预览', (tester) async {
+  testWidgetsWithThumbnailDownloads('勾选后原位显示批量操作，缩略图可直接打开预览', (
+    tester,
+    _,
+  ) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);

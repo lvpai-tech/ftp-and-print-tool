@@ -6,6 +6,8 @@ import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
+import 'windows_spooler.dart';
+
 final class WindowsPrintFailure extends StateError {
   WindowsPrintFailure(super.message, {required this.submissionAttempted});
   final bool submissionAttempted;
@@ -34,13 +36,12 @@ Future<dynamic> windowsPrint(
   WindowsPrintOperation operation, [
   List<String> arguments = const [],
 ]) {
-  final request = [operation.nameOnWire, ...arguments];
-  if (!operation.readOnly) return _runDriver(request);
+  if (!operation.readOnly) return _runDriver(operation, arguments);
 
-  final key = jsonEncode(request);
+  final key = jsonEncode([operation.nameOnWire, ...arguments]);
   final pending = _pendingReads.putIfAbsent(
     key,
-    () => _runDriver(request).whenComplete(() {
+    () => _runDriver(operation, arguments).whenComplete(() {
       _pendingReads.remove(key);
     }),
   );
@@ -54,8 +55,22 @@ Future<dynamic> windowsPrint(
   );
 }
 
-Future<dynamic> _runDriver(List<String> request) =>
-    Isolate.run(() => _invokeWindowsPrint(request));
+Future<dynamic> _runDriver(
+  WindowsPrintOperation operation,
+  List<String> arguments,
+) => Isolate.run(
+  () => switch (operation) {
+    WindowsPrintOperation.list => listWindowsQueues(),
+    WindowsPrintOperation.drivers => listWindowsDrivers(),
+    WindowsPrintOperation.status => readWindowsQueue(arguments.single),
+    WindowsPrintOperation.cancel => cancelWindowsJob(
+      arguments[0],
+      int.parse(arguments[1]),
+      arguments[2],
+    ),
+    _ => _invokeWindowsPrint([operation.nameOnWire, ...arguments]),
+  },
+);
 
 dynamic _invokeWindowsPrint(List<String> arguments) {
   final library = DynamicLibrary.open(

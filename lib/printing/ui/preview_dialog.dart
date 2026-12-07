@@ -7,6 +7,7 @@ import '../../ui/app_dialogs.dart';
 import '../../ui/design.dart';
 import '../print_bridge.dart';
 import 'design.dart';
+import 'job_thumbnails.dart';
 
 class PreviewDialog extends StatefulWidget {
   const PreviewDialog({
@@ -15,10 +16,12 @@ class PreviewDialog extends StatefulWidget {
     required this.jobId,
     required this.cardTail,
     required this.perform,
+    this.contentSummary = '',
   });
   final PrintBridge bridge;
   final String jobId;
   final String cardTail;
+  final String contentSummary;
   final Perform perform;
   @override
   State<PreviewDialog> createState() => _PreviewDialogState();
@@ -27,12 +30,14 @@ class PreviewDialog extends StatefulWidget {
 class _PreviewDialogState extends State<PreviewDialog> {
   List<Json> items = [];
   int index = 0;
-  Future<dynamic>? image;
+  final _images = <String, _PreviewImages>{};
+  final _photoTransform = TransformationController();
   Timer? _prepareTrialTimer;
   String? error;
   bool loading = true;
   bool trialPrintBusy = false;
   bool zipBusy = false;
+  bool _expanded = false;
 
   String get _titleTail {
     final tail = widget.cardTail.trim();
@@ -49,7 +54,13 @@ class _PreviewDialogState extends State<PreviewDialog> {
   void dispose() {
     _prepareTrialTimer?.cancel();
     unawaited(_prepareTrialImage());
+    _photoTransform.dispose();
     super.dispose();
+  }
+
+  void _toggleExpanded() {
+    _photoTransform.value = Matrix4.identity();
+    setState(() => _expanded = !_expanded);
   }
 
   Future<void> load() async {
@@ -79,22 +90,14 @@ class _PreviewDialogState extends State<PreviewDialog> {
 
   void showImage() {
     if (items.isEmpty) return;
-    final item = items[index];
-    final url = '${item['fileUrl']}';
-    final future = widget.bridge.call('previewJobImage', [
-      item['kind'] == 'COVER'
-          ? url
-          : '$url${url.contains('?') ? '&' : '?'}preview=true',
-    ]);
-    // 必须用块体：箭头赋值会把 Future 当 setState 回调返回值，触发框架报错。
-    setState(() {
-      image = future;
-    });
+    _photoTransform.value = Matrix4.identity();
+    setState(() => _loadImage());
     _prepareTrialTimer?.cancel();
     unawaited(_prepareTrialImage());
+    final fileUrl = items[index]['fileUrl'] as String;
     _prepareTrialTimer = Timer(
       const Duration(milliseconds: 750),
-      () => unawaited(_prepareTrialImage(url)),
+      () => unawaited(_prepareTrialImage(fileUrl)),
     );
   }
 
@@ -107,195 +110,258 @@ class _PreviewDialogState extends State<PreviewDialog> {
     }
   }
 
+  void _loadImage({bool retry = false}) {
+    final item = items[index];
+    final fileUrl = item['fileUrl'] as String;
+    final existing = _images.remove(fileUrl);
+    final cached = retry
+        ? null
+        : JobThumbnails.cachedPhoto(
+            widget.bridge,
+            widget.jobId,
+            widget.contentSummary,
+            fileUrl,
+          );
+    final query = fileUrl.contains('?') ? '&' : '?';
+    final thumbnail = !retry && existing?.thumbnail.reusable == true
+        ? existing!.thumbnail
+        : _ImageRequest(
+            cached == null
+                ? _previewLink('$fileUrl${query}thumbnail=true')
+                : Future.value(cached),
+          );
+    final detail = !retry && existing?.detail.reusable == true
+        ? existing!.detail
+        : _ImageRequest(
+            _previewLink(
+              item['kind'] == 'COVER'
+                  ? fileUrl
+                  : '$fileUrl${query}preview=true',
+            ),
+          );
+    _images[fileUrl] = (thumbnail: thumbnail, detail: detail);
+    if (_images.length > 6) _images.remove(_images.keys.first);
+  }
+
+  Future<_PreviewLink> _previewLink(String path) async {
+    final result = await widget.bridge.call('previewJobImage', [path]) as Json;
+    return (
+      url: result['url'] as String,
+      expiresAt: DateTime.parse(result['expiresAt'] as String),
+    );
+  }
+
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.bridge,
-    builder: (context, _) => _buildPreview(),
+  Widget build(BuildContext context) => PopScope<void>(
+    canPop: !_expanded,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && _expanded) _toggleExpanded();
+    },
+    child: ListenableBuilder(
+      listenable: widget.bridge,
+      builder: (context, _) => _buildPreview(),
+    ),
   );
 
   Widget _buildPreview() {
     final sheetLabel = items.isEmpty
         ? '只读预览，不占用工单'
         : '${items[index]['label']} × ${items[index]['copies']}';
-    return PopScope(
-      canPop: !trialPrintBusy,
-      child: Dialog(
-        backgroundColor: WorkstationStyle.card,
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: const BorderSide(color: WorkstationStyle.line),
-        ),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1040, maxHeight: 760),
-          child: SizedBox(
-            width: 1000,
-            height: 700,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(28, 22, 16, 0),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text.rich(
-                              TextSpan(
-                                children: [
-                                  const TextSpan(
-                                    text: '取片码 ',
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w500,
-                                      color: WorkstationStyle.muted,
-                                    ),
+    return Dialog(
+      backgroundColor: WorkstationStyle.card,
+      elevation: 0,
+      insetPadding: _expanded ? EdgeInsets.zero : null,
+      shape: _expanded
+          ? const RoundedRectangleBorder()
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: const BorderSide(color: WorkstationStyle.line),
+            ),
+      child: ConstrainedBox(
+        constraints: _expanded
+            ? const BoxConstraints()
+            : const BoxConstraints(maxWidth: 1040, maxHeight: 760),
+        child: SizedBox(
+          width: _expanded ? double.infinity : 1000,
+          height: _expanded ? double.infinity : 700,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(28, 22, 16, 0),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text.rich(
+                            TextSpan(
+                              children: [
+                                const TextSpan(
+                                  text: '取片码 ',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w500,
+                                    color: WorkstationStyle.muted,
                                   ),
-                                  TextSpan(
-                                    text: _titleTail,
-                                    style: const TextStyle(
-                                      fontSize: 22,
-                                      fontWeight: FontWeight.w700,
-                                      color: WorkstationStyle.ink,
-                                      fontFeatures: [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                    ),
+                                ),
+                                TextSpan(
+                                  text: _titleTail,
+                                  style: const TextStyle(
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.w700,
+                                    color: WorkstationStyle.ink,
+                                    fontFeatures: [
+                                      FontFeature.tabularFigures(),
+                                    ],
                                   ),
-                                  const TextSpan(
-                                    text: '  ·  打印预览',
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w500,
-                                      color: WorkstationStyle.muted,
-                                    ),
+                                ),
+                                const TextSpan(
+                                  text: '  ·  打印预览',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w500,
+                                    color: WorkstationStyle.muted,
                                   ),
-                                ],
-                              ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(height: 6),
-                            Text(
-                              sheetLabel,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                color: WorkstationStyle.muted,
-                                fontFeatures: [FontFeature.tabularFigures()],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: '关闭预览',
-                        onPressed: trialPrintBusy
-                            ? null
-                            : () => Navigator.pop(context),
-                        style: IconButton.styleFrom(
-                          foregroundColor: WorkstationStyle.muted,
-                          minimumSize: const Size(40, 40),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
                           ),
+                          const SizedBox(height: 6),
+                          Text(
+                            sheetLabel,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              color: WorkstationStyle.muted,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (items.isNotEmpty)
+                      TextButton.icon(
+                        onPressed: _toggleExpanded,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 40),
                         ),
-                        icon: const Icon(Icons.close_rounded, size: 22),
+                        icon: Icon(
+                          _expanded
+                              ? Icons.fullscreen_exit_rounded
+                              : Icons.fullscreen_rounded,
+                          size: 20,
+                        ),
+                        label: Text(_expanded ? '退出放大' : '放大查看'),
                       ),
-                    ],
-                  ),
+                    IconButton(
+                      tooltip: '关闭预览',
+                      onPressed: () => Navigator.pop(context),
+                      style: IconButton.styleFrom(
+                        foregroundColor: WorkstationStyle.muted,
+                        minimumSize: const Size(40, 40),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      icon: const Icon(Icons.close_rounded, size: 22),
+                    ),
+                  ],
                 ),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(28, 18, 28, 12),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: const Color(0xfff4f6fa),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: WorkstationStyle.line),
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(13),
-                        child: _previewBody(),
-                      ),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(28, 18, 28, 12),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: const Color(0xfff4f6fa),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: WorkstationStyle.line),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(13),
+                      child: _previewBody(),
                     ),
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(28, 4, 28, 22),
-                  child: Row(
-                    children: [
-                      OutlinedButton(
-                        onPressed:
-                            !widget.bridge.canSend ||
-                                items.isEmpty ||
-                                trialPrintBusy ||
-                                zipBusy
-                            ? null
-                            : _trialPrint,
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: WorkstationStyle.ink,
-                          side: const BorderSide(color: WorkstationStyle.line),
-                          minimumSize: const Size(0, 42),
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          textStyle: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(28, 4, 28, 22),
+                child: Row(
+                  children: [
+                    OutlinedButton(
+                      onPressed:
+                          !widget.bridge.canSend ||
+                              widget.bridge.busy ||
+                              items.isEmpty ||
+                              trialPrintBusy ||
+                              zipBusy
+                          ? null
+                          : _trialPrint,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: WorkstationStyle.ink,
+                        side: const BorderSide(color: WorkstationStyle.line),
+                        minimumSize: const Size(0, 42),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
                         ),
-                        child: const Text('试打印当前张（实际出纸）'),
-                      ),
-                      const Spacer(),
-                      _Pager(
-                        index: items.isEmpty ? 0 : index + 1,
-                        total: items.length,
-                        onPrevious: index == 0 || trialPrintBusy
-                            ? null
-                            : () {
-                                index--;
-                                showImage();
-                              },
-                        onNext: index >= items.length - 1 || trialPrintBusy
-                            ? null
-                            : () {
-                                index++;
-                                showImage();
-                              },
-                      ),
-                      const Spacer(),
-                      FilledButton(
-                        onPressed:
-                            !widget.bridge.canSend ||
-                                items.isEmpty ||
-                                trialPrintBusy ||
-                                zipBusy
-                            ? null
-                            : _downloadZip,
-                        style: FilledButton.styleFrom(
-                          backgroundColor: WorkstationStyle.accent,
-                          foregroundColor: Colors.white,
-                          minimumSize: const Size(0, 42),
-                          padding: const EdgeInsets.symmetric(horizontal: 18),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          textStyle: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        child: ListenableBuilder(
-                          listenable: widget.bridge,
-                          builder: (context, _) => Text(_zipButtonLabel),
+                        textStyle: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                    ],
-                  ),
+                      child: Text(trialPrintBusy ? '正在试打印…' : '试打印当前张（实际出纸）'),
+                    ),
+                    const Spacer(),
+                    _Pager(
+                      index: items.isEmpty ? 0 : index + 1,
+                      total: items.length,
+                      onPrevious: index == 0
+                          ? null
+                          : () {
+                              index--;
+                              showImage();
+                            },
+                      onNext: index >= items.length - 1
+                          ? null
+                          : () {
+                              index++;
+                              showImage();
+                            },
+                    ),
+                    const Spacer(),
+                    FilledButton(
+                      onPressed:
+                          !widget.bridge.canSend ||
+                              widget.bridge.busy ||
+                              items.isEmpty ||
+                              trialPrintBusy ||
+                              zipBusy
+                          ? null
+                          : _downloadZip,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: WorkstationStyle.accent,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(0, 42),
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        textStyle: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      child: ListenableBuilder(
+                        listenable: widget.bridge,
+                        builder: (context, _) => Text(_zipButtonLabel),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -329,76 +395,91 @@ class _PreviewDialogState extends State<PreviewDialog> {
         child: Text('暂无照片', style: TextStyle(color: WorkstationStyle.muted)),
       );
     }
-    return FutureBuilder<dynamic>(
-      key: ValueKey(items[index]['fileUrl']),
-      future: image,
+    final fileUrl = items[index]['fileUrl'] as String;
+    final images = _images[fileUrl]!;
+    const loadingImage = Text(
+      '图片加载中',
+      style: TextStyle(color: WorkstationStyle.muted, fontSize: 13),
+    );
+    final thumbnail = FutureBuilder<_PreviewLink?>(
+      future: images.thumbnail.result,
       builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  appErrorMessage(snapshot.error!),
-                  style: const TextStyle(color: WorkstationStyle.bad),
-                ),
-                const SizedBox(height: 10),
-                TextButton(onPressed: showImage, child: const Text('重试图片')),
-              ],
+        final link = snapshot.data;
+        if (link == null) return loadingImage;
+        return Image.network(
+          link.url,
+          fit: BoxFit.contain,
+          errorBuilder: (_, _, _) => loadingImage,
+          frameBuilder: (_, child, frame, _) =>
+              frame == null ? loadingImage : child,
+        );
+      },
+    );
+    Widget retry(String message) => Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(child: thumbnail),
+        Text(message, style: const TextStyle(color: WorkstationStyle.bad)),
+        TextButton(
+          onPressed: () => setState(() => _loadImage(retry: true)),
+          child: const Text('重试图片'),
+        ),
+      ],
+    );
+    return InteractiveViewer(
+      key: ValueKey(fileUrl),
+      transformationController: _photoTransform,
+      minScale: .5,
+      maxScale: 5,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: WorkstationStyle.card,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0x14000000)),
+              boxShadow: WorkstationStyle.softShadow,
             ),
-          );
-        }
-        if (snapshot.connectionState != ConnectionState.done ||
-            !snapshot.hasData) {
-          return const Center(
-            child: Text(
-              '图片加载中',
-              style: TextStyle(color: WorkstationStyle.muted, fontSize: 13),
-            ),
-          );
-        }
-        final url = snapshot.data['url'] as String;
-        return InteractiveViewer(
-          minScale: .5,
-          maxScale: 5,
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: WorkstationStyle.card,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0x14000000)),
-                  boxShadow: WorkstationStyle.softShadow,
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(9),
-                  child: Image.network(
-                    url,
-                    errorBuilder: (_, _, _) => TextButton(
-                      onPressed: showImage,
-                      child: const Text('重试图片'),
-                    ),
-                    fit: BoxFit.contain,
-                    gaplessPlayback: true,
-                  ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(9),
+              child: GestureDetector(
+                onDoubleTap: _toggleExpanded,
+                child: FutureBuilder<_PreviewLink?>(
+                  key: ObjectKey(images.detail),
+                  future: images.detail.result,
+                  builder: (context, snapshot) {
+                    if (snapshot.data case final link?) {
+                      return Image.network(
+                        link.url,
+                        fit: BoxFit.contain,
+                        frameBuilder: (_, child, frame, _) =>
+                            frame == null ? thumbnail : child,
+                        errorBuilder: (_, _, _) => retry('清晰图加载失败'),
+                      );
+                    }
+                    final failure = images.detail.error;
+                    return failure == null
+                        ? thumbnail
+                        : retry(appErrorMessage(failure));
+                  },
                 ),
               ),
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
   Future<void> _trialPrint() async {
     _prepareTrialTimer?.cancel();
+    final item = items[index];
     setState(() => trialPrintBusy = true);
-    final ok = await widget.perform('trialPrintItem', [items[index]]);
-    if (!mounted) return;
-    setState(() => trialPrintBusy = false);
-    if (ok) {
-      await showAppMessage(context, message: '试打印命令已受理，请核对实物；工单状态未修改。');
+    try {
+      await widget.perform('trialPrintItem', [item]);
+    } finally {
+      if (mounted) setState(() => trialPrintBusy = false);
     }
   }
 
@@ -433,6 +514,32 @@ class _PreviewDialogState extends State<PreviewDialog> {
     }
     if (mounted) await showAppMessage(context, title: title, message: message);
   }
+}
+
+typedef _PreviewLink = ({String url, DateTime expiresAt});
+typedef _PreviewImages = ({_ImageRequest thumbnail, _ImageRequest detail});
+
+class _ImageRequest {
+  _ImageRequest(Future<_PreviewLink> request) {
+    result = request.then<_PreviewLink?>(
+      (link) {
+        expiresAt = link.expiresAt;
+        return link;
+      },
+      onError: (Object failure) {
+        error = failure;
+        return null;
+      },
+    );
+  }
+
+  late final Future<_PreviewLink?> result;
+  DateTime? expiresAt;
+  Object? error;
+  bool get reusable =>
+      error == null &&
+      (expiresAt?.isAfter(DateTime.now().add(const Duration(seconds: 10))) ??
+          true);
 }
 
 class _Pager extends StatelessWidget {

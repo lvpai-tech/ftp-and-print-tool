@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lvpai_ftp_client/printing/print_bridge.dart';
 import 'package:lvpai_ftp_client/ui/workstation_login.dart';
@@ -24,7 +27,64 @@ class ControlledAccount extends WorkstationAccount {
   }
 }
 
+class _LoopbackHttpOverrides extends HttpOverrides {}
+
 void main() {
+  test('网关错误页保留工作台会话，服务端拒绝后清除会话', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final origin = Uri.http('${server.address.address}:${server.port}');
+    FlutterSecureStorage.setMockInitialValues({
+      'workstation-personnel-v1:${origin.origin}': 'test-workstation-session',
+    });
+    final account = WorkstationAccount(
+      origin,
+      storage: const FlutterSecureStorage(),
+    );
+    var status = HttpStatus.badGateway;
+    server.listen((request) async {
+      request.response.statusCode = status;
+      if (status == HttpStatus.ok) {
+        request.response.headers.contentType = ContentType.json;
+        request.response.write('{"code":50001,"message":"系统繁忙"}');
+      } else {
+        request.response.add([0xff]);
+      }
+      await request.response.close();
+    });
+
+    Future<WorkstationIdentity?> restore() =>
+        HttpOverrides.runWithHttpOverrides(
+          account.restore,
+          _LoopbackHttpOverrides(),
+        );
+
+    await expectLater(
+      restore(),
+      throwsA(
+        isA<WorkstationAccountError>()
+            .having((error) => error.temporarilyUnavailable, '可重试', isTrue)
+            .having((error) => error.message, 'HTTP 状态', contains('502')),
+      ),
+    );
+    expect(account.token, 'test-workstation-session');
+
+    status = HttpStatus.ok;
+    await expectLater(
+      restore(),
+      throwsA(
+        isA<WorkstationAccountError>()
+            .having((error) => error.temporarilyUnavailable, '可重试', isTrue)
+            .having((error) => error.message, '业务状态', '系统繁忙'),
+      ),
+    );
+    expect(account.token, 'test-workstation-session');
+
+    status = HttpStatus.unauthorized;
+    expect(await restore(), isNull);
+    expect(account.token, isNull);
+  });
+
   testWidgets('窄窗手机号校验、获取验证码、倒计时和回车提交', (tester) async {
     tester.view.physicalSize = const Size(320, 440);
     tester.view.devicePixelRatio = 1;

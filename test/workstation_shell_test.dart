@@ -6,13 +6,16 @@ import 'package:lvpai_ftp_client/app.dart';
 import 'package:lvpai_ftp_client/desktop_lifecycle.dart';
 import 'package:lvpai_ftp_client/ui/dropdown_field.dart';
 import 'package:lvpai_ftp_client/ui/transfer_page.dart';
+import 'package:lvpai_ftp_client/ui/workstation_shell.dart';
+import 'package:lvpai_ftp_client/workstation_account.dart';
 import 'package:lvpai_ftp_client/workstation_session.dart';
 import 'package:lvpai_ftp_client/workstation_storage.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:tray_manager/tray_manager.dart';
 
-import 'printing_workstation_test.dart' show ControlledBridge;
+import 'printing_workstation_test.dart'
+    show ControlledBridge, testWidgetsWithThumbnailDownloads;
 import 'support/mock_workstation_credentials.dart';
 
 Finder keyed(String key) => find.byKey(ValueKey(key));
@@ -67,6 +70,33 @@ class WorkstationBridge extends ControlledBridge {
   }
 }
 
+class _RefreshingAccount extends WorkstationAccount {
+  _RefreshingAccount() : super(Uri.https('workstation.example.test'));
+
+  static const identity = WorkstationIdentity('1', '测试员工', 'operator', [
+    (id: '1', name: '隔离测试景区', code: 'TEST'),
+  ]);
+  WorkstationIdentity? current = identity;
+  WorkstationAccountError? refreshError;
+  int refreshCount = 0;
+
+  @override
+  String? get token => current == null ? null : 'test-workstation-session';
+
+  @override
+  Future<WorkstationIdentity?> restore() async {
+    refreshCount++;
+    if (refreshError case final error?) throw error;
+    return current;
+  }
+
+  @override
+  Future<void> rememberScenic(
+    WorkstationIdentity user,
+    WorkstationScenic scenic,
+  ) async {}
+}
+
 void main() {
   setUp(() {
     setMockWorkstationCredentials({});
@@ -77,6 +107,93 @@ void main() {
       buildNumber: '57',
       buildSignature: '',
     );
+  });
+
+  testWidgetsWithThumbnailDownloads('会话校验遇到 502 保留工作台和打开的弹窗，重试恢复后仍可识别失效会话', (
+    tester,
+    _,
+  ) async {
+    final account = _RefreshingAccount();
+    final bridge = WorkstationBridge();
+    final session = WorkstationSession(bridge, account: account);
+    await tester.pumpWidget(PhotoFtpApp(session: session));
+    await tester.pumpAndSettle();
+    await open(tester, 'open-print');
+    await open(tester, 'print-location-default');
+    await tester.tap(find.byTooltip('查看照片'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 3'), findsOneWidget);
+    final shell = tester.state(
+      find.byType(WorkstationShell, skipOffstage: false),
+    );
+
+    account.refreshError = const WorkstationAccountError(
+      '工作台服务暂不可用（HTTP 502）',
+      temporarilyUnavailable: true,
+    );
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 3'), findsOneWidget);
+    expect(bridge.shutdownCount, 0);
+    expect(session.workspaceLocked, isFalse);
+    expect(session.identity, same(_RefreshingAccount.identity));
+    expect(find.textContaining('HTTP 502'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('关闭预览'));
+    await tester.pumpAndSettle();
+    expect(find.text('#9007199254740993'), findsOneWidget);
+    account.refreshError = null;
+    await tester.tap(find.text('重试连接'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('HTTP 502'), findsNothing);
+    expect(tester.state(find.byType(WorkstationShell)), same(shell));
+    expect(find.text('#9007199254740993'), findsOneWidget);
+
+    account.current = null;
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkstationShell), findsNothing);
+    expect(find.text('登录已失效，请重新登录。'), findsOneWidget);
+    expect(bridge.shutdownCount, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    session.dispose();
+    bridge.dispose();
+  });
+
+  testWidgets('首次校验超时等待确认，工作台打开后超时会自动恢复', (tester) async {
+    const timeout = WorkstationAccountError(
+      '连接工作台服务超时，请重试',
+      temporarilyUnavailable: true,
+    );
+    final account = _RefreshingAccount()..refreshError = timeout;
+    final bridge = WorkstationBridge();
+    final session = WorkstationSession(bridge, account: account);
+    await tester.pumpWidget(PhotoFtpApp(session: session));
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkstationShell), findsNothing);
+    expect(find.text(timeout.message), findsOneWidget);
+    expect(session.identity, isNull);
+
+    account.refreshError = null;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkstationShell), findsOneWidget);
+    account.refreshError = timeout;
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(timeout.message), findsOneWidget);
+    final failedRefreshCount = account.refreshCount;
+
+    account.refreshError = null;
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(account.refreshCount, failedRefreshCount + 1);
+    expect(find.textContaining(timeout.message), findsNothing);
+    expect(find.byType(WorkstationShell), findsOneWidget);
+    expect(bridge.shutdownCount, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    session.dispose();
+    bridge.dispose();
   });
 
   testWidgets('上传存储检查失败时首页提示，重试通过后开放机位申请', (tester) async {

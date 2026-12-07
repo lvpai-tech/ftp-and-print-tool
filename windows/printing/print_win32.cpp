@@ -10,9 +10,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
-#include <initializer_list>
 #include <sstream>
 #include <limits>
 #include <memory>
@@ -32,21 +30,6 @@ std::string Utf8(const wchar_t* value) {
   WideCharToMultiByte(CP_UTF8, 0, value, -1, result.data(), length, nullptr, nullptr);
   result.pop_back();
   return result;
-}
-
-std::string Json(const wchar_t* value) {
-  std::string result = "\"";
-  for (unsigned char ch : Utf8(value)) {
-    if (ch == '\\' || ch == '"') result += '\\';
-    if (ch < 32) {
-      char escaped[7];
-      std::snprintf(escaped, sizeof(escaped), "\\u%04x", static_cast<unsigned int>(ch));
-      result += escaped;
-    } else {
-      result += static_cast<char>(ch);
-    }
-  }
-  return result + '"';
 }
 
 [[noreturn]] void WinError(const char* operation) {
@@ -84,121 +67,6 @@ std::vector<BYTE> QueueInfo(HANDLE printer) {
   return ReadSpooler("GetPrinterW", [=](BYTE* data, DWORD size, DWORD* needed) {
     return GetPrinterW(printer, 2, data, size, needed);
   });
-}
-
-void ListPrinters(std::ostream& output) {
-  DWORD count = 0;
-  const auto buffer = ReadSpooler("EnumPrintersW", [&](BYTE* data, DWORD size, DWORD* needed) {
-    return EnumPrintersW(PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS, nullptr, 2,
-                         data, size, needed, &count);
-  });
-  const auto* printers = reinterpret_cast<const PRINTER_INFO_2W*>(buffer.data());
-  output << '[';
-  for (DWORD i = 0; i < count; ++i) {
-    if (i) output << ',';
-    output << "{\"Name\":" << Json(printers[i].pPrinterName)
-              << ",\"DriverName\":" << Json(printers[i].pDriverName) << '}';
-  }
-  output << "]\n";
-}
-
-void ListPrinterDrivers(std::ostream& output) {
-  DWORD count = 0;
-  const auto buffer = ReadSpooler("EnumPrinterDriversW", [&](BYTE* data, DWORD size, DWORD* needed) {
-    return EnumPrinterDriversW(nullptr, nullptr, 1, data, size, needed, &count);
-  });
-  const auto* drivers = reinterpret_cast<const DRIVER_INFO_1W*>(buffer.data());
-  output << '[';
-  for (DWORD i = 0; i < count; ++i) {
-    if (i) output << ',';
-    output << Json(drivers[i].pName);
-  }
-  output << "]\n";
-}
-
-std::wstring Flags(DWORD value, std::initializer_list<std::pair<DWORD, const wchar_t*>> names) {
-  std::wstring result;
-  for (const auto& [flag, name] : names) {
-    if ((value & flag) == 0) continue;
-    if (!result.empty()) result += L", ";
-    result += name;
-  }
-  return result;
-}
-
-std::wstring PrinterFlags(const PRINTER_INFO_2W& info) {
-  DWORD status = info.Status;
-  if (info.Attributes & PRINTER_ATTRIBUTE_WORK_OFFLINE) status |= PRINTER_STATUS_OFFLINE;
-  return Flags(status, {
-      {PRINTER_STATUS_PAPER_OUT, L"PaperOut"}, {PRINTER_STATUS_PAPER_JAM, L"PaperJam"},
-      {PRINTER_STATUS_PAPER_PROBLEM, L"PaperProblem"}, {PRINTER_STATUS_MANUAL_FEED, L"ManualFeed"},
-      {PRINTER_STATUS_OFFLINE, L"Offline"}, {PRINTER_STATUS_ERROR, L"Error"},
-      {PRINTER_STATUS_PAUSED, L"Paused"}, {PRINTER_STATUS_DOOR_OPEN, L"DoorOpen"},
-      {PRINTER_STATUS_NO_TONER, L"NoToner"}, {PRINTER_STATUS_OUTPUT_BIN_FULL, L"OutputBinFull"},
-      {PRINTER_STATUS_NOT_AVAILABLE, L"NotAvailable"}, {PRINTER_STATUS_USER_INTERVENTION, L"UserIntervention"},
-      {PRINTER_STATUS_OUT_OF_MEMORY, L"OutOfMemory"}, {PRINTER_STATUS_SERVER_UNKNOWN, L"ServerUnknown"},
-      {PRINTER_STATUS_PENDING_DELETION, L"NotAvailable"},
-      {PRINTER_STATUS_PRINTING, L"Printing"}, {PRINTER_STATUS_BUSY, L"Busy"},
-      {PRINTER_STATUS_PROCESSING, L"Processing"}, {PRINTER_STATUS_IO_ACTIVE, L"IOActive"},
-      {PRINTER_STATUS_WARMING_UP, L"WarmingUp"}, {PRINTER_STATUS_INITIALIZING, L"Initializing"},
-      {PRINTER_STATUS_WAITING, L"Waiting"},
-  });
-}
-
-void PrinterStatus(std::ostream& output, const wchar_t* name) {
-  const auto queue = OpenQueue(name);
-  const auto info = QueueInfo(queue.get());
-  const auto& printer = *reinterpret_cast<const PRINTER_INFO_2W*>(info.data());
-  DWORD count = 0;
-  const auto jobs = ReadSpooler("EnumJobsW", [&](BYTE* data, DWORD size, DWORD* needed) {
-    return EnumJobsW(queue.get(), 0, MAXDWORD, 1, data, size, needed, &count);
-  });
-  const auto* entries = reinterpret_cast<const JOB_INFO_1W*>(jobs.data());
-  const auto status = PrinterFlags(printer);
-  const std::wstring portName = printer.pPortName ? printer.pPortName : L"";
-  const wchar_t* portType = portName.rfind(L"WSD-", 0) == 0 ? L"WSD"
-      : portName.rfind(L"USB", 0) == 0 ? L"USB"
-      : portName.rfind(L"IP_", 0) == 0 ? L"TCP/IP" : L"";
-  output << "{\"printer\":" << Json(printer.pPrinterName)
-            << ",\"driver\":" << Json(printer.pDriverName)
-            << ",\"portType\":" << Json(portType)
-            << ",\"printerStatus\":" << Json(status.empty() ? L"Normal" : status.c_str()) << ",\"jobs\":[";
-  for (DWORD i = 0; i < count; ++i) {
-    const auto& job = entries[i];
-    const auto flags = Flags(job.Status, {
-        {JOB_STATUS_PRINTED, L"Printed"}, {JOB_STATUS_COMPLETE, L"Transferred"},
-        {JOB_STATUS_SPOOLING, L"Spooling"}, {JOB_STATUS_PRINTING, L"Printing"},
-        {JOB_STATUS_PAUSED, L"Paused"}, {JOB_STATUS_ERROR, L"Error"},
-        {JOB_STATUS_OFFLINE, L"Offline"}, {JOB_STATUS_PAPEROUT, L"PaperOut"},
-        {JOB_STATUS_BLOCKED_DEVQ, L"Blocked"}, {JOB_STATUS_USER_INTERVENTION, L"UserIntervention"},
-        {JOB_STATUS_DELETING, L"Deleting"}, {JOB_STATUS_DELETED, L"Deleted"},
-    });
-    const auto& time = job.Submitted;
-    char timestamp[32];
-    std::snprintf(timestamp, sizeof(timestamp), "%04u-%02u-%02uT%02u:%02u:%02uZ",
-                  static_cast<unsigned>(time.wYear), static_cast<unsigned>(time.wMonth),
-                  static_cast<unsigned>(time.wDay), static_cast<unsigned>(time.wHour),
-                  static_cast<unsigned>(time.wMinute), static_cast<unsigned>(time.wSecond));
-    if (i) output << ',';
-    output << "{\"id\":" << job.JobId << ",\"documentName\":" << Json(job.pDocument)
-              << ",\"status\":" << Json(flags.c_str()) << ",\"submittedAt\":\"" << timestamp << "\"}";
-  }
-  output << "]}\n";
-}
-
-void Cancel(std::ostream& output, const wchar_t* name, DWORD id, const wchar_t* title) {
-  const auto queue = OpenQueue(name);
-  const auto info = ReadSpooler("GetJobW", [&](BYTE* data, DWORD size, DWORD* needed) {
-    return GetJobW(queue.get(), id, 1, data, size, needed);
-  });
-  const auto& job = *reinterpret_cast<const JOB_INFO_1W*>(info.data());
-  if (!job.pDocument || std::wstring(job.pDocument) != title ||
-      (job.Status & (JOB_STATUS_PRINTED | JOB_STATUS_COMPLETE | JOB_STATUS_DELETING | JOB_STATUS_DELETED))) {
-    output << "{\"cancelled\":0}\n";
-    return;
-  }
-  if (!SetJobW(queue.get(), id, 0, nullptr, JOB_CONTROL_DELETE)) WinError("SetJobW");
-  output << "{\"cancelled\":1}\n";
 }
 
 class Driver {
@@ -617,16 +485,11 @@ extern "C" __declspec(dllexport) char* LvpaiPrint(int argc, wchar_t** argv,
       *status = 0;
       if (argc < 1) throw std::runtime_error("Missing print operation");
       const std::wstring operation(argv[0]);
-      if (operation == L"list" && argc == 1) ListPrinters(output);
-      else if (operation == L"drivers" && argc == 1) ListPrinterDrivers(output);
-      else if (operation == L"status" && argc == 2) PrinterStatus(output, argv[1]);
-      else if (operation == L"capabilities" && argc == 2) PrintCapabilities(output, argv[1]);
+      if (operation == L"capabilities" && argc == 2) PrintCapabilities(output, argv[1]);
       else if (operation == L"preferences" && argc == 2) Preferences(output, argv[1]);
       else if (operation == L"pickup-print" || operation == L"pickup-check" ||
                operation == L"pickup-register") Pickup(output, argc, argv, submissionAttempted);
-      else if (operation == L"cancel" && argc == 4) {
-        Cancel(output, argv[1], static_cast<DWORD>(Number(argv[2], 1, MAXDWORD)), argv[3]);
-      } else if ((operation == L"print" || operation == L"layout") && argc == 7) {
+      else if ((operation == L"print" || operation == L"layout") && argc == 7) {
         *status = PrintPhoto(output, argv[1], argv[2], argv[3],
                              static_cast<int>(Number(argv[4], 1, 32767)),
                              static_cast<int>(Number(argv[5], 72, 1200)),

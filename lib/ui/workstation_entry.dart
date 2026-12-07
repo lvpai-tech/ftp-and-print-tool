@@ -24,11 +24,12 @@ class _WorkstationEntryState extends State<WorkstationEntry>
   WorkstationIdentity? _identity;
   WorkstationScenic? _scenic;
   Timer? _poll;
+  Timer? _reconnectTimer;
   bool _checking = true;
   bool _changing = false;
   String? _notice;
   bool _locked = false;
-  bool _androidReconnect = false;
+  String? _connectionNotice;
 
   @override
   void initState() {
@@ -36,7 +37,7 @@ class _WorkstationEntryState extends State<WorkstationEntry>
     WidgetsBinding.instance.addObserver(this);
     unawaited(_refresh());
     _poll = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (_identity != null || _locked || _androidReconnect) {
+      if (_reconnectTimer?.isActive != true && (_identity != null || _locked)) {
         unawaited(_refresh());
       }
     });
@@ -44,7 +45,8 @@ class _WorkstationEntryState extends State<WorkstationEntry>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _identity != null) {
+    if (state == AppLifecycleState.resumed &&
+        (_identity != null || _connectionNotice != null)) {
       unawaited(_refresh());
     }
   }
@@ -52,11 +54,12 @@ class _WorkstationEntryState extends State<WorkstationEntry>
   Future<void> _refresh() async {
     if (_changing) return;
     _changing = true;
+    _reconnectTimer?.cancel();
     try {
       if (_locked) await _lock(_notice ?? '请重新验证工作台会话');
       final next = await account.restore();
       if (!mounted) return;
-      _androidReconnect = false;
+      _connectionNotice = null;
       final previous = _identity;
       if (next == null && previous != null) {
         await _lock('登录已失效，请重新登录。');
@@ -76,16 +79,18 @@ class _WorkstationEntryState extends State<WorkstationEntry>
       }
     } catch (error) {
       if (!mounted) return;
-      if (session.uploadsOnly &&
+      if (!_locked &&
+          (_identity != null || session.uploadsOnly) &&
           error is WorkstationAccountError &&
           error.temporarilyUnavailable) {
-        // Keep the durable queue available. Each upload still requires
-        // server authorization, and revocation takes the normal lock path.
-        _androidReconnect = true;
-        setState(() => _notice = error.message);
+        // Keep the workspace mounted. New operations still require server authorization.
+        _connectionNotice = error.message;
+        _reconnectTimer = Timer(const Duration(seconds: 10), () {
+          unawaited(_refresh());
+        });
         return;
       }
-      _androidReconnect = false;
+      _connectionNotice = null;
       final message = error is WorkstationAccountError
           ? error.message
           : '无法读取或验证工作台会话，请重试';
@@ -186,9 +191,11 @@ class _WorkstationEntryState extends State<WorkstationEntry>
       }
       if (!mounted) return;
       session.identity = null;
+      _reconnectTimer?.cancel();
       setState(() {
         _scenic = null;
         _identity = null;
+        _connectionNotice = null;
       });
     } catch (_) {
       if (mounted) {
@@ -241,6 +248,7 @@ class _WorkstationEntryState extends State<WorkstationEntry>
   @override
   void dispose() {
     _poll?.cancel();
+    _reconnectTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -250,6 +258,15 @@ class _WorkstationEntryState extends State<WorkstationEntry>
     final scenic = _scenic;
     final identity = _identity;
     if (scenic != null && identity != null) {
+      final message = _connectionNotice;
+      final connectionBanner = message == null
+          ? null
+          : MaterialBanner(
+              content: Text('正在重新连接工作台。$message'),
+              actions: [
+                TextButton(onPressed: _refresh, child: const Text('重试连接')),
+              ],
+            );
       return Stack(
         fit: StackFit.expand,
         children: [
@@ -273,16 +290,7 @@ class _WorkstationEntryState extends State<WorkstationEntry>
               ),
               body: Column(
                 children: [
-                  if (_androidReconnect && _notice != null)
-                    MaterialBanner(
-                      content: Text(_notice!),
-                      actions: [
-                        TextButton(
-                          onPressed: _refresh,
-                          child: const Text('重试'),
-                        ),
-                      ],
-                    ),
+                  ?connectionBanner,
                   Expanded(
                     key: const ValueKey('android-transfer'),
                     child: TransferPage(embedded: true, session: session),
@@ -293,6 +301,7 @@ class _WorkstationEntryState extends State<WorkstationEntry>
           else
             WorkstationShell(
               session: session,
+              connectionBanner: connectionBanner,
               onLogout: _logout,
               onChangeScenic: _changeScenic,
             ),
@@ -323,7 +332,7 @@ class _WorkstationEntryState extends State<WorkstationEntry>
       return WorkstationLoginFrame(
         children: [
           Text(identity.name, style: Theme.of(context).textTheme.titleLarge),
-          if (_notice case final message?) Text(message),
+          if ((_notice ?? _connectionNotice) case final message?) Text(message),
           const SizedBox(height: 16),
           if (identity.scenics.isEmpty)
             const Text('请联系管理员分配景区。')
@@ -344,7 +353,7 @@ class _WorkstationEntryState extends State<WorkstationEntry>
     if (account.token != null) {
       return WorkstationLoginFrame(
         children: [
-          Text(_notice ?? '需要重新验证工作台会话'),
+          Text(_notice ?? _connectionNotice ?? '需要重新验证工作台会话'),
           const SizedBox(height: 16),
           FilledButton(
             onPressed: () {

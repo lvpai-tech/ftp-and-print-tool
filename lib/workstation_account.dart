@@ -295,10 +295,6 @@ class WorkstationAccount {
       final response = await request.close().timeout(
         const Duration(seconds: 20),
       );
-      final text = await response
-          .transform(utf8.decoder)
-          .join()
-          .timeout(const Duration(seconds: 10));
       final invalid = response.statusCode == 401 || response.statusCode == 403;
       if (response.statusCode != 200) {
         throw WorkstationAccountError(
@@ -308,6 +304,10 @@ class WorkstationAccount {
           temporarilyUnavailable: response.statusCode >= 500,
         );
       }
+      final text = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 10));
       final result = jsonDecode(text);
       if (result is! Map) throw _invalidResponse;
       final code = result['code'];
@@ -320,6 +320,7 @@ class WorkstationAccount {
           deniedDevice:
               deviceToken != null &&
               const {40101, 40102, 40301, 40401}.contains(code),
+          temporarilyUnavailable: code is int && code >= 50000 && code < 50100,
         );
       }
       final data = result['data'];

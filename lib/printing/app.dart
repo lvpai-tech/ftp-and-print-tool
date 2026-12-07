@@ -448,6 +448,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         }
         return false;
       }
+      if (method == 'trialPrintItem') {
+        await showAppMessage(context, message: '试打印命令已受理，请核对实物；工单状态未修改。');
+      }
       return true;
     } catch (e) {
       if (mounted) {
@@ -1761,6 +1764,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         bridge: bridge,
         jobId: id,
         cardTail: tail,
+        contentSummary: summary,
         perform: perform,
       ),
     );

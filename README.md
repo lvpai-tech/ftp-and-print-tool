@@ -60,7 +60,9 @@ Windows 和 macOS 工作台首页提供「上传照片」与「打印照片」�
 | --- | --- |
 | 页面、工作台启停与只读状态 | [print_bridge.dart](lib/printing/print_bridge.dart) |
 | 领单、逐张恢复、送打结果回写 | [print_execution.dart](lib/printing/native/print_execution.dart) |
-| 平台纸型、打印状态、送打和取消 | [print_devices.dart](lib/printing/native/print_devices.dart)、[Windows FFI](lib/printing/native/windows_printing.dart)、[macOS CUPS](lib/printing/native/cups.dart) |
+| Windows 队列、驱动列表、作业状态和取消 | [windows_spooler.dart](lib/printing/native/windows_spooler.dart) 直接调用系统 Winspool |
+| Windows 纸型、驱动首选项、照片及取片卡送打 | [windows_printing.dart](lib/printing/native/windows_printing.dart) 调用同进程原生库 |
+| macOS 队列、纸型、送打、状态和取消 | [cups.dart](lib/printing/native/cups.dart) 连接本机 CUPS |
 | 配置、恢复文件和本机打印租约 | [print_store.dart](lib/printing/native/print_store.dart) |
 
 先写入待核对记录，再调用系统送打。系统返回作业编号后更新记录，用原作业编号和文档名核对状态。遇到已送打但结果未知的作业，保留记录走核对流程。平台差异集中在设备适配器，通过系统打印 API 扩展功能。

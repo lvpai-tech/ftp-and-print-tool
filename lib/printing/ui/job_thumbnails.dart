@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
 import '../../ui/app_dialogs.dart';
@@ -48,10 +50,12 @@ class _JobThumbnailCache {
 
   static final _scopedCaches = Expando<_JobThumbnailCache>();
   static const _maxEntries = 64;
+  static const _maxBytes = 16 * 1024 * 1024;
 
   final _ScenicScope scope;
   final _entries = <_ThumbKey, _ThumbCacheEntry>{};
   final _inflight = <_ThumbKey, Future<_ThumbCacheEntry>>{};
+  int _storedBytes = 0;
 
   static _JobThumbnailCache forBridge(PrintBridge bridge) {
     final config = bridge.config;
@@ -67,8 +71,7 @@ class _JobThumbnailCache {
 
   _ThumbCacheEntry? peek(_ThumbKey key) {
     final entry = _entries.remove(key);
-    if (entry == null || entry.expired) return null;
-    _entries[key] = entry;
+    if (entry != null) _entries[key] = entry;
     return entry;
   }
 
@@ -104,8 +107,12 @@ class _JobThumbnailCache {
   }
 
   void _remember(_ThumbKey key, _ThumbCacheEntry entry) {
+    if (entry.byteCount > _maxBytes) return;
     _entries[key] = entry;
-    if (_entries.length > _maxEntries) _entries.remove(_entries.keys.first);
+    _storedBytes += entry.byteCount;
+    while (_entries.length > _maxEntries || _storedBytes > _maxBytes) {
+      _storedBytes -= _entries.remove(_entries.keys.first)!.byteCount;
+    }
   }
 
   void _checkScope(PrintBridge bridge) {
@@ -130,9 +137,10 @@ class _JobThumbnailCache {
       loaded.add(
         await _downloadItem(
           bridge,
-          '$url${url.contains('?') ? '&' : '?'}thumbnail=true',
+          url,
           '${item['label'] ?? item['kind'] ?? '照片'}',
           (item['copies'] as num?)?.toInt() ?? 1,
+          thumbnail: true,
         ),
       );
     }
@@ -160,35 +168,61 @@ class _JobThumbnailCache {
     PrintBridge bridge,
     String url,
     String label,
-    int copies,
-  ) async {
+    int copies, {
+    bool thumbnail = false,
+  }) async {
     _checkScope(bridge);
-    final image = await bridge.call('previewJobImage', [url]);
+    final image = await bridge.call('previewJobImage', [
+      thumbnail ? '$url${url.contains('?') ? '&' : '?'}thumbnail=true' : url,
+    ]);
     _checkScope(bridge);
     if (image is! Map ||
         image['url'] is! String ||
         image['expiresAt'] is! String) {
       throw StateError('缩略图响应无效');
     }
+    final signedUrl = image['url'] as String;
+    final expiresAt = DateTime.parse(image['expiresAt'] as String);
+    final bytes = await _downloadBytes(Uri.parse(signedUrl));
+    _checkScope(bridge);
     return _ThumbItem(
+      fileUrl: url,
       label: label,
       copies: copies,
-      url: image['url'] as String,
-      expiresAt: DateTime.parse(image['expiresAt'] as String),
+      url: signedUrl,
+      expiresAt: expiresAt,
+      bytes: bytes,
     );
+  }
+
+  Future<Uint8List> _downloadBytes(Uri url) async {
+    final client = http.Client();
+    try {
+      final response = await client
+          .get(url)
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) {
+        throw StateError('缩略图下载失败（HTTP ${response.statusCode}）');
+      }
+      if (response.bodyBytes.isEmpty) throw StateError('缩略图响应为空');
+      return response.bodyBytes;
+    } on TimeoutException {
+      throw StateError('缩略图下载超时');
+    } on http.ClientException {
+      throw StateError('缩略图下载失败');
+    } finally {
+      client.close();
+    }
   }
 }
 
 class _ThumbCacheEntry {
-  _ThumbCacheEntry({required this.items, required this.remaining});
+  _ThumbCacheEntry({required this.items, required this.remaining})
+    : byteCount = items.fold(0, (sum, item) => sum + item.bytes.lengthInBytes);
 
   final List<_ThumbItem> items;
   final int remaining;
-  bool get expired => items.any(
-    (item) => item.expiresAt.isBefore(
-      DateTime.now().add(const Duration(seconds: 10)),
-    ),
-  );
+  final int byteCount;
 }
 
 class JobThumbnails extends StatefulWidget {
@@ -217,6 +251,24 @@ class JobThumbnails extends StatefulWidget {
   final VoidCallback? onOpenPreview;
   final List<String>? originalUrls;
   final int? originalPhotoCount;
+
+  static ({String url, DateTime expiresAt})? cachedPhoto(
+    PrintBridge bridge,
+    String jobId,
+    String contentSummary,
+    String fileUrl,
+  ) {
+    final entry = _JobThumbnailCache.forBridge(bridge)
+        .peek((jobId: jobId, contentSummary: contentSummary));
+    final minExpiry = DateTime.now().add(const Duration(seconds: 10));
+    final item = entry?.items
+        .where(
+          (item) =>
+              item.fileUrl == fileUrl && item.expiresAt.isAfter(minExpiry),
+        )
+        .firstOrNull;
+    return item == null ? null : (url: item.url, expiresAt: item.expiresAt);
+  }
 
   @override
   State<JobThumbnails> createState() => _JobThumbnailsState();
@@ -340,8 +392,8 @@ class _JobThumbnailsState extends State<JobThumbnails> {
             borderRadius: BorderRadius.circular(4),
           ),
           clipBehavior: Clip.antiAlias,
-          child: Image.network(
-            item.url,
+          child: Image.memory(
+            item.bytes,
             errorBuilder: (_, _, _) =>
                 const Icon(Icons.photo_outlined, size: 16),
             fit: BoxFit.contain,
@@ -360,13 +412,17 @@ class _JobThumbnailsState extends State<JobThumbnails> {
 
 class _ThumbItem {
   const _ThumbItem({
+    required this.fileUrl,
     required this.label,
     required this.copies,
     required this.url,
     required this.expiresAt,
+    required this.bytes,
   });
+  final String fileUrl;
   final String label;
   final int copies;
   final String url;
   final DateTime expiresAt;
+  final Uint8List bytes;
 }

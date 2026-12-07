@@ -18,10 +18,12 @@ class WorkstationShell extends StatefulWidget {
   const WorkstationShell({
     super.key,
     required this.session,
+    this.connectionBanner,
     this.onLogout,
     this.onChangeScenic,
   });
   final WorkstationSession session;
+  final MaterialBanner? connectionBanner;
   final Future<void> Function()? onLogout, onChangeScenic;
 
   @override
@@ -298,6 +300,7 @@ class _WorkstationShellState extends State<WorkstationShell> {
                           ),
                         ],
                       ),
+                    ?widget.connectionBanner,
                     Expanded(
                       child: IndexedStack(
                         index: module == null ? 0 : module.index + 1,

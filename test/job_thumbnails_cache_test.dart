@@ -25,6 +25,22 @@ class _DelayedThumbnailBridge extends ControlledBridge {
   }
 }
 
+class _ExpiringThumbnailBridge extends ControlledBridge {
+  @override
+  Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
+    final response = await super.call(method, args);
+    if (method == 'previewJobImage') {
+      return {
+        ...response as Map<String, dynamic>,
+        'expiresAt': DateTime.now()
+            .add(const Duration(seconds: 5))
+            .toIso8601String(),
+      };
+    }
+    return response;
+  }
+}
+
 Widget _queue(ControlledBridge bridge, ScrollController scroll) {
   return MaterialApp(
     home: Scaffold(
@@ -47,7 +63,47 @@ Widget _queue(ControlledBridge bridge, ScrollController scroll) {
 }
 
 void main() {
-  testWidgets('已加载的缩略图滚出再滚回时无需重新请求', (tester) async {
+  testWidgetsWithThumbnailDownloads('签名即将到期时滚回已加载的工单仍直接显示缩略图', (
+    tester,
+    downloads,
+  ) async {
+    final bridge = _ExpiringThumbnailBridge();
+    final scroll = ScrollController();
+    addTearDown(bridge.dispose);
+    addTearDown(scroll.dispose);
+    await tester.pumpWidget(_queue(bridge, scroll));
+    await tester.pumpAndSettle();
+    final row = find.byType(JobThumbnails);
+    final firstState = tester.state(row);
+    expect(find.byType(Image), findsNWidgets(2));
+    final before = tester.widget<Image>(find.byType(Image).first).image;
+    expect(before, isA<MemoryImage>());
+    expect(bridge.calls, _requests);
+    expect(downloads, hasLength(2));
+    expect(
+      JobThumbnails.cachedPhoto(
+        bridge,
+        _jobId,
+        _summary,
+        '/print-agents/jobs/$_jobId/preview-files/PHOTO/2',
+      ),
+      isNull,
+    );
+
+    scroll.jumpTo(1200);
+    await tester.pump();
+    expect(firstState.mounted, isFalse);
+    scroll.jumpTo(0);
+    await tester.pump();
+
+    expect(find.text('图片加载中'), findsNothing);
+    expect(find.byType(Image), findsNWidgets(2));
+    expect(tester.widget<Image>(find.byType(Image).first).image, before);
+    expect(bridge.calls, _requests);
+    expect(downloads, hasLength(2));
+  });
+
+  testWidgetsWithThumbnailDownloads('已加载的缩略图滚出再滚回时无需重新请求', (tester, _) async {
     final bridge = ControlledBridge();
     final scroll = ScrollController();
     addTearDown(scroll.dispose);
@@ -69,7 +125,7 @@ void main() {
     expect(find.byType(Image), findsNWidgets(2));
   });
 
-  testWidgets('缩略图下载期间滚回来时复用同一次请求', (tester) async {
+  testWidgetsWithThumbnailDownloads('缩略图下载期间滚回来时复用同一次请求', (tester, _) async {
     final bridge = _DelayedThumbnailBridge();
     final scroll = ScrollController();
     addTearDown(scroll.dispose);
@@ -90,7 +146,10 @@ void main() {
     expect(find.byType(Image), findsNWidgets(2));
   });
 
-  testWidgets('同一档案换绑景区时丢弃旧景区的下载结果', (tester) async {
+  testWidgetsWithThumbnailDownloads('同一档案换绑景区时丢弃旧景区的下载结果', (
+    tester,
+    downloads,
+  ) async {
     final bridge = _DelayedThumbnailBridge();
     final scroll = ScrollController();
     addTearDown(scroll.dispose);
@@ -112,5 +171,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(bridge.calls, [...firstRequests, ..._requests]);
     expect(find.byType(Image), findsNWidgets(2));
+    expect(downloads, hasLength(2));
   });
 }
