@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>帧集快拍 · 景区与机位申请原型</title>
+  <!-- 交互原型。验证工作景区和申请归属能否独立选择，数据仅保存在内存。 -->
+  <style>
+    :root {
+      color-scheme: light;
+      font: 14px/1.5 "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+      color: #17253a;
+      background: #f1f5fa;
+      --accent: #1567c8;
+      --accent-soft: #edf5ff;
+      --border: #dce5ef;
+      --muted: #51647b;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    h1, h2, h3, p { margin: 0; }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: default; }
+    button:focus-visible, input:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+    }
+    [hidden] { display: none !important; }
+    .wrap { max-width: 1440px; padding: 39px 38px 30px; margin: auto; }
+    .intro { margin-bottom: 24px; }
+    .eyebrow { color: #285a94; font-weight: 700; font-size: 12px; letter-spacing: .12em; }
+    h1 { font-size: clamp(25px, 3vw, 36px); line-height: 1.3; margin: 7px 0 9px; }
+    .muted { color: var(--muted); }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr) 248px; gap: 20px; align-items: start; }
+    .window, .guide { background: white; border: 1px solid var(--border); border-radius: 16px; }
+    .window { overflow: hidden; box-shadow: 0 14px 35px #213b6310; }
+    .appbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 19px; }
+    .brand { margin-right: auto; font-size: 19px; font-weight: 800; letter-spacing: .035em; }
+    .toolbar-label { font-size: 11px; color: var(--muted); line-height: 1.25; }
+    .toolbar-location { display: grid; text-align: left; line-height: 1.4; }
+    .button {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      border: 1px solid var(--border); background: #fff; color: inherit; border-radius: 8px;
+      padding: 8px 13px; min-height: 38px; white-space: nowrap;
+    }
+    .button:hover, .option:hover { background: #f3f7fb; }
+    .primary { background: var(--accent); border-color: var(--accent); color: white; font-weight: 700; }
+    .primary:hover { background: #1056a9; }
+    .primary:disabled { background: #e8edf3; border-color: #e8edf3; color: #66758a; }
+    .current-button { gap: 11px; background: var(--accent-soft); border-color: #c9def7; color: #124d92; }
+    .current-button:disabled { cursor: default; }
+    .pin { position: relative; width: 12px; height: 12px; border: 1.7px solid currentColor; border-radius: 50% 50% 50% 1px; transform: rotate(-45deg); flex: none; }
+    .pin::after { content: ""; position: absolute; inset: 2.6px; border-radius: 50%; background: currentColor; }
+    .chevron { width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); margin: -3px 2px 0 3px; }
+    [aria-expanded="true"] > .chevron { transform: rotate(225deg); margin-top: 3px; }
+    .nav { display: flex; gap: 21px; padding: 0 20px; border-top: 1px solid #edf1f6; border-bottom: 1px solid var(--border); }
+    .nav button { padding: 10px 0 8px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); }
+    .nav button[aria-current="page"] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 700; }
+    .desk { position: relative; display: grid; min-height: 540px; background: #f4f7fb; }
+    .desk > * { grid-area: 1 / 1; }
+    .page { padding: 29px 26px; }
+    .page h2 { font-size: 25px; margin-bottom: 4px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+    .station, .tile {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      background: white; padding: 16px; border: 1px solid var(--border); border-radius: 11px;
+    }
+    .station p { font-size: 13px; margin-top: 4px; }
+    .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 18px; }
+    .tile { display: grid; justify-content: stretch; gap: 11px; }
+    .tile h3 { font-size: 19px; }
+    .modal-layer {
+      display: grid; place-items: center; align-self: stretch; padding: 21px;
+      background: #243b54a6; z-index: 2;
+    }
+    .dialog {
+      width: min(100%, 490px); margin: auto; background: white; border: 1px solid var(--border);
+      box-shadow: 0 16px 44px #17253a30; border-radius: 14px;
+    }
+    .dialog-header, .dialog-body, .dialog-footer { padding: 16px 20px; }
+    .dialog-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #edf1f6; }
+    .dialog-header h2 { font-size: 20px; line-height: 1.25; }
+    .close { min-height: 32px; padding: 0 8px; font-size: 21px; line-height: 1; border-color: transparent; }
+    .dialog-body { display: grid; gap: 13px; }
+    .dialog-footer { display: flex; justify-content: flex-end; gap: 8px; border-top: 1px solid #edf1f6; }
+    .field { display: grid; gap: 5px; }
+    .field-label { font-weight: 700; font-size: 13px; }
+    .field small { min-height: 18px; font-size: 12px; }
+    .picker { position: relative; }
+    .select { width: 100%; min-height: 42px; justify-content: space-between; background: #f8fafd; }
+    .select:disabled { color: inherit; background: #f3f6fa; text-align: left; }
+    .select[aria-expanded="true"] { border-color: var(--accent); }
+    .option-label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; text-align: left; }
+    .tag { color: #144c90; background: var(--accent-soft); padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 700; }
+    .choices {
+      display: grid; overflow: auto; max-height: 174px; padding: 4px;
+      border: 1px solid #bdd2ec; border-radius: 9px; background: white;
+    }
+    .popover {
+      position: absolute; z-index: 3; top: calc(100% + 5px); left: 0; right: 0;
+      box-shadow: 0 10px 25px #15274a24;
+    }
+    .option {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px;
+      min-height: 39px; border: 0; border-radius: 5px; background: #fff; color: inherit; text-align: left;
+    }
+    .option[aria-selected="true"] { background: var(--accent-soft); color: #104f99; }
+    .input { width: 100%; min-height: 41px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafd; color: inherit; }
+    .field-note { display: flex; justify-content: space-between; gap: 8px; }
+    .note { padding: 10px 12px; border-radius: 7px; background: var(--accent-soft); color: #204f82; font-size: 12px; }
+    .guide { padding: 16px; }
+    .guide h2 { font-size: 16px; margin-bottom: 10px; }
+    .guide ol { list-style: none; padding: 0; margin: 0; display: grid; gap: 7px; }
+    .step { width: 100%; justify-content: flex-start; white-space: normal; text-align: left; }
+    .step[aria-pressed="true"] { border-color: #c9def7; background: var(--accent-soft); color: #114f94; }
+    .step span { font-variant-numeric: tabular-nums; color: #476784; }
+    .guide label { display: block; font-size: 12px; font-weight: 700; margin: 14px 0 5px; }
+    .guide select { font: inherit; width: 100%; padding: 7px 5px; border: 1px solid var(--border); border-radius: 7px; background: white; color: inherit; }
+    .state { display: grid; gap: 10px; padding-top: 13px; margin: 14px 0 0; border-top: 1px solid var(--border); }
+    .state dt { font-size: 12px; color: var(--muted); }
+    .state dd { margin: 2px 0 0; font-weight: 700; }
+    .history-list { display: grid; gap: 8px; overflow: auto; max-height: 270px; }
+    .status { color: #805206; background: #fff2d7; }
+    @media (max-width: 980px) {
+      .wrap { padding: 24px 20px; }
+      .layout { grid-template-columns: minmax(0, 1fr); }
+      .guide { max-width: none; }
+      .guide ol { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 520px) {
+      .wrap { padding: 16px 9px; }
+      .page, .modal-layer { padding: 14px; }
+      .desk { min-height: 570px; }
+      .dialog-header, .dialog-body, .dialog-footer { padding: 12px 13px; }
+      .guide ol, .tiles { grid-template-columns: 1fr; }
+      .account-label { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="intro">
+      <p class="eyebrow">帧集快拍 · 交互原型</p>
+      <h1>景区切换与机位申请</h1>
+      <p class="muted">顶栏显示当前工作景区。申请时默认带入，也可以为其他已授权景区申请机位。</p>
+    </header>
+    <div class="layout">
+      <section class="window" aria-label="桌面工作台示意">
+        <header class="appbar">
+          <span class="brand">帧集快拍</span>
+          <button class="button current-button" id="workspace-button" type="button" aria-haspopup="dialog">
+            <span class="pin" aria-hidden="true"></span>
+            <span class="toolbar-location"><span class="toolbar-label">当前工作景区</span><strong id="workspace-name"></strong></span>
+            <span class="chevron" id="workspace-chevron" aria-hidden="true"></span>
+          </button>
+          <span class="muted account-label">管理员</span>
+        </header>
+        <nav class="nav" aria-label="工作台页面">
+          <button type="button" data-page="home">照片工作台</button>
+          <button type="button" data-page="upload">上传照片</button>
+        </nav>
+        <div class="desk">
+          <div class="page" id="workspace-content">
+            <section id="home-page" hidden>
+              <h2>照片工作台</h2>
+              <div class="tiles">
+                <article class="tile">
+                  <h3>上传照片</h3>
+                  <p class="muted">查看上传机位和收图状态</p>
+                  <button class="button primary" type="button" data-page="upload">进入上传</button>
+                </article>
+                <article class="tile">
+                  <h3>打印照片</h3>
+                  <p class="muted">查看待打印照片，核对后打印</p>
+                </article>
+              </div>
+            </section>
+            <section id="upload-page">
+              <h2>上传机位</h2>
+              <p class="muted" id="station-summary"></p>
+              <div class="actions">
+                <button class="button primary" type="button" id="apply-button">＋ 申请机位</button>
+                <button class="button" type="button" id="history-button">申请记录</button>
+              </div>
+              <div class="station" id="station-row" hidden>
+                <div><strong>A01 · 观景台</strong><p class="muted">张家界·武陵源</p></div>
+                <span class="muted">未运行</span>
+              </div>
+            </section>
+          </div>
+          <div class="modal-layer" id="modal-layer" hidden>
+            <section class="dialog" role="dialog" aria-labelledby="dialog-title">
+              <header class="dialog-header">
+                <h2 id="dialog-title"></h2>
+                <button class="button close" type="button" id="close-button" aria-label="关闭">×</button>
+              </header>
+              <form id="application" hidden>
+                <div class="dialog-body">
+                  <div class="field">
+                    <span class="field-label" id="target-label">申请景区</span>
+                    <div class="picker" id="picker">
+                      <button class="button select" id="target-button" aria-labelledby="target-label target-name" aria-haspopup="listbox"
+                              aria-expanded="false" aria-controls="target-options" type="button">
+                        <span class="option-label"><strong id="target-name"></strong><span class="tag" id="target-current">当前工作景区</span></span>
+                        <span class="chevron" id="target-chevron" aria-hidden="true"></span>
+                      </button>
+                      <div class="choices popover" id="target-options" role="listbox" aria-labelledby="target-label" hidden></div>
+                    </div>
+                    <small class="muted" id="target-hint"></small>
+                  </div>
+                  <div class="field">
+                    <label for="applicant-name" class="field-label">申请人姓名</label>
+                    <input class="input" id="applicant-name" maxlength="20" placeholder="请输入申请人姓名" required>
+                  </div>
+                  <div class="field">
+                    <label for="location" class="field-label">具体地点</label>
+                    <input class="input" id="location" maxlength="60" placeholder="例如 东门观景台入口右侧" required aria-describedby="location-count">
+                    <small class="field-note muted"><span>填写现场人员能找到的位置</span><span id="location-count">0/60</span></small>
+                  </div>
+                  <p class="note" id="cross-note" hidden></p>
+                </div>
+                <footer class="dialog-footer">
+                  <button class="button" type="button" data-close>取消</button>
+                  <button class="button primary" type="submit" id="submit-button">提交申请</button>
+                </footer>
+              </form>
+              <section id="workspace-switch" hidden>
+                <div class="dialog-body">
+                  <p class="muted">切换后，上传和打印将进入所选景区的工作台。</p>
+                  <div class="choices" id="workspace-options" role="listbox" aria-label="工作景区"></div>
+                </div>
+                <footer class="dialog-footer">
+                  <button class="button" type="button" data-close>取消</button>
+                  <button class="button primary" id="confirm-switch" type="button">切换工作景区</button>
+                </footer>
+              </section>
+              <section id="history" hidden>
+                <div class="dialog-body">
+                  <p class="muted" id="history-description">本机在账号已授权景区提交的申请</p>
+                  <div class="history-list" id="history-list" aria-describedby="history-description"></div>
+                </div>
+                <footer class="dialog-footer"><button class="button" type="button" data-close>完成</button></footer>
+              </section>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <aside class="guide" aria-label="原型演示控制">
+        <h2>试用路径</h2>
+        <ol>
+          <li><button class="button step" type="button" data-step="workspace"><span>01</span> 切换工作景区</button></li>
+          <li><button class="button step" type="button" data-step="apply"><span>02</span> 选择申请景区</button></li>
+          <li><button class="button step" type="button" data-step="history"><span>03</span> 查看申请记录</button></li>
+        </ol>
+        <label for="permission">演示账号</label>
+        <select id="permission">
+          <option value="multi">有多个授权景区</option>
+          <option value="single">只有 1 个授权景区</option>
+        </select>
+        <dl class="state" aria-live="polite">
+          <div><dt>当前工作景区</dt><dd id="state-workspace"></dd></div>
+          <div><dt>本次申请景区</dt><dd id="state-target"></dd></div>
+          <div><dt>已提交申请</dt><dd id="state-history"></dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+  <script>
+    // 原型规则。当前工作景区与单笔申请归属分别维护。
+    const scenics = ['张家界·武陵源', '玉龙雪山·蓝月谷', '汉京中心（SOMA）'];
+    const $ = (id) => document.getElementById(id);
+    let allowed = [...scenics];
+    let workspace = allowed[0];
+    let target = workspace;
+    let switchTo = workspace;
+    let applications = [];
+    let page = 'upload';
+    let dialog = null;
+    let lastTrigger;
+
+    function renderWorkspace() {
+      $('workspace-name').textContent = workspace;
+      $('workspace-button').disabled = allowed.length === 1;
+      $('workspace-chevron').hidden = allowed.length === 1;
+      $('home-page').hidden = page !== 'home';
+      $('upload-page').hidden = page !== 'upload';
+      const hasStation = workspace === scenics[0];
+      $('station-row').hidden = !hasStation;
+      $('station-summary').textContent = hasStation ? '已绑定 1 个机位 · 0 个监听中' : '当前景区还没有绑定机位';
+      document.querySelectorAll('.nav button').forEach((button) => {
+        button.setAttribute('aria-current', button.dataset.page === page ? 'page' : 'false');
+      });
+      renderState();
+    }
+
+    function renderState() {
+      $('state-workspace').textContent = workspace;
+      $('state-target').textContent = dialog === 'apply' ? target : '—';
+      $('state-history').textContent = applications.length ? applications.length + ' 笔待审核' : '暂无';
+      $('history-button').textContent = applications.length ? '申请记录（' + applications.length + '）' : '申请记录';
+      document.querySelectorAll('[data-step]').forEach((button) => {
+        button.setAttribute('aria-pressed', button.dataset.step === dialog);
+      });
+    }
+
+    function showDialog(kind, trigger) {
+      lastTrigger = trigger;
+      dialog = kind;
+      hideOptions();
+      $('modal-layer').hidden = false;
+      $('workspace-content').inert = true;
+      $('application').hidden = kind !== 'apply';
+      $('history').hidden = kind !== 'history';
+      $('workspace-switch').hidden = kind !== 'workspace';
+      if (kind === 'apply') {
+        $('dialog-title').textContent = '申请机位';
+        $('application').reset();
+        target = workspace;
+        renderTarget();
+        (allowed.length > 1 ? $('target-button') : $('applicant-name')).focus();
+      } else if (kind === 'workspace') {
+        $('dialog-title').textContent = '切换工作景区';
+        switchTo = workspace;
+        renderWorkspaceOptions();
+        $('workspace-options').firstElementChild.focus();
+      } else {
+        $('dialog-title').textContent = '申请记录';
+        renderHistory();
+        $('close-button').focus();
+      }
+      renderState();
+    }
+
+    function closeDialog() {
+      hideOptions();
+      dialog = null;
+      $('modal-layer').hidden = true;
+      $('workspace-content').inert = false;
+      renderState();
+      if (lastTrigger && !lastTrigger.disabled) lastTrigger.focus();
+    }
+
+    function renderTarget() {
+      $('target-name').textContent = target;
+      $('target-current').hidden = target !== workspace;
+      $('target-button').disabled = allowed.length === 1;
+      $('target-chevron').hidden = allowed.length === 1;
+      $('target-hint').textContent = allowed.length === 1 ? '此账号仅开通该景区' : '每次申请选择一个已授权景区';
+      $('cross-note').hidden = target === workspace;
+      $('cross-note').textContent = '机位将归属「' + target + '」，工作台仍停留在「' + workspace + '」。';
+      renderLocation();
+      renderState();
+    }
+
+    function renderLocation() {
+      $('location-count').textContent = $('location').value.length + '/60';
+      $('submit-button').disabled = !$('applicant-name').value.trim() || !$('location').value.trim();
+    }
+
+    function renderOptions(container, selected, choose) {
+      container.replaceChildren();
+      for (const scenic of allowed) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'option';
+        button.setAttribute('role', 'option');
+        button.setAttribute('aria-selected', scenic === selected);
+        const label = document.createElement('span');
+        label.className = 'option-label';
+        label.textContent = scenic;
+        if (scenic === workspace) {
+          const tag = document.createElement('span');
+          tag.className = 'tag';
+          tag.textContent = '当前工作景区';
+          label.append(tag);
+        }
+        button.append(label);
+        if (scenic === selected) {
+          const tick = document.createElement('span');
+          tick.textContent = '✓';
+          tick.setAttribute('aria-hidden', 'true');
+          button.append(tick);
+        }
+        button.addEventListener('click', () => choose(scenic));
+        container.append(button);
+      }
+    }
+
+    function openOptions() {
+      renderOptions($('target-options'), target, (scenic) => {
+        target = scenic;
+        hideOptions();
+        renderTarget();
+        $('target-button').focus();
+      });
+      $('target-options').hidden = false;
+      $('target-button').setAttribute('aria-expanded', 'true');
+      $('target-options').querySelector('[aria-selected="true"]').focus();
+    }
+
+    function hideOptions() {
+      $('target-options').hidden = true;
+      $('target-button').setAttribute('aria-expanded', 'false');
+    }
+
+    function renderWorkspaceOptions() {
+      renderOptions($('workspace-options'), switchTo, (scenic) => {
+        switchTo = scenic;
+        renderWorkspaceOptions();
+        $('workspace-options').querySelector('[aria-selected="true"]').focus();
+      });
+      $('confirm-switch').disabled = switchTo === workspace;
+    }
+
+    function renderHistory() {
+      const list = $('history-list');
+      list.replaceChildren();
+      if (!applications.length) {
+        list.textContent = '暂无申请。在申请表填写具体地点后，可在这里查看演示结果。';
+      }
+      for (const application of applications) {
+        const row = document.createElement('div');
+        row.className = 'station';
+        const info = document.createElement('div');
+        const name = document.createElement('strong');
+        name.textContent = application.scenic;
+        const place = document.createElement('p');
+        place.className = 'muted';
+        place.textContent = [application.name, application.location].filter(Boolean).join(' · ');
+        info.append(name, place);
+        const status = document.createElement('span');
+        status.className = 'tag status';
+        status.textContent = '待审核';
+        row.append(info, status);
+        list.append(row);
+      }
+    }
+
+    document.querySelectorAll('[data-page]').forEach((button) => {
+      button.addEventListener('click', () => {
+        if (dialog) closeDialog();
+        page = button.dataset.page;
+        renderWorkspace();
+        button.blur();
+      });
+    });
+    document.querySelectorAll('[data-step]').forEach((button) => {
+      button.addEventListener('click', () => {
+        if (button.dataset.step === 'workspace' && allowed.length === 1) {
+          if (dialog) closeDialog();
+          page = 'home';
+          renderWorkspace();
+          return;
+        }
+        showDialog(button.dataset.step, button);
+      });
+    });
+    $('workspace-button').addEventListener('click', (event) => showDialog('workspace', event.currentTarget));
+    $('apply-button').addEventListener('click', (event) => showDialog('apply', event.currentTarget));
+    $('history-button').addEventListener('click', (event) => showDialog('history', event.currentTarget));
+    $('close-button').addEventListener('click', closeDialog);
+    document.querySelectorAll('[data-close]').forEach((button) => button.addEventListener('click', closeDialog));
+    $('modal-layer').addEventListener('click', (event) => {
+      if (event.target === $('modal-layer')) closeDialog();
+    });
+    $('target-button').addEventListener('click', () => {
+      if ($('target-options').hidden) openOptions();
+      else hideOptions();
+    });
+    $('application').addEventListener('input', renderLocation);
+    $('confirm-switch').addEventListener('click', () => {
+      workspace = switchTo;
+      closeDialog();
+      renderWorkspace();
+    });
+    $('application').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const name = $('applicant-name').value.trim();
+      const location = $('location').value.trim();
+      if (!name || !location || !allowed.includes(target)) return;
+      applications.unshift({ scenic: target, name, location });
+      showDialog('history', $('history-button'));
+    });
+    $('permission').addEventListener('change', () => {
+      allowed = $('permission').value === 'single' ? scenics.slice(0, 1) : [...scenics];
+      workspace = allowed[0];
+      applications = [];
+      page = 'upload';
+      renderWorkspace();
+      showDialog('apply', $('permission'));
+    });
+    document.addEventListener('click', (event) => {
+      if (!$('picker').contains(event.target)) hideOptions();
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && dialog) {
+        if ($('target-options').hidden) closeDialog();
+        else {
+          hideOptions();
+          $('target-button').focus();
+        }
+      }
+      const option = document.activeElement;
+      if (option.getAttribute('role') === 'option' && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+        event.preventDefault();
+        const next = event.key === 'ArrowDown' ? option.nextElementSibling : option.previousElementSibling;
+        if (next) next.focus();
+      }
+    });
+
+    renderWorkspace();
+    showDialog('apply', $('apply-button'));
+  </script>
+</body>
+</html>
