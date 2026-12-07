@@ -69,6 +69,7 @@ extension _PrintOperations on NativePrintRuntime {
     ) {
       if (!_listing) _refreshLater();
     });
+    if (readOnly) return;
     _scheduleAuto();
     _scheduleMonitor();
   }

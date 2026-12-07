@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../branding.dart';
 import '../ui/app_dialogs.dart';
@@ -66,6 +68,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   String filter = 'UNPRINTED';
   bool _viewingBatches = false;
   bool _showQueue = false;
+  String? _queueProfile;
   String? _queueLocation;
   Object? _openingLocation;
   final selected = <String>{};
@@ -75,11 +78,14 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   Timer? _generationCheckTimer;
   Timer? _printReconnectTimer;
   int _printReconnectAttempts = 0;
+  int _queuePage = 1;
   bool _readingGenerationChecks = false;
   (String, bool)? _generationNotice;
+  bool _wasConnected = false;
   @override
   void initState() {
     super.initState();
+    _wasConnected = bridge.connected;
     final previous = bridge.state['jobQuery']?['printStatus'];
     if (previous == _generatingFilter || previous == 'PRINTED') {
       filter = previous as String;
@@ -122,6 +128,23 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   }
 
   void changed() {
+    final connected = bridge.connected;
+    if (connected && !_wasConnected && _showQueue && bridge.configured) {
+      if (_queueProfile == bridge.config['activeScenicProfileId']) {
+        final number = _queuePage;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && widget.visible && bridge.connected && _showQueue) {
+            unawaited(query(number: number));
+          }
+        });
+      } else {
+        _showQueue = false;
+        _queueLocation = null;
+        _queueProfile = null;
+      }
+    }
+    _wasConnected = connected;
+    if (!bridge.canSend) _viewingBatches = false;
     _syncPrinterMonitoring();
     _syncPrintReconnect();
     if (mounted) setState(() {});
@@ -129,7 +152,11 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
 
   void _syncPrintReconnect() {
     if (bridge.connected) _printReconnectAttempts = 0;
-    if (!widget.visible || bridge.connected || !bridge.occupied) {
+    if (!widget.visible ||
+        bridge.connected ||
+        !bridge.occupied ||
+        bridge.stoppedByUser ||
+        bridge.stopping) {
       _printReconnectTimer?.cancel();
       _printReconnectTimer = null;
       return;
@@ -142,12 +169,123 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _connectPrinting() =>
-      widget.session?.startPrinting() ?? bridge.start();
+  Future<void> _connectPrinting({bool resume = false}) =>
+      widget.session?.startPrinting(resume: resume) ??
+      bridge.start(resume: resume);
 
   Widget _reconnectButton() => TextButton(
-    onPressed: bridge.starting ? null : _connectPrinting,
-    child: Text(bridge.storageUnavailable ? '重新检查打印存储' : '重新连接打印'),
+    onPressed: bridge.starting || bridge.stopping
+        ? null
+        : () {
+            _printReconnectAttempts = 0;
+            unawaited(_connectPrinting(resume: true));
+          },
+    child: Text(bridge.storageUnavailable ? '重新检查打印存储' : '恢复打印'),
+  );
+
+  Future<void> _stopPrinting() async {
+    if (!await confirm(
+          '停止打印服务',
+          '本机将停止接新单，当前工单处理和回写完成后释放打印服务。你仍可查看工单和照片。',
+          '停止打印服务',
+        ) ||
+        !mounted) {
+      return;
+    }
+    try {
+      await bridge.stopPrinting();
+    } catch (error) {
+      if (!mounted) return;
+      await showAppMessage(
+        context,
+        title: '停止打印服务失败',
+        message: appErrorMessage(error),
+      );
+    }
+  }
+
+  Future<void> _openSystemPrinters() async {
+    try {
+      if (await launchUrl(Uri.parse('ms-settings:printers'))) return;
+    } catch (_) {
+      // Windows settings can also be opened from the Start menu.
+    }
+    if (mounted) {
+      await showAppMessage(
+        context,
+        title: '无法打开 Windows 打印设置',
+        message: '请打开 Windows「设置 → 打印机和扫描仪」，选择打印机并查看队列。',
+      );
+    }
+  }
+
+  Future<void> _openOtherWorkstation() async {
+    if (await bridge.openOtherWorkstation() || !mounted) return;
+    await showAppMessage(
+      context,
+      title: '无法打开原工作台',
+      message: '请检查 Windows 系统托盘，或稍后点「恢复打印」。',
+    );
+  }
+
+  Widget _serviceStatus() {
+    if (bridge.canSend) return const SizedBox.shrink();
+    final detail = bridge.snapshot['state']?['activePrintJob'];
+    final active = detail is Map ? detail['id'] : null;
+    final message = bridge.stopping
+        ? active == null
+              ? '正在停止接单，等待在途操作完成'
+              : '正在等待工单 #$active 处理和回写完成'
+        : bridge.stoppedByUser
+        ? '本机打印服务已停止'
+        : bridge.starting
+        ? '正在连接本机打印服务'
+        : bridge.error ?? '本机打印服务暂不可用';
+    return MaterialBanner(
+      content: Text(
+        '$message${bridge.readOnly && bridge.configured ? '。仍可查看工单和照片。' : '。'}',
+      ),
+      actions: [
+        if (bridge.otherWorkstationAvailable)
+          TextButton(
+            onPressed: _openOtherWorkstation,
+            child: const Text('打开正在运行的工作台'),
+          ),
+        if (!bridge.stopping) _reconnectButton(),
+        if (Platform.isWindows)
+          TextButton(
+            onPressed: _openSystemPrinters,
+            child: const Text('打开 Windows 打印设置'),
+          ),
+        if (bridge.stopping && !Platform.isWindows) const Text('请稍候'),
+      ],
+    );
+  }
+
+  Widget _settingsContent({required bool embedded}) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (bridge.canSend)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            onPressed: _stopPrinting,
+            child: const Text('停止打印服务'),
+          ),
+        )
+      else
+        _serviceStatus(),
+      if (bridge.canSend || (!bridge.stopping && bridge.canConfigureEngine))
+        Expanded(
+          child: SettingsPanel(
+            bridge: bridge,
+            perform: perform,
+            embedded: embedded,
+            session: widget.session,
+            engineOnly: !bridge.canSend,
+          ),
+        ),
+    ],
   );
 
   void _syncPrinterMonitoring() {
@@ -157,7 +295,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         lifecycle != AppLifecycleState.hidden &&
         lifecycle != AppLifecycleState.paused &&
         lifecycle != AppLifecycleState.detached &&
-        bridge.connected &&
+        bridge.canSend &&
         bridge.configured &&
         bridge.config['statusCommand'] != null;
     if (visible == _monitoringPrinters) return;
@@ -346,9 +484,12 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     if (switched) {
       if (printLocationSwitchLocked(bridge)) return;
       final opening = _openingLocation = Object();
-      final activated = await perform('activateScenicProfile', [
-        {'id': id},
-      ]);
+      final activated = await perform(
+        bridge.readOnly ? 'browseScenicProfile' : 'activateScenicProfile',
+        [
+          {'id': id},
+        ],
+      );
       if (!mounted || _openingLocation != opening) return;
       _openingLocation = null;
       if (!activated || bridge.config['activeScenicProfileId'] != id) return;
@@ -360,6 +501,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         _viewingBatches = false;
       }
       _queueLocation = location;
+      _queueProfile = id;
       _showQueue = true;
     });
   }
@@ -368,6 +510,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     _openingLocation = null;
     setState(() {
       _queueLocation = null;
+      _queueProfile = null;
       _showQueue = false;
     });
   }
@@ -433,9 +576,10 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       if ((page == 0 && bridge.configured) || page != 0) header(),
-      if (page == 0) PrinterStatusStrip(bridge: bridge),
+      if (page == 0 && bridge.canSend) PrinterStatusStrip(bridge: bridge),
+      if (page == 0 && !bridge.canSend) _serviceStatus(),
       if (bridge.busy) const LinearProgressIndicator(minHeight: 2),
-      if (bridge.error != null)
+      if (bridge.error != null && bridge.canSend)
         Container(
           color: const Color(0xfffff0e8),
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
@@ -463,32 +607,21 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           ),
         ),
       Expanded(
-        child: !bridge.connected
-            ? Center(
-                child: bridge.storageUnavailable || bridge.error != null
-                    ? _reconnectButton()
-                    : Text(bridge.error == null ? '正在连接打印内核…' : '暂时无法使用打印'),
-              )
-            : IndexedStack(
-                sizing: StackFit.expand,
-                index: !bridge.configured || page == 1
-                    ? 0
-                    : page == 0
-                    ? 1
-                    : 2,
-                children: [
-                  SettingsPanel(
-                    bridge: bridge,
-                    perform: perform,
-                    embedded: false,
-                    session: widget.session,
-                  ),
-                  bridge.configured
-                      ? jobsView()
-                      : const Center(child: Text('请先在「打印设置」申请景区打印权限。')),
-                  logsView(),
-                ],
-              ),
+        child: IndexedStack(
+          sizing: StackFit.expand,
+          index: (!bridge.configured && bridge.canSend) || page == 1
+              ? 0
+              : page == 0
+              ? 1
+              : 2,
+          children: [
+            _settingsContent(embedded: false),
+            bridge.configured
+                ? jobsView()
+                : const Center(child: Text('请先在「打印设置」申请景区打印权限。')),
+            if (bridge.canSend) logsView() else _serviceStatus(),
+          ],
+        ),
       ),
     ],
   );
@@ -550,7 +683,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  if (putControlsInHeader && bridge.connected) ...[
+                  if (putControlsInHeader) ...[
                     const SizedBox(width: 16),
                     const SizedBox(
                       height: 24,
@@ -558,7 +691,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                     ),
                     const SizedBox(width: 8),
                     Flexible(child: _scenicControl()),
-                    if (bridge.configured) ...[
+                    if (bridge.canSend) ...[
                       const SizedBox(width: 12),
                       _connectionStatus(),
                     ],
@@ -566,12 +699,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 ],
               ),
               actions: [
-                if (putControlsInHeader &&
-                    bridge.connected &&
-                    bridge.configured)
+                if (putControlsInHeader && bridge.canSend && bridge.configured)
                   _autoPrintControl(),
-                if (putControlsInHeader && bridge.connected)
-                  _printSettingsButton(),
+                if (putControlsInHeader) _printSettingsButton(),
                 const SizedBox(width: 8),
                 UpdateButton(session: widget.session),
                 const SizedBox(width: 8),
@@ -599,47 +729,24 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                   ),
                 ),
                 const Divider(height: 1, color: WorkstationStyle.line),
-                Expanded(
-                  child: SettingsPanel(
-                    bridge: bridge,
-                    perform: perform,
-                    embedded: true,
-                    session: widget.session,
-                  ),
-                ),
+                Expanded(child: _settingsContent(embedded: true)),
               ],
             ),
           ),
         ),
         body: SafeArea(
           top: false,
-          child: !bridge.connected
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          bridge.error == null
-                              ? '正在连接打印内核…'
-                              : appErrorMessage(bridge.error!),
-                          textAlign: TextAlign.center,
-                        ),
-                        if (bridge.error != null && bridge.canConfigureEngine)
-                          _printSettingsButton(),
-                        if (bridge.error != null) _reconnectButton(),
-                      ],
-                    ),
-                  ),
-                )
-              : IndexedStack(
+          child: Column(
+            children: [
+              _serviceStatus(),
+              Expanded(
+                child: IndexedStack(
                   sizing: StackFit.expand,
                   index: showQueue ? 1 : 0,
                   children: [
                     Column(
                       children: [
-                        _recoveryBanner(),
+                        if (bridge.canSend) _recoveryBanner(),
                         Expanded(
                           child: PrintLocationsPage(
                             bridge: bridge,
@@ -654,6 +761,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                     if (showQueue) _embeddedWorkspace(putControlsInHeader),
                   ],
                 ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -696,7 +806,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 _scenicControl(),
-                if (bridge.configured) ...[
+                if (bridge.canSend && bridge.configured) ...[
                   _connectionStatus(),
                   _autoPrintControl(),
                 ],
@@ -704,7 +814,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               ],
             ),
           if (bridge.busy) const LinearProgressIndicator(minHeight: 2),
-          if (bridge.error case final error?)
+          if (bridge.error case final error? when bridge.canSend)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: SelectableText(
@@ -712,7 +822,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 style: const TextStyle(color: WorkstationStyle.bad),
               ),
             ),
-          if (bridge.configured && bridge.config['statusCommand'] == null)
+          if (bridge.canSend &&
+              bridge.configured &&
+              bridge.config['statusCommand'] == null)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 6),
               child: Text(
@@ -721,7 +833,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               ),
             ),
           if (!putControlsInHeader) const SizedBox(height: 8),
-          PrinterStatusStrip(bridge: bridge),
+          if (bridge.canSend) PrinterStatusStrip(bridge: bridge),
           Expanded(child: jobsView(compact: true)),
         ],
       ),
@@ -730,7 +842,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
 
   Widget _printSettingsButton() => TextButton.icon(
     key: const ValueKey('print-settings-button'),
-    onPressed: bridge.configured || bridge.canConfigureEngine
+    onPressed: bridge.configured || bridge.canConfigureEngine || !bridge.canSend
         ? openConfig
         : null,
     style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
@@ -870,7 +982,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                   : '连接中',
             ),
             const SizedBox(width: 20),
-            _autoPrintControl(),
+            if (bridge.canSend) _autoPrintControl(),
           ],
         ),
       ],
@@ -889,7 +1001,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         : pending
         ? _pendingRows(state)
         : bridge.jobs;
-    final ids = generating
+    final ids = generating || !bridge.canSend
         ? <String>{}
         : {
             for (final job in jobs)
@@ -903,6 +1015,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final loading = state['listBusy'] == true || bridge.working;
     final total = (jobPage?['total'] as num?)?.toInt() ?? 0;
     final number = (jobPage?['pageNum'] as num?)?.toInt() ?? 1;
+    if (jobPage != null) _queuePage = number;
     final pageSize = (jobPage?['pageSize'] as num?)?.toInt() ?? 20;
     return Padding(
       padding: EdgeInsets.all(compact ? 0 : 16),
@@ -928,7 +1041,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                         fontWeight: FontWeight.w600,
                       ),
                       child: _queueColumns(
-                        checkbox: generating ? null : _selectAll(ids),
+                        checkbox: generating || !bridge.canSend
+                            ? null
+                            : _selectAll(ids),
                         identity: Text(
                           generating ? '取片卡尾号 / 小票' : '取片卡尾号 / 工单',
                         ),
@@ -936,7 +1051,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                         details: const Text('打印内容'),
                         status: const Text('状态'),
                         time: Text(generating ? '提交时间' : '创建时间'),
-                        action: generating ? null : const Text('操作'),
+                        action: generating || !bridge.canSend
+                            ? null
+                            : const Text('操作'),
                       ),
                     ),
                   )
@@ -993,6 +1110,13 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                     ),
                   if (pending && matchesFilter)
                     _printIssueControls(state, number),
+                  if (jobs.isNotEmpty &&
+                      listError != null &&
+                      listError.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                      child: Text(appErrorMessage(listError)),
+                    ),
                   ?header,
                   Expanded(
                     child: jobs.isEmpty
@@ -1039,14 +1163,15 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                         ),
                         IconButton(
                           tooltip: '上一页',
-                          onPressed: number > 1 && !bridge.busy
+                          onPressed: number > 1 && !bridge.queryBusy
                               ? () => query(number: number - 1)
                               : null,
                           icon: const Icon(Icons.chevron_left),
                         ),
                         IconButton(
                           tooltip: '下一页',
-                          onPressed: number * pageSize < total && !bridge.busy
+                          onPressed:
+                              number * pageSize < total && !bridge.queryBusy
                               ? () => query(number: number + 1)
                               : null,
                           icon: const Icon(Icons.chevron_right),
@@ -1064,12 +1189,11 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   }
 
   String _emptyQueueMessage(bool generating, bool loading, String? listError) {
-    if (!generating) return '暂无符合条件的打印任务';
-    if (loading) return '正在查询生成中的任务…';
+    if (loading) return generating ? '正在查询生成中的任务…' : '正在查询打印工单…';
     if (listError != null && listError.isNotEmpty) {
       return appErrorMessage(listError);
     }
-    return '暂无正在生成的任务';
+    return generating ? '暂无正在生成的任务' : '暂无符合条件的打印任务';
   }
 
   Widget _queueToolbar(int pageNumber) => Padding(
@@ -1099,9 +1223,15 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                   if (changed) query();
                 },
               ),
-            _queueTab('查看批次', _viewingBatches, () {
-              setState(() => _viewingBatches = true);
-            }),
+            _queueTab(
+              '查看批次',
+              _viewingBatches,
+              bridge.canSend
+                  ? () {
+                      setState(() => _viewingBatches = true);
+                    }
+                  : null,
+            ),
           ],
         ),
         Wrap(
@@ -1129,7 +1259,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             if (!_viewingBatches) ...[
               JobCreatedRangeField(
                 value: dates,
-                enabled: !bridge.busy,
+                enabled: !bridge.queryBusy,
                 onChanged: (range) {
                   setState(() => dates = range);
                   query();
@@ -1137,11 +1267,13 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               ),
               IconButton(
                 tooltip: filter == _generatingFilter ? '刷新生成中的任务' : '刷新打印任务',
-                onPressed: bridge.busy ? null : () => query(number: pageNumber),
+                onPressed: bridge.queryBusy
+                    ? null
+                    : () => query(number: pageNumber),
                 icon: const Icon(Icons.refresh, size: 20),
               ),
             ],
-            if (widget.embedded)
+            if (widget.embedded && bridge.canSend)
               TextButton.icon(
                 style: _queueButtonStyle(),
                 onPressed: _openLogs,
@@ -1154,7 +1286,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     ),
   );
 
-  Widget _queueTab(String label, bool active, VoidCallback onPressed) =>
+  Widget _queueTab(String label, bool active, VoidCallback? onPressed) =>
       Semantics(
         selected: active,
         child: TextButton(
@@ -1164,7 +1296,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 : WorkstationStyle.muted,
             background: active ? WorkstationStyle.accentSoft : null,
           ),
-          onPressed: bridge.busy ? null : onPressed,
+          onPressed: bridge.queryBusy ? null : onPressed,
           child: Text(label),
         ),
       );
@@ -1448,7 +1580,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             ),
           if (canCheck)
             OutlinedButton(
-              onPressed: widget.session == null
+              onPressed: !bridge.canSend || widget.session == null
                   ? null
                   : () => _checkGenerationImage(
                       receiptId,
@@ -1562,7 +1694,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               Text('$label · 补生成处理中', style: _jobMeta)
             else if (state == 'READY')
               OutlinedButton(
-                onPressed: bridge.busy || widget.session == null
+                onPressed:
+                    !bridge.canSend || bridge.busy || widget.session == null
                     ? null
                     : () => perform('retryGenerationImage', [id, taskId]),
                 child: Text('补生成 · $label'),
@@ -1635,23 +1768,25 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       ),
     );
 
-    final checkbox = Tooltip(
-      message: '选择工单 #$id',
-      child: Checkbox(
-        value: isSelected,
-        onChanged:
-            bridge.busy ||
-                !_JobAction.values.any((action) => action.supports(job))
-            ? null
-            : (checked) => setState(() {
-                if (checked == true) {
-                  selected.add(id);
-                } else {
-                  selected.remove(id);
-                }
-              }),
-      ),
-    );
+    final checkbox = !bridge.canSend
+        ? null
+        : Tooltip(
+            message: '选择工单 #$id',
+            child: Checkbox(
+              value: isSelected,
+              onChanged:
+                  bridge.busy ||
+                      !_JobAction.values.any((action) => action.supports(job))
+                  ? null
+                  : (checked) => setState(() {
+                      if (checked == true) {
+                        selected.add(id);
+                      } else {
+                        selected.remove(id);
+                      }
+                    }),
+            ),
+          );
     final identity = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1722,7 +1857,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final status = StatusBadge(
       status: state == 'FAILED' && reason.contains('缺纸') ? 'PAPER_OUT' : state,
     );
-    final action = _rowAction(job, id);
+    final action = bridge.canSend
+        ? _rowAction(job, id)
+        : const SizedBox.shrink();
     return ColoredBox(
       key: ValueKey(id),
       color: isSelected ? WorkstationStyle.accentSoft : WorkstationStyle.card,
@@ -1744,7 +1881,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   spacing: 6,
                   children: [
-                    checkbox,
+                    ?checkbox,
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,

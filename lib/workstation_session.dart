@@ -128,7 +128,7 @@ class WorkstationSession extends ChangeNotifier {
   String? get personnelToken =>
       closingWorkspace || workspaceLocked ? null : account?.token;
 
-  Future<void> startPrinting() {
+  Future<void> startPrinting({bool resume = false}) {
     if (uploadsOnly ||
         closingWorkspace ||
         (account != null && (scenic == null || account!.token == null))) {
@@ -138,6 +138,7 @@ class WorkstationSession extends ChangeNotifier {
       personnelToken: account?.token,
       personnelOrigin: account?.origin,
       scenicId: scenic?.id,
+      resume: resume,
     );
   }
 

@@ -69,7 +69,9 @@ class _PrintEnrollmentPanelState extends State<PrintEnrollmentPanel> {
   }
 
   Future<void> _run(Future<void> Function() action) async {
-    if (_activity.value.busy || widget.bridge.busy) return;
+    if (_activity.value.busy || widget.bridge.busy || !widget.bridge.canSend) {
+      return;
+    }
     _activity.value = (busy: true, error: null);
     try {
       await action();
@@ -176,7 +178,10 @@ class _PrintEnrollmentPanelState extends State<PrintEnrollmentPanel> {
           SelectableText('申请编号 ${row['id']}'),
           if (row['reviewReason'] case final String reason) Text(reason),
           TextButton(
-            onPressed: _activity.value.busy || widget.bridge.busy
+            onPressed:
+                _activity.value.busy ||
+                    widget.bridge.busy ||
+                    !widget.bridge.canSend
                 ? null
                 : () => _run(() => _refresh(row)),
             child: const Text('刷新申请状态'),
@@ -213,7 +218,9 @@ class _PrintEnrollmentPanelState extends State<PrintEnrollmentPanel> {
           runSpacing: 8,
           children: [
             FilledButton.icon(
-              onPressed: busy || widget.bridge.busy ? null : _apply,
+              onPressed: busy || widget.bridge.busy || !widget.bridge.canSend
+                  ? null
+                  : _apply,
               icon: const Icon(Icons.add),
               label: const Text('申请打印权限'),
             ),

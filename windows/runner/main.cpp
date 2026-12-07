@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <memory>
 
 #include "flutter_window.h"
@@ -18,8 +19,18 @@ struct CloseHandleOnExit {
   void operator()(HANDLE handle) const { ::CloseHandle(handle); }
 };
 
-bool ActivateExistingWindow() {
-  const HWND window = ::FindWindowW(Win32Window::kClassName, nullptr);
+HWND FindOtherWorkstationWindow(const DWORD excluded_pid) {
+  HWND window = nullptr;
+  while ((window = ::FindWindowExW(nullptr, window, Win32Window::kClassName,
+                                   kWorkstationTitle))) {
+    DWORD owner_pid = 0;
+    ::GetWindowThreadProcessId(window, &owner_pid);
+    if (owner_pid && owner_pid != excluded_pid) return window;
+  }
+  return nullptr;
+}
+
+bool ActivateExistingWindow(HWND window) {
   if (!window) {
     return false;
   }
@@ -45,6 +56,19 @@ int StartupError(const wchar_t* message) {
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  const auto arguments = GetCommandLineArguments();
+  if (arguments.size() == 2 &&
+      (arguments[0] == "--find-other-workstation" ||
+       arguments[0] == "--open-other-workstation")) {
+    char* end = nullptr;
+    const DWORD excluded_pid = std::strtoul(arguments[1].c_str(), &end, 10);
+    if (!excluded_pid || *end != '\0') return EXIT_FAILURE;
+    const HWND window = FindOtherWorkstationWindow(excluded_pid);
+    const bool found = arguments[0] == "--find-other-workstation"
+                           ? window != nullptr
+                           : ActivateExistingWindow(window);
+    return found ? EXIT_SUCCESS : EXIT_FAILURE;
+  }
   // Take the mutex before starting Flutter, the tray or the print service.
   const std::unique_ptr<void, CloseHandleOnExit> mutex(
       ::CreateMutexW(nullptr, FALSE, kWorkstationMutex));
@@ -60,7 +84,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     if (state != WAIT_TIMEOUT) {
       return StartupError(L"暂时无法打开工作台，请稍后再试。");
     }
-    if (ActivateExistingWindow()) {
+    if (ActivateExistingWindow(
+            ::FindWindowW(Win32Window::kClassName, nullptr))) {
       return EXIT_SUCCESS;
     }
     if (::GetTickCount64() >= deadline) {

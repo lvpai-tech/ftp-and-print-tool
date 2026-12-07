@@ -18,6 +18,11 @@ class ControlledBridge extends PrintBridge {
   final calls = <String>[];
   final arguments = <String, List<dynamic>>{};
   bool askPaperConfirmation = false;
+  void finishPrinting() {
+    snapshot['state'] = {...state, 'printBusy': false};
+    notifyListeners();
+  }
+
   ControlledBridge({bool configured = true}) {
     connected = true;
     snapshot = {
@@ -144,6 +149,7 @@ class _ReconnectingBridge extends ControlledBridge {
     String? personnelToken,
     Uri? personnelOrigin,
     String? scenicId,
+    bool resume = false,
   }) async {
     attempts++;
     connected = true;
@@ -151,6 +157,17 @@ class _ReconnectingBridge extends ControlledBridge {
     error = null;
     notifyListeners();
   }
+}
+
+class _ReadOnlyBridge extends ControlledBridge {
+  _ReadOnlyBridge() {
+    connected = false;
+    occupied = true;
+    error = '本机打印服务正在使用中';
+  }
+
+  @override
+  bool get readOnly => true;
 }
 
 class GeneratingQueueBridge extends ControlledBridge {
@@ -312,12 +329,65 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
     );
-    expect(find.text('重新连接打印'), findsOneWidget);
+    expect(find.text('恢复打印'), findsOneWidget);
     expect(bridge.attempts, 0);
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
     expect(bridge.attempts, 1);
     expect(find.text('核对工单 9007199254740993'), findsOneWidget);
+  });
+
+  testWidgets('占用时可打开打印点、查看和刷新已打印工单', (tester) async {
+    final bridge = _ReadOnlyBridge();
+    bridge.snapshot['state'] = {
+      ...bridge.state,
+      'jobPage': {
+        'total': 1,
+        'pageNum': 1,
+        'list': [
+          {'id': '9007199254740993', 'status': 'PRINTED', 'cardTail': '4987'},
+        ],
+      },
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Workstation(bridge: bridge, embedded: true, onBack: () {}),
+      ),
+    );
+    await openCurrentPrintLocation(tester);
+    await tester.tap(find.text('已打印').hitTestable().first);
+    await tester.pumpAndSettle();
+    expect(find.text('4987'), findsOneWidget);
+    expect(find.text('重新打印'), findsNothing);
+    expect(find.byType(Switch), findsNothing);
+    expect(bridge.arguments['queryJobs']?.first['printStatus'], 'PRINTED');
+    await tester.tap(find.byTooltip('刷新打印任务'));
+    await tester.pumpAndSettle();
+    expect(bridge.calls.where((method) => method == 'queryJobs'), hasLength(2));
+    expect(bridge.calls, contains('previewJob'));
+    expect(bridge.calls, contains('previewJobImage'));
+  });
+
+  testWidgets('手动停止打印先暂停接单，活动工单结束后才关闭', (tester) async {
+    final bridge = ControlledBridge();
+    bridge.snapshot['state'] = {...bridge.state, 'printBusy': true};
+    await tester.pumpWidget(
+      MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
+    );
+    await tester.tap(find.text('打印设置').hitTestable().first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('停止打印服务').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '停止打印服务'));
+    await tester.pumpAndSettle();
+    expect(bridge.calls, contains('pauseForExit'));
+    expect(bridge.connected, isTrue);
+    expect(bridge.stopping, isTrue);
+    bridge.finishPrinting();
+    await tester.pumpAndSettle();
+    expect(bridge.connected, isFalse);
+    expect(bridge.stoppedByUser, isTrue);
+    expect(bridge.stopping, isFalse);
   });
 
   testWidgets('已打印列表重打开选片，短窗口可清空、全选和提交', (tester) async {

@@ -434,6 +434,7 @@ extension _PrintExecution on NativePrintRuntime {
   }
 
   void _startReconcile() {
+    if (readOnly) return;
     final store = _store;
     if (store == null ||
         store.error != null ||

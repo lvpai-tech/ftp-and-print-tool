@@ -18,12 +18,19 @@ import 'print_enrollment.dart';
 typedef Json = Map<String, dynamic>;
 typedef ZipExportProgress = ({int completed, int total, bool saving});
 
-const _occupiedMessage = '打印服务暂被占用。旧任务收尾后可重新连接；若另一工作台还在运行，可从系统托盘打开它。';
+const _occupiedMessage = '本机打印服务正在使用中';
 
 /// Flutter 与独立打印进程之间的私有管道。断开后禁止自动重试送打。
 class PrintBridge extends ChangeNotifier {
   Process? _process;
   NativePrintRuntime? _native;
+  NativePrintRuntime? _viewer;
+  Future<NativePrintRuntime> Function()? _createViewer;
+  Future<void>? _openingViewer;
+  Future<void>? _stopping;
+  bool stoppedByUser = false;
+  bool get stopping => _stopping != null;
+  bool get canSend => connected && !stoppedByUser;
   File? _enginePreference;
   bool? _selectedNodeEngine;
   bool useNodeOnRestart = true;
@@ -33,6 +40,7 @@ class PrintBridge extends ChangeNotifier {
   bool get canChangeEngine =>
       canConfigureEngine &&
       !starting &&
+      !stopping &&
       !busy &&
       !savingEngine &&
       state['autoPrint'] != true;
@@ -75,19 +83,25 @@ class PrintBridge extends ChangeNotifier {
   String? systemPrinterIssue;
   bool storageUnavailable = false;
   bool occupied = false;
+  bool otherWorkstationAvailable = false;
   Future<void>? _starting;
   Future<void>? _checkingPrinters;
   bool connected = false;
   bool working = false;
   bool starting = false;
-  bool get configured => snapshot['configured'] == true;
-  Json get state => Map<String, dynamic>.from(snapshot['state'] ?? {});
-  Json get config => Map<String, dynamic>.from(snapshot['config'] ?? {});
+  bool get readOnly => _viewer != null;
+  Json _viewSnapshot = {};
+  Json get _currentSnapshot => _viewer != null ? _viewSnapshot : snapshot;
+  bool get configured => _currentSnapshot['configured'] == true;
+  Json get state => Map<String, dynamic>.from(_currentSnapshot['state'] ?? {});
+  Json get config =>
+      Map<String, dynamic>.from(_currentSnapshot['config'] ?? {});
   List<Json> get jobs => (state['jobPage']?['list'] as List? ?? [])
       .map((e) => Map<String, dynamic>.from(e as Map))
       .toList();
-  bool get printing => state['printBusy'] == true;
+  bool get printing => snapshot['state']?['printBusy'] == true;
   bool get busy => working || printing;
+  bool get queryBusy => working || (printing && !readOnly);
   Iterable<Json> get printerStates =>
       (state['printerStates'] as List? ?? const []).whereType<Json>();
 
@@ -115,8 +129,12 @@ class PrintBridge extends ChangeNotifier {
     String? personnelToken,
     Uri? personnelOrigin,
     String? scenicId,
+    bool resume = false,
   }) {
-    if (connected) return Future.value();
+    if (connected || stopping || (stoppedByUser && !resume)) {
+      return Future.value();
+    }
+    if (resume) stoppedByUser = false;
     return _starting ??= _start(
       personnelToken: personnelToken,
       personnelOrigin: personnelOrigin,
@@ -143,6 +161,7 @@ class PrintBridge extends ChangeNotifier {
         _process = null;
       }
       occupied = false;
+      otherWorkstationAvailable = false;
       final printOrigin = PrintEnrollment.origin;
       if (personnelOrigin != null &&
           personnelOrigin.origin != printOrigin.origin) {
@@ -179,10 +198,6 @@ class PrintBridge extends ChangeNotifier {
           Platform.environment['LVPAI_PRINT_NODE'] ??
           p.join(runtime, Platform.isWindows ? 'node.exe' : 'node');
       final script = p.join(runtime, 'src', 'flutter-bridge.cjs');
-      if (useNodeEngine &&
-          (!File(node).existsSync() || !File(script).existsSync())) {
-        throw StateError('Node 打印内核未打包，请使用构建脚本生成完整客户端');
-      }
       await checkMacWorkstationCredentials();
       final Map<String, String> credentials;
       try {
@@ -199,11 +214,30 @@ class PrintBridge extends ChangeNotifier {
       final personnel = personnelToken == null
           ? null
           : <String, dynamic>{'token': personnelToken, 'scenicId': scenicId};
+      final devices = NativePrintDevices(runtime, windowsHelper);
+      _createViewer = () async {
+        late final NativePrintRuntime viewer;
+        viewer = NativePrintRuntime(
+          configFile: File(configPath),
+          base: base,
+          devices: devices,
+          readOnly: true,
+          onSnapshot: (value) {
+            if (identical(_viewer, viewer)) {
+              _viewSnapshot = value;
+              notifyListeners();
+            }
+          },
+          onZipProgress: (_, _, _) {},
+        );
+        await viewer.start(credentials, personnel);
+        return viewer;
+      };
       if (!useNodeEngine) {
         final native = NativePrintRuntime(
           configFile: File(configPath),
           base: base,
-          devices: NativePrintDevices(runtime, windowsHelper),
+          devices: devices,
           onSnapshot: (value) {
             snapshot = value;
             notifyListeners();
@@ -215,10 +249,11 @@ class PrintBridge extends ChangeNotifier {
         );
         await native.start(credentials, personnel);
         _native = native;
-        connected = true;
-        notifyListeners();
-        if (Platform.isMacOS) unawaited(checkSystemPrinters());
+        _finishConnection();
         return;
+      }
+      if (!File(node).existsSync() || !File(script).existsSync()) {
+        throw StateError('Node 打印内核未打包，请使用构建脚本生成完整客户端');
       }
       final package = await PackageInfo.fromPlatform()
           .timeout(const Duration(seconds: 2))
@@ -258,18 +293,12 @@ class PrintBridge extends ChangeNotifier {
         error = text.trim();
         notifyListeners();
       });
-      await call('initialize', [credentials, ?personnel]);
-      connected = true;
-      notifyListeners();
-      if (Platform.isMacOS) unawaited(checkSystemPrinters());
-    } on PrintLockOccupied {
-      occupied = true;
-      error = _occupiedMessage;
+      await _callProcess('initialize', [credentials, ?personnel]);
+      _finishConnection();
     } catch (e) {
+      occupied |= e is PrintLockOccupied;
       storageUnavailable = e is WorkstationStorageError;
-      error ??= e is StateError
-          ? e.message
-          : '$e'.replaceFirst(RegExp(r'^Bad state:\s*'), '');
+      error ??= _errorMessage(e);
       final process = _process;
       if (process != null) {
         try {
@@ -280,10 +309,69 @@ class PrintBridge extends ChangeNotifier {
           // 保留进程引用，重新连接前等待其退出。
         }
       }
+      if (occupied) {
+        error = _occupiedMessage;
+        otherWorkstationAvailable = await _otherWorkstation(
+          '--find-other-workstation',
+        );
+      }
+      await _ensureViewer();
     } finally {
       starting = false;
       notifyListeners();
     }
+  }
+
+  String _errorMessage(Object e) => e is StateError ? e.message : '$e';
+
+  Future<bool> _otherWorkstation(String command) async {
+    final executable = Platform.resolvedExecutable;
+    if (!Platform.isWindows ||
+        p.basename(executable).toLowerCase() != 'lvpai_ftp_client.exe') {
+      return false;
+    }
+    try {
+      final result = await Process.run(executable, [command, pid.toString()]);
+      return result.exitCode == 0;
+    } on ProcessException {
+      return false;
+    }
+  }
+
+  Future<bool> openOtherWorkstation() =>
+      _otherWorkstation('--open-other-workstation');
+
+  Future<void> _ensureViewer() async {
+    final create = _createViewer;
+    if (_viewer != null || create == null) return;
+    await (_openingViewer ??= (() async {
+      try {
+        final viewer = await create();
+        if (!identical(_createViewer, create) ||
+            (connected && !stoppedByUser)) {
+          unawaited(viewer.close());
+          return;
+        }
+        _viewSnapshot = viewer.snapshot();
+        _viewer = viewer;
+      } catch (e) {
+        if (identical(_createViewer, create) && (!connected || stoppedByUser)) {
+          error = '${error ?? '本机打印服务不可用'}。无法加载工单：${_errorMessage(e)}';
+        }
+      }
+      notifyListeners();
+    })().whenComplete(() => _openingViewer = null));
+  }
+
+  void _finishConnection() {
+    final viewer = _viewer;
+    _viewer = null;
+    _viewSnapshot = {};
+    if (viewer != null) unawaited(viewer.close());
+    error = null;
+    connected = true;
+    notifyListeners();
+    if (Platform.isMacOS) unawaited(checkSystemPrinters());
   }
 
   Future<void> checkSystemPrinters() {
@@ -361,19 +449,48 @@ class PrintBridge extends ChangeNotifier {
   }
 
   void _disconnected() {
+    final wasConnected = connected;
     connected = false;
-    snapshot = {};
-    error ??= '打印内核连接已断开。若有送打，请先核对实物与服务端状态，再重新启动。';
+    if (!stoppedByUser) {
+      snapshot = {};
+      error ??= '打印内核连接已断开。若有送打，请先核对实物与服务端状态，再重新连接。';
+    } else {
+      snapshot = {
+        ...snapshot,
+        'state': {...?snapshot['state'] as Json?, 'printBusy': false},
+      };
+    }
     for (final pending in _pending.values) {
-      pending.completeError(StateError(error!));
+      pending.completeError(StateError(error ?? '打印服务已关闭'));
     }
     _pending.clear();
     notifyListeners();
+    if (wasConnected && !stoppedByUser) unawaited(_ensureViewer());
   }
 
   Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
+    final viewer = _viewer;
+    if (viewer != null &&
+        (!connected || NativePrintRuntime.viewCommands.contains(method))) {
+      return viewer.call(method, args);
+    }
+    if (stoppedByUser &&
+        !const {
+          'pauseForExit',
+          'resumeAfterExitPause',
+          'shutdown',
+          'lockPersonnel',
+          'setPrinterStatusVisible',
+        }.contains(method)) {
+      throw StateError('本机打印服务正在停止或已停止');
+    }
+    if (!connected) throw StateError(error ?? '打印内核未连接');
     final native = _native;
     if (native != null) return native.call(method, args);
+    return _callProcess(method, args);
+  }
+
+  Future<dynamic> _callProcess(String method, List<dynamic> args) async {
     if (_process == null) throw StateError('打印内核未启动');
     final id = ++_sequence;
     final result = Completer<dynamic>();
@@ -390,6 +507,7 @@ class PrintBridge extends ChangeNotifier {
     final checkingGeneration =
         method == 'checkGenerationImage' || method == 'latestGenerationCheck';
     final lifecycle =
+        method == 'initialize' ||
         method == 'pauseForExit' ||
         method == 'resumeAfterExitPause' ||
         method == 'shutdown';
@@ -407,6 +525,7 @@ class PrintBridge extends ChangeNotifier {
         }
         if (checkingStatus) throw StateError('读取打印机状态超时，请重新检测');
         if (checkingGeneration) throw TimeoutException('读取生成核对响应超时');
+        if (method == 'initialize') throw TimeoutException('打印内核启动超时，请重试');
         if (lifecycle) throw TimeoutException('打印内核未响应退出请求，请稍后重试');
         throw StateError('操作超时，结果未知；请核对工单与实物，勿重复送打');
       },
@@ -414,16 +533,17 @@ class PrintBridge extends ChangeNotifier {
   }
 
   Future<dynamic> run(String method, [List<dynamic> args = const []]) async {
+    final browse = readOnly && NativePrintRuntime.viewCommands.contains(method);
     final stopAuto =
         method == 'autoPrint' && args.length == 1 && args[0] == false;
     final recover =
         method == 'recoverPrintJob' && state['manualPrintBusy'] != true;
-    if (busy && !stopAuto && (!recover || working)) {
+    if ((browse ? queryBusy : busy) && !stopAuto && (!recover || working)) {
       throw StateError('请等待当前操作完成');
     }
     if (busy && stopAuto) return call(method, args);
     working = true;
-    error = null;
+    if (!readOnly) error = null;
     notifyListeners();
     try {
       return await call(method, args);
@@ -438,11 +558,13 @@ class PrintBridge extends ChangeNotifier {
   }
 
   Future<void> blockNewWork() async {
+    await _stopping;
     if (starting) await waitUntilIdle();
-    if (connected) await call('lockPersonnel');
+    if (connected || readOnly) await call('lockPersonnel');
   }
 
   Future<void> pauseForExit() async {
+    await _stopping;
     await _starting;
     if (connected) await call('pauseForExit');
   }
@@ -467,6 +589,59 @@ class PrintBridge extends ChangeNotifier {
   }
 
   Future<void> shutdown() async {
+    await _stopping;
+    _createViewer = null;
+    await _closeEngine();
+    await _openingViewer;
+    final viewer = _viewer;
+    _viewer = null;
+    _viewSnapshot = {};
+    if (viewer != null) await viewer.close();
+    stoppedByUser = false;
+    notifyListeners();
+  }
+
+  Future<void> stopPrinting() {
+    if (_stopping case final pending?) return pending;
+    if (!canSend || savingEngine) {
+      throw StateError('当前无法停止打印服务，请稍后重试');
+    }
+    stoppedByUser = true;
+    final stop = _stopPrinting();
+    _stopping = stop.whenComplete(() {
+      _stopping = null;
+      notifyListeners();
+    });
+    notifyListeners();
+    return _stopping!;
+  }
+
+  Future<void> _stopPrinting() async {
+    try {
+      await call('pauseForExit');
+      final viewing = _ensureViewer();
+      await waitUntilIdle();
+      if (!connected) {
+        throw StateError('打印服务在收尾时断开，请核对在途工单和系统打印队列。');
+      }
+      await _closeEngine(keepSnapshot: true);
+      await viewing;
+    } catch (_) {
+      stoppedByUser = false;
+      if (connected) {
+        final viewer = _viewer;
+        _viewer = null;
+        _viewSnapshot = {};
+        if (viewer != null) unawaited(viewer.close());
+        await resumeAfterExitPause();
+      } else {
+        await _ensureViewer();
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _closeEngine({bool keepSnapshot = false}) async {
     if (busy || savingEngine) throw StateError('打印处理中，请等待完成后退出');
     final process = _process;
     final native = _native;
@@ -475,17 +650,19 @@ class PrintBridge extends ChangeNotifier {
       _native = null;
     } else {
       if (connected) await call('shutdown');
-      if (process == null) return;
-      await process.stdin.close();
-      await process.exitCode.timeout(const Duration(seconds: 30));
-      _process = null;
+      if (process != null) {
+        await process.stdin.close();
+        await process.exitCode.timeout(const Duration(seconds: 30));
+        _process = null;
+      }
     }
     connected = false;
-    snapshot = {};
+    if (!keepSnapshot) snapshot = {};
     error = null;
     systemPrinterIssue = null;
     storageUnavailable = false;
     occupied = false;
+    otherWorkstationAvailable = false;
     notifyListeners();
   }
 

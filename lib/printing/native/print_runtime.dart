@@ -23,6 +23,7 @@ class NativePrintRuntime {
     required this.devices,
     required this.onSnapshot,
     required this.onZipProgress,
+    this.readOnly = false,
   }) : runtime = Directory(p.join(configFile.parent.path, '.runtime')) {
     api = NativePrintApi(base.replaceFirst(RegExp(r'/+$'), ''), _personnelFor);
     lock = NativePrintLock(runtime);
@@ -33,6 +34,7 @@ class NativePrintRuntime {
   final NativePrintDevices devices;
   final void Function(PrintJson) onSnapshot;
   final void Function(int completed, int total, bool saving) onZipProgress;
+  final bool readOnly;
   late final NativePrintApi api;
   late final NativePrintLock lock;
   final _tokens = <String, String>{};
@@ -83,6 +85,7 @@ class NativePrintRuntime {
     'installPrintAuthorization',
     'saveConfig',
     'activateScenicProfile',
+    'browseScenicProfile',
     'deleteScenicProfile',
     'printJobs',
     'continueJobs',
@@ -103,6 +106,13 @@ class NativePrintRuntime {
     'autoPrint',
   };
   static const _kinds = {'COVER', 'SIZE_6', 'ORIGINAL', 'CREATIVE'};
+  static const viewCommands = {
+    'browseScenicProfile',
+    'queryJobs',
+    'refreshJobs',
+    'previewJob',
+    'previewJobImage',
+  };
 
   bool get _configured => _profile != null;
   bool get _busy =>
@@ -176,7 +186,7 @@ class NativePrintRuntime {
             _deviceToken.hasMatch(entry.value),
       ),
     );
-    await lock.acquire();
+    if (!readOnly) await lock.acquire();
     try {
       final raw = await configFile.exists()
           ? printObject(
@@ -185,24 +195,26 @@ class NativePrintRuntime {
             )
           : <String, dynamic>{};
       await _apply(raw);
-      _log('Dart 打印内核已启动');
+      if (!readOnly) _log('Dart 打印内核已启动');
       _schedule();
       _refreshLater();
     } catch (_) {
-      await lock.release();
+      if (!readOnly) await lock.release();
       rethrow;
     }
   }
 
   Future<void> close() async {
-    if (_busy || _mutating) throw StateError('打印处理中，请等待完成后退出');
+    if (!readOnly && (_busy || _mutating)) {
+      throw StateError('打印处理中，请等待完成后退出');
+    }
     _closed = true;
     _stop();
     await Future.wait(
       _reads.toList(),
       eagerError: false,
     ).catchError((Object _) => <dynamic>[]);
-    await lock.release();
+    if (!readOnly) await lock.release();
   }
 
   void _stop() {
@@ -280,6 +292,11 @@ class NativePrintRuntime {
 
   Future<dynamic> call(String method, List<dynamic> args) async {
     if (_closed) throw StateError('打印内核正在退出');
+    if (readOnly &&
+        method != 'lockPersonnel' &&
+        !viewCommands.contains(method)) {
+      throw StateError('当前只能查看工单。打印服务连接后可执行此操作。');
+    }
     final stopping = method == 'autoPrint' && args.firstOrNull == false;
     final mutation = _mutations.contains(method) && !stopping;
     if (_draining && mutation) {
@@ -381,6 +398,8 @@ class NativePrintRuntime {
       case 'saveConfig':
         return _saveSettings(printObject(first, '打印配置无效'));
       case 'activateScenicProfile':
+        return _activate(printObject(first, '景区档案无效'));
+      case 'browseScenicProfile' when readOnly:
         return _activate(printObject(first, '景区档案无效'));
       case 'deleteScenicProfile':
         return _delete(printObject(first, '景区档案无效'));
@@ -488,7 +507,7 @@ class NativePrintRuntime {
         api.base,
         next['id'] as String,
       );
-      await store.load();
+      if (!readOnly) await store.load();
     }
     _queryVersion++;
     _raw = raw;
@@ -761,13 +780,19 @@ class NativePrintRuntime {
     final scenic = (_personnel?['scenicId'] ?? ids.firstOrNull) as String?;
     if (scenic == null) throw StateError('景区档案缺少授权景区');
     final bound = await _bound(id as String, _tokens[id]!, scenic);
-    await _persist({
+    final next = {
       ..._raw,
       'activeScenicProfileId': id,
       'scenicProfiles': [
         for (final item in _profiles) item['id'] == id ? bound : item,
       ],
-    });
+    };
+    if (readOnly) {
+      await _apply(next);
+      _schedule();
+    } else {
+      await _persist(next);
+    }
     await _refresh(quiet: true);
     return snapshot();
   }

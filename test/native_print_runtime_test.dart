@@ -711,4 +711,53 @@ void main() {
       throwsA(isA<StateError>()),
     );
   });
+
+  test('打印锁被占用时可查单和预览，关闭查看器不会释放原内核的锁', () async {
+    await start();
+    final root = Directory(p.join(directory.path, '.runtime'));
+    final lock = File(p.join(root.path, 'print-desktop.lock'));
+    final heldBy = await lock.readAsString();
+    final saved = await config.readAsString();
+    final viewer = NativePrintRuntime(
+      configFile: config,
+      base: backend.base,
+      devices: device,
+      readOnly: true,
+      onSnapshot: (_) {},
+      onZipProgress: (_, _, _) {},
+    );
+    await viewer.start(
+      {profile: token},
+      {'token': 'staff-token', 'scenicId': '1'},
+    );
+    try {
+      final pending = await viewer.call('queryJobs', [
+        {'printStatus': 'UNPRINTED'},
+      ]);
+      expect(pending['state']['jobPage']['total'], 3);
+      final preview = await viewer.call('previewJob', ['1']);
+      expect(preview['id'], '1');
+      backend.status['1'] = 'PRINTED';
+      final history = await viewer.call('queryJobs', [
+        {'printStatus': 'PRINTED'},
+      ]);
+      expect(history['state']['jobPage']['total'], 1);
+      await expectLater(viewer.call('autoPrint', [true]), throwsStateError);
+      await expectLater(
+        viewer.call('printJobs', [
+          ['2'],
+        ]),
+        throwsStateError,
+      );
+      await expectLater(
+        viewer.call('recoverPrintJob', ['2', []]),
+        throwsStateError,
+      );
+      expect(device.submitted, isEmpty);
+    } finally {
+      await viewer.close();
+    }
+    expect(await lock.readAsString(), heldBy);
+    expect(await config.readAsString(), saved);
+  });
 }

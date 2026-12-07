@@ -84,7 +84,7 @@ class PrintLocationsPage extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 16),
-                if (bridge.error case final error?) ...[
+                if (bridge.error case final error? when bridge.canSend) ...[
                   SelectableText(
                     appErrorMessage(error),
                     style: const TextStyle(color: WorkstationStyle.bad),
@@ -117,7 +117,10 @@ class PrintLocationsPage extends StatelessWidget {
                                   profile,
                                   location: locations[profile['id']],
                                   current: profile['id'] == activeId,
-                                  canRemove: profiles.length > 1 && !locked,
+                                  canRemove:
+                                      bridge.canSend &&
+                                      profiles.length > 1 &&
+                                      !locked,
                                   locked: locked,
                                 ),
                             ],
@@ -135,11 +138,15 @@ class PrintLocationsPage extends StatelessWidget {
   Widget _emptyState() => Container(
     decoration: WorkstationStyle.surface(),
     padding: const EdgeInsets.all(28),
-    child: const Column(
+    child: Column(
       children: [
-        Icon(Icons.print_outlined, size: 36, color: WorkstationStyle.accent),
-        SizedBox(height: 12),
-        Text(
+        const Icon(
+          Icons.print_outlined,
+          size: 36,
+          color: WorkstationStyle.accent,
+        ),
+        const SizedBox(height: 12),
+        const Text(
           '还没有打印点',
           style: TextStyle(
             color: WorkstationStyle.ink,
@@ -147,11 +154,11 @@ class PrintLocationsPage extends StatelessWidget {
             fontWeight: FontWeight.w700,
           ),
         ),
-        SizedBox(height: 8),
+        const SizedBox(height: 8),
         Text(
-          '申请打印权限。运营审批后，在申请记录中刷新以开通。',
+          bridge.canSend ? '申请打印权限。运营审批后，在申请记录中刷新以开通。' : '恢复打印服务后可申请或开通打印权限。',
           textAlign: TextAlign.center,
-          style: TextStyle(color: WorkstationStyle.muted),
+          style: const TextStyle(color: WorkstationStyle.muted),
         ),
       ],
     ),
@@ -173,7 +180,9 @@ class PrintLocationsPage extends StatelessWidget {
       if (code.isNotEmpty) code,
     ].join(' · ');
     final title = location ?? scenic;
-    final status = !current
+    final status = !bridge.canSend
+        ? '可查看'
+        : !current
         ? '已开通'
         : bridge.printing
         ? '打印中'

@@ -83,7 +83,12 @@ class _PreviewDialogState extends State<PreviewDialog> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.bridge,
+    builder: (context, _) => _buildPreview(),
+  );
+
+  Widget _buildPreview() {
     final sheetLabel = items.isEmpty
         ? '只读预览，不占用工单'
         : '${items[index]['label']} × ${items[index]['copies']}';
@@ -195,7 +200,11 @@ class _PreviewDialogState extends State<PreviewDialog> {
                   child: Row(
                     children: [
                       OutlinedButton(
-                        onPressed: items.isEmpty || trialPrintBusy || zipBusy
+                        onPressed:
+                            !widget.bridge.canSend ||
+                                items.isEmpty ||
+                                trialPrintBusy ||
+                                zipBusy
                             ? null
                             : _trialPrint,
                         style: OutlinedButton.styleFrom(
@@ -232,7 +241,11 @@ class _PreviewDialogState extends State<PreviewDialog> {
                       ),
                       const Spacer(),
                       FilledButton(
-                        onPressed: items.isEmpty || trialPrintBusy || zipBusy
+                        onPressed:
+                            !widget.bridge.canSend ||
+                                items.isEmpty ||
+                                trialPrintBusy ||
+                                zipBusy
                             ? null
                             : _downloadZip,
                         style: FilledButton.styleFrom(
