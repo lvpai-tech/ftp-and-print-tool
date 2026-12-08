@@ -36,6 +36,8 @@ class PrintBridge extends ChangeNotifier {
   bool otherWorkstationAvailable = false;
   Future<void>? _starting;
   Future<void>? _checkingPrinters;
+  int _openPrinterPreferences = 0;
+  bool get printerPreferencesOpen => _openPrinterPreferences > 0;
   bool connected = false;
   bool working = false;
   bool starting = false;
@@ -66,6 +68,18 @@ class PrintBridge extends ChangeNotifier {
 
   Future<Json> refreshPrinterStatus(String printer) async =>
       await call('refreshPrinterStatus', [printer]) as Json;
+
+  Future<void> openPrinterPreferences(String printer) async {
+    _openPrinterPreferences++;
+    notifyListeners();
+    try {
+      await call('printerPreferences', [printer]);
+    } finally {
+      _openPrinterPreferences--;
+      notifyListeners();
+    }
+  }
+
   ZipExportProgress? _zipProgress;
   ZipExportProgress? get zipProgress => _zipProgress;
 

@@ -6,6 +6,7 @@ import '../workstation_account.dart';
 import '../workstation_session.dart';
 import 'dropdown_field.dart';
 import 'transfer_page.dart';
+import 'workstation_home.dart';
 import 'workstation_login.dart';
 import 'workstation_shell.dart';
 
@@ -23,6 +24,7 @@ class _WorkstationEntryState extends State<WorkstationEntry>
   WorkstationAccount get account => session.account!;
   WorkstationIdentity? _identity;
   WorkstationScenic? _scenic;
+  WorkModule? _initialModule;
   Timer? _poll;
   Timer? _reconnectTimer;
   bool _checking = true;
@@ -133,10 +135,14 @@ class _WorkstationEntryState extends State<WorkstationEntry>
     }
   }
 
-  Future<void> _open(WorkstationScenic scenic) async {
+  Future<void> _open(
+    WorkstationScenic scenic, {
+    WorkModule? initialModule,
+  }) async {
     if (session.scenic != null || !mounted) return;
     setState(() {
       _scenic = scenic;
+      _initialModule = initialModule;
       session.scenic = scenic;
       session.workspaceLocked = false;
       _notice = null;
@@ -214,13 +220,25 @@ class _WorkstationEntryState extends State<WorkstationEntry>
     }
   }
 
-  Future<void> _changeScenic() async {
-    if (_changing) return;
+  Future<void> _changeScenic([
+    WorkstationScenic? target,
+    WorkModule? initialModule,
+  ]) async {
+    if (_changing ||
+        (target != null && _identity?.permits(target.id) != true)) {
+      return;
+    }
     _changing = true;
     try {
       setState(() => _checking = true);
       await session.closeWorkspace();
-      if (mounted) setState(() => _scenic = null);
+      if (!mounted) return;
+      setState(() => _scenic = null);
+      if (target != null) {
+        // Dispose the old transfer page before installing the next session's callbacks.
+        await WidgetsBinding.instance.endOfFrame;
+        if (mounted) await _open(target, initialModule: initialModule);
+      }
     } catch (_) {
       if (mounted) {
         await _resumeAfterCloseFailure('当前无法切换景区，请稍后重试。');
@@ -304,6 +322,7 @@ class _WorkstationEntryState extends State<WorkstationEntry>
               connectionBanner: connectionBanner,
               onLogout: _logout,
               onChangeScenic: _changeScenic,
+              initialModule: _initialModule,
             ),
           if (_checking || _locked)
             WorkstationLoginFrame(
@@ -343,6 +362,7 @@ class _WorkstationEntryState extends State<WorkstationEntry>
               options: identity.scenics,
               labelFor: (scenic) => scenic.name,
               value: null,
+              searchHint: '搜索景区名称',
               onChanged: _open,
             ),
           const SizedBox(height: 16),

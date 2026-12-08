@@ -12,8 +12,9 @@ import '../workstation_session.dart';
 import 'app_dialogs.dart';
 
 class UpdateButton extends StatefulWidget {
-  const UpdateButton({super.key, this.session});
+  const UpdateButton({super.key, this.session, this.builder});
   final WorkstationSession? session;
+  final Widget Function(VoidCallback? check)? builder;
   @override
   State<UpdateButton> createState() => _UpdateButtonState();
 }
@@ -33,7 +34,8 @@ class _UpdateButtonState extends State<UpdateButton> {
       if (code == null || code < 1) throw StateError('无法读取当前安装版本，请重新安装正式包');
       final setup = session != null && Platform.isWindows && windowsAutoUpdate;
       service = UpdateService(
-        windowsInstaller: setup || (Platform.isWindows && updateChannel == 'prd'),
+        windowsInstaller:
+            setup || (Platform.isWindows && updateChannel == 'prd'),
       );
       final release = await service.check();
       if (!mounted) return;
@@ -74,11 +76,15 @@ class _UpdateButtonState extends State<UpdateButton> {
   }
 
   @override
-  Widget build(BuildContext context) => TextButton.icon(
-    onPressed: _busy ? null : _check,
-    icon: const Icon(Icons.system_update_alt, size: 20),
-    label: Text(_busy ? '正在检查…' : '检查更新'),
-  );
+  Widget build(BuildContext context) {
+    final check = _busy ? null : _check;
+    return widget.builder?.call(check) ??
+        TextButton.icon(
+          onPressed: check,
+          icon: const Icon(Icons.system_update_alt, size: 20),
+          label: Text(_busy ? '正在检查…' : '检查更新'),
+        );
+  }
 }
 
 class _UpdateDialog extends StatefulWidget {

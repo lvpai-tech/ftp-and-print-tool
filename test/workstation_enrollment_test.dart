@@ -6,13 +6,23 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:lvpai_ftp_client/auto_upload/cos_upload.dart';
 import 'package:lvpai_ftp_client/auto_upload/workstation_enrollment.dart';
+import 'package:lvpai_ftp_client/printing/print_bridge.dart';
 import 'package:lvpai_ftp_client/profile_store.dart';
 import 'package:lvpai_ftp_client/ui/dropdown_field.dart';
 import 'package:lvpai_ftp_client/ui/workstation_enrollment_panel.dart';
 import 'package:lvpai_ftp_client/ui/workstation_form_dialog.dart';
+import 'package:lvpai_ftp_client/workstation_account.dart';
+import 'package:lvpai_ftp_client/workstation_session.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'support/mock_workstation_credentials.dart';
+
+class _EnrollmentAccount extends WorkstationAccount {
+  _EnrollmentAccount(super.origin);
+
+  @override
+  String get token => 'workstation-test-token';
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -246,10 +256,12 @@ void main() {
       await tester.scrollUntilVisible(
         lastOption,
         80,
-        scrollable: find.descendant(
-          of: find.byType(ListView),
-          matching: find.byType(Scrollable),
-        ),
+        scrollable: find
+            .descendant(
+              of: find.byType(ListView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
       );
       await tester.pumpAndSettle();
       expect(lastOption.hitTestable(), findsOneWidget);
@@ -280,6 +292,109 @@ void main() {
       await tester.tap(close);
       await tester.pumpAndSettle();
       expect(find.byType(WorkstationFormDialog), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, () => client);
+  });
+
+  testWidgets('桌面跨景区申请可搜索，重开后按申请人和景区权限显示', (tester) async {
+    const current = (id: '1', name: '武陵源', code: 'WLY');
+    const other = (id: '2', name: '蓝月谷', code: 'LYG');
+    const owner = WorkstationIdentity('101', '张三', 'operator', [
+      current,
+      other,
+    ]);
+    final bridge = PrintBridge();
+    final session =
+        WorkstationSession(bridge, account: _EnrollmentAccount(gateway))
+          ..identity = owner
+          ..scenic = current;
+    addTearDown(session.dispose);
+    addTearDown(bridge.dispose);
+    var submissions = 0;
+    final client = MockClient((request) async {
+      expect(request.method, 'POST');
+      expect(
+        request.url.path,
+        '/api/operation/workstation-enrollment/applications',
+      );
+      expect(request.headers['authorization'], 'Bearer workstation-test-token');
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      expect(body['scenicId'], other.id);
+      expect(body['scenicName'], other.name);
+      expect(body['location'], '张三 · 观景台');
+      expect(body.containsKey('applicantId'), isFalse);
+      submissions++;
+      return result({'id': body['requestId'], 'status': 'PENDING'});
+    });
+    final panel = MaterialApp(
+      home: Scaffold(
+        body: WorkstationEnrollmentPanel(
+          api: gateway,
+          store: store,
+          session: session,
+          onBound: () async {},
+          onManual: () async {},
+        ),
+      ),
+    );
+    Future<void> mountPanel() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(panel);
+      await tester.pumpAndSettle();
+    }
+
+    await http.runWithClient(() async {
+      await mountPanel();
+      await tester.tap(find.text('申请机位'));
+      await tester.pumpAndSettle();
+      final picker = find.widgetWithText(OutlinedButton, '武陵源（当前工作景区）');
+      expect(picker, findsOneWidget);
+      await tester.enterText(find.widgetWithText(TextField, '申请人姓名'), '张三');
+      await tester.enterText(find.widgetWithText(TextField, '具体地点'), '观景台');
+      await tester.tap(picker);
+      await tester.pumpAndSettle();
+      final search = find.widgetWithText(TextField, '搜索景区名称');
+      await tester.enterText(search, '不存在');
+      await tester.pumpAndSettle();
+      expect(find.text('无匹配选项'), findsOneWidget);
+      await tester.enterText(search, '月谷');
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, '蓝月谷'));
+      await tester.pumpAndSettle();
+      expect(find.text('观景台'), findsOneWidget);
+      expect(find.textContaining('当前工作景区仍是「武陵源」'), findsOneWidget);
+      await tester.tap(find.text('提交申请'));
+      await tester.pumpAndSettle();
+      expect(submissions, 1);
+      expect(session.scenic, current);
+      final history = find.text('申请记录（1）');
+      final row = find.text('蓝月谷 · 张三 · 观景台');
+      expect(row, findsOneWidget);
+
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      await mountPanel();
+      await tester.tap(history);
+      await tester.pumpAndSettle();
+      expect(row, findsOneWidget);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+
+      session.identity = const WorkstationIdentity('102', '李四', 'operator', [
+        current,
+        other,
+      ]);
+      await mountPanel();
+      expect(find.text('申请记录（0）'), findsOneWidget);
+      session.identity = const WorkstationIdentity('101', '张三', 'operator', [
+        current,
+      ]);
+      await mountPanel();
+      expect(find.text('申请记录（0）'), findsOneWidget);
+      await tester.tap(find.text('申请机位'));
+      await tester.pumpAndSettle();
+      expect(find.text('武陵源'), findsOneWidget);
+      expect(find.byType(DropdownField<EnrollmentScenic>), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     }, () => client);
   });
@@ -331,7 +446,7 @@ void main() {
     expect(await store.loadStations(gateway), isEmpty);
   });
 
-  test('保存待激活密钥后才切换，激活响应丢失后复用本机密钥', () async {
+  test('跨景区机位保存待激活密钥后才激活，响应丢失时复用密钥', () async {
     var claims = 0;
     var activations = 0;
     var approved = false;
@@ -344,6 +459,18 @@ void main() {
       'stationName': '观景台',
       'stationCode': 'A01',
     };
+    const current = (id: '1', name: '工作景区', code: 'WORK');
+    const target = (id: '3', name: '测试景区', code: 'TARGET');
+    final bridge = PrintBridge();
+    final session =
+        WorkstationSession(bridge, account: _EnrollmentAccount(gateway))
+          ..identity = const WorkstationIdentity('101', '张三', 'operator', [
+            current,
+            target,
+          ])
+          ..scenic = current;
+    addTearDown(session.dispose);
+    addTearDown(bridge.dispose);
     final client = MockClient((request) async {
       if (request.url.path.endsWith('/applications')) {
         final draft = jsonDecode(request.body) as Map<String, dynamic>;
@@ -376,18 +503,32 @@ void main() {
     });
     addTearDown(client.close);
 
-    final first = WorkstationEnrollment(gateway, store, client);
+    final first = WorkstationEnrollment(
+      gateway,
+      store,
+      client,
+      session: session,
+    );
     final existing = CosUploadProfile(gateway.origin, '18', 'a' * 64);
     await store.saveCos(existing);
-    final application = await first.begin('测试景区', '观景台');
-    final other = await first.begin('测试景区', '另一个点位');
+    final application = await first.begin(
+      target.name,
+      '观景台',
+      scenicId: target.id,
+    );
+    final other = await first.begin(target.name, '另一个点位', scenicId: target.id);
     await first.refresh(application);
     approved = true;
     await expectLater(
       first.refresh(application),
       throwsA(isA<http.ClientException>()),
     );
-    final restarted = WorkstationEnrollment(gateway, store, client);
+    final restarted = WorkstationEnrollment(
+      gateway,
+      store,
+      client,
+      session: session,
+    );
     expect((await restarted.refresh(application))?.status, 'BOUND');
     expect(claims, 1);
     expect(activations, 2);
@@ -400,11 +541,14 @@ void main() {
       stations.singleWhere((profile) => profile.stationId == '19').scenicName,
       '测试景区',
     );
-    final completed = await store.loadEnrollment(gateway, application);
-    expect(completed?['result']['status'], 'BOUND');
-    expect(completed?['result']['binding']['stationCode'], 'A01');
-    expect(completed?.containsKey('secret'), isFalse);
-    expect(completed?.containsKey('pending'), isFalse);
+    final completed = (await store.loadEnrollment(gateway, application))!;
+    expect(completed['applicantId'], '101');
+    expect(session.scenic, current);
+    expect(restarted.canRead(completed), isTrue);
+    expect(completed['result']['status'], 'BOUND');
+    expect(completed['result']['binding']['stationCode'], 'A01');
+    expect(completed.containsKey('secret'), isFalse);
+    expect(completed.containsKey('pending'), isFalse);
     await store.removeCos(stations.singleWhere((p) => p.stationId == '19'));
     expect((await restarted.refresh(application))?.status, 'BOUND');
     expect((await store.loadStations(gateway)).single.stationId, '18');

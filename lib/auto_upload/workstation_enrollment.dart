@@ -43,8 +43,16 @@ class WorkstationEnrollment {
 
   Future<List<EnrollmentScenic>> loadScenics() async {
     if (session?.account != null) {
-      final scenic = session?.scenic;
-      return scenic == null ? [] : [EnrollmentScenic(scenic.id, scenic.name)];
+      if (session?.uploadsOnly == true) {
+        final current = session?.scenic;
+        return current == null
+            ? []
+            : [EnrollmentScenic(current.id, current.name)];
+      }
+      return [
+        for (final scenic in session?.identity?.scenics ?? const [])
+          EnrollmentScenic(scenic.id, scenic.name),
+      ];
     }
     final uri = api.replace(path: '/api/miniprogram/scenics');
     final request = http.Request('GET', uri)..followRedirects = false;
@@ -79,6 +87,11 @@ class WorkstationEnrollment {
     String location, {
     String? scenicId,
   }) async {
+    final owner = session?.identity;
+    if (session?.account != null &&
+        (owner == null || !owner.permits(scenicId))) {
+      throw const EnrollmentError('未获该申请景区的授权');
+    }
     final random = Random.secure();
     final idBytes = List.generate(16, (_) => random.nextInt(256));
     idBytes[6] = (idBytes[6] & 0x0f) | 0x40;
@@ -89,6 +102,7 @@ class WorkstationEnrollment {
         '${id.substring(12, 16)}-${id.substring(16, 20)}-${id.substring(20)}';
     await store.saveEnrollment(api, requestId, {
       'api': api.origin,
+      if (owner != null) 'applicantId': owner.id,
       'createdAt': DateTime.now().toUtc().toIso8601String(),
       'secret': _hex(List.generate(32, (_) => random.nextInt(256))),
       'draft': {
@@ -101,6 +115,29 @@ class WorkstationEnrollment {
     return requestId;
   }
 
+  /// New records follow their applicant across authorized workspaces. Older
+  /// records have no local applicant ID and keep their original scenic scope.
+  bool canRead(Map<String, dynamic> local) {
+    final applicantId = local['applicantId'];
+    final active = session;
+    if (active == null || active.account == null) return applicantId == null;
+    final identity = active.identity;
+    final current = active.scenic;
+    if (identity == null || current == null) return false;
+
+    final draft = local['draft'] as Map<String, dynamic>;
+    final scenicId = draft['scenicId'] as String?;
+    if (applicantId != null) {
+      return applicantId == identity.id &&
+          identity.permits(scenicId) &&
+          (!active.uploadsOnly || scenicId == current.id);
+    }
+    return identity.permits(current.id) &&
+        (scenicId == null
+            ? draft['scenicName'] == current.name
+            : current.id == scenicId);
+  }
+
   EnrollmentStatus? savedResult(Map<String, dynamic> local, String id) {
     final result = local['result'];
     return result is Map<String, dynamic> ? _status(result, id) : null;
@@ -111,6 +148,7 @@ class WorkstationEnrollment {
     EnrollmentStatus result,
   ) => store.saveEnrollment(api, result.id, {
     'draft': local['draft'],
+    'applicantId': ?local['applicantId'],
     'createdAt': ?local['createdAt'],
     'result': {
       'id': result.id,
@@ -126,6 +164,7 @@ class WorkstationEnrollment {
   }) async {
     final local = await store.loadEnrollment(api, id);
     if (local == null) return null;
+    if (!canRead(local)) throw const EnrollmentError('无权访问该机位申请');
     final previous = savedResult(local, id);
     if (previous != null) return previous;
     final draft = local['draft'] as Map<String, dynamic>;
@@ -135,6 +174,7 @@ class WorkstationEnrollment {
         ? await _request('GET', path, secret)
         : await _request('POST', '/applications', secret, body: draft);
     final status = _status(snapshot, id);
+    final requestedScenicId = draft['scenicId'];
     if (status.terminal && status.status != 'BOUND') {
       await _saveResult(local, status);
       return status;
@@ -157,6 +197,8 @@ class WorkstationEnrollment {
       final token = claimed['stationToken'];
       if (stationId is! String ||
           stationId != status.binding?['stationId'] ||
+          (requestedScenicId != null &&
+              binding?['scenicId'] != requestedScenicId) ||
           token is! String) {
         throw const EnrollmentError('领取的机位配置不完整');
       }
@@ -175,7 +217,8 @@ class WorkstationEnrollment {
 
     final profile = CosUploadProfile.fromJson(pending);
     if (profile.api.origin != api.origin ||
-        profile.stationId != status.binding?['stationId']) {
+        profile.stationId != status.binding?['stationId'] ||
+        (requestedScenicId != null && profile.scenicId != requestedScenicId)) {
       throw const EnrollmentError('待激活配置与当前机位不一致，请联系运营');
     }
     final activated = _status(
@@ -188,7 +231,9 @@ class WorkstationEnrollment {
       id,
     );
     if (activated.status != 'BOUND' ||
-        activated.binding?['stationId'] != profile.stationId) {
+        activated.binding?['stationId'] != profile.stationId ||
+        (requestedScenicId != null &&
+            activated.binding?['scenicId'] != requestedScenicId)) {
       throw const EnrollmentError('服务端未确认机位激活');
     }
     await store.saveCos(profile);

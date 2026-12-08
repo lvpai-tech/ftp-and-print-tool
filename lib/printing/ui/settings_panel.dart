@@ -29,7 +29,7 @@ class SettingsPanel extends StatefulWidget {
 
 class _SettingsPanelState extends State<SettingsPanel> {
   final printForm = GlobalKey<FormState>();
-  late final TextEditingController dpi;
+  TextEditingController? dpi;
   late final TextEditingController pickupLocation;
   late bool highPrintQuality;
   bool addingPrinter = false;
@@ -41,6 +41,31 @@ class _SettingsPanelState extends State<SettingsPanel> {
   bool loadingPrinters = false;
   bool checkingPrinters = false;
   String? printerStatus;
+  Future<(int, int)>? photoResolution;
+
+  void refreshPhotoResolution() {
+    final name = printer;
+    photoResolution =
+        !Platform.isWindows ||
+            name == null ||
+            widget.showChecks ||
+            !widget.bridge.configured
+        ? null
+        : readPhotoResolution(name, highPrintQuality);
+  }
+
+  Future<(int, int)> readPhotoResolution(String name, bool high) async {
+    final result = await widget.bridge.call('photoPrinterResolution', [
+      name,
+      high,
+    ]);
+    final x = result['dpiX'];
+    final y = result['dpiY'];
+    if (x is! int || y is! int || x <= 0 || y <= 0) {
+      throw StateError('Windows 未返回有效的照片打印分辨率');
+    }
+    return (x, y);
+  }
 
   Future<void> openEpsonDriverDownload() async {
     try {
@@ -68,6 +93,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
     setState(() {
       checkingPrinters = true;
       printerStatus = null;
+      refreshPhotoResolution();
     });
     try {
       final result = await widget.bridge.call('printerStatus', [name]);
@@ -132,18 +158,20 @@ class _SettingsPanelState extends State<SettingsPanel> {
     super.initState();
     final savedPrinter = widget.bridge.config['printer'] as String?;
     printer = savedPrinter?.isNotEmpty == true ? savedPrinter : null;
-    dpi = TextEditingController(
-      text: '${widget.bridge.config['printDpi'] ?? 300}',
-    );
+    if (!Platform.isWindows) {
+      dpi = TextEditingController(
+        text: '${widget.bridge.config['printDpi'] ?? 300}',
+      );
+    }
     pickupLocation = TextEditingController();
     highPrintQuality = widget.bridge.config['highPrintQuality'] == true;
-    if (managedPrinters.isNotEmpty && printer != null) selectPrinter(printer!);
+    if (printer case final name?) selectPrinter(name);
     loadPrinters();
   }
 
   @override
   void dispose() {
-    dpi.dispose();
+    dpi?.dispose();
     pickupLocation.dispose();
     super.dispose();
   }
@@ -152,21 +180,24 @@ class _SettingsPanelState extends State<SettingsPanel> {
     final name = printer;
     if (name == null) return;
     if (!printForm.currentState!.validate()) return;
-    final resolution = int.parse(dpi.text.trim(), radix: 10);
+    final resolution = dpi == null
+        ? null
+        : int.parse(dpi!.text.trim(), radix: 10);
     final manageDevices =
         addingPrinter ||
         widget.bridge.config['photoPrinters'] is List ||
         pickupLocation.text.trim().isNotEmpty;
     final devices = [...managedPrinters];
     if (manageDevices) {
+      final index = devices.indexWhere((entry) => entry['printer'] == name);
+      final savedResolution = index < 0 ? null : devices[index]['printDpi'];
       final device = {
         'printer': name,
         'location': pickupLocation.text.trim(),
-        'printDpi': resolution,
+        'printDpi': ?(resolution ?? savedResolution),
         'highPrintQuality': highPrintQuality,
         'autoPrint': dispatchEnabled,
       };
-      final index = devices.indexWhere((entry) => entry['printer'] == name);
       if (index < 0) {
         devices.add(device);
       } else {
@@ -179,7 +210,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
       else
         {
           'printer': name,
-          'printDpi': resolution,
+          'printDpi': ?resolution,
           if (Platform.isWindows) 'highPrintQuality': highPrintQuality,
         },
     ]);
@@ -216,7 +247,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
         .where((entry) => entry['printer'] == value)
         .firstOrNull;
     if (device != null) {
-      dpi.text = '${device['printDpi']}';
+      dpi?.text = '${device['printDpi']}';
       pickupLocation.text = '${device['location']}';
       dispatchEnabled = device['autoPrint'] == true;
       highPrintQuality = device['highPrintQuality'] == true;
@@ -225,11 +256,13 @@ class _SettingsPanelState extends State<SettingsPanel> {
         widget.bridge.config['printer'] == '') {
       highPrintQuality = epsonL8050Printers.contains(value);
     }
+    refreshPhotoResolution();
   }
 
   Future<void> openPrinterPreferences(String name) async {
     try {
-      await widget.bridge.call('printerPreferences', [name]);
+      await widget.bridge.openPrinterPreferences(name);
+      if (mounted && printer == name) setState(refreshPhotoResolution);
     } catch (error) {
       if (!mounted) return;
       await showAppMessage(
@@ -252,6 +285,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
       addingPrinter = false;
       printer = null;
       printerStatus = null;
+      photoResolution = null;
       if (devices.isNotEmpty) selectPrinter(devices.first['printer'] as String);
     });
   }
@@ -556,7 +590,8 @@ class _SettingsPanelState extends State<SettingsPanel> {
                                   printer = null;
                                   printerStatus = null;
                                   pickupLocation.clear();
-                                  dpi.text = '300';
+                                  dpi?.text = '300';
+                                  photoResolution = null;
                                   dispatchEnabled = true;
                                 }),
                           icon: const Icon(Icons.add),
@@ -632,28 +667,29 @@ class _SettingsPanelState extends State<SettingsPanel> {
                                   ? '请输入取片位置'
                                   : null,
                             ),
-                            TextFormField(
-                              key: const ValueKey('print-dpi-field'),
-                              controller: dpi,
-                              enabled: !widget.bridge.busy,
-                              keyboardType: TextInputType.number,
-                              decoration: const InputDecoration(
-                                labelText: '送打位图分辨率',
-                                suffixText: 'DPI',
+                            if (!Platform.isWindows)
+                              TextFormField(
+                                key: const ValueKey('print-dpi-field'),
+                                controller: dpi,
+                                enabled: !widget.bridge.busy,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(
+                                  labelText: '送打位图分辨率',
+                                  suffixText: 'DPI',
+                                ),
+                                validator: (value) {
+                                  final number = int.tryParse(
+                                    value?.trim() ?? '',
+                                    radix: 10,
+                                  );
+                                  if (number == null ||
+                                      number < 72 ||
+                                      number > 1200) {
+                                    return '请输入 72–1200 之间的整数';
+                                  }
+                                  return null;
+                                },
                               ),
-                              validator: (value) {
-                                final number = int.tryParse(
-                                  value?.trim() ?? '',
-                                  radix: 10,
-                                );
-                                if (number == null ||
-                                    number < 72 ||
-                                    number > 1200) {
-                                  return '请输入 72–1200 之间的整数';
-                                }
-                                return null;
-                              },
-                            ),
                           ],
                         ),
                       ),
@@ -682,12 +718,31 @@ class _SettingsPanelState extends State<SettingsPanel> {
                           ),
                         ),
                       const SizedBox(height: 8),
-                      const Text(
-                        '默认 300 DPI。驱动决定实际输出分辨率。',
-                        style: TextStyle(color: muted),
-                      ),
+                      if (!Platform.isWindows)
+                        const Text(
+                          '默认 300 DPI。驱动决定实际输出分辨率。',
+                          style: TextStyle(color: muted),
+                        ),
                       if (Platform.isWindows) ...[
-                        const SizedBox(height: 8),
+                        if (photoResolution != null)
+                          FutureBuilder<(int, int)>(
+                            future: photoResolution,
+                            builder: (context, snapshot) {
+                              final status = switch (snapshot) {
+                                AsyncSnapshot(
+                                  connectionState: ConnectionState.waiting,
+                                ) =>
+                                  '读取中…',
+                                AsyncSnapshot(data: (final x, final y)) =>
+                                  '$x × $y DPI',
+                                _ => '读取失败，请读取打印机状态后重试',
+                              };
+                              return Text(
+                                '当前驱动分辨率（6 寸照片）：$status',
+                                style: const TextStyle(color: muted),
+                              );
+                            },
+                          ),
                         SwitchListTile(
                           key: const ValueKey('print-high-quality'),
                           contentPadding: EdgeInsets.zero,
@@ -698,8 +753,10 @@ class _SettingsPanelState extends State<SettingsPanel> {
                           value: highPrintQuality,
                           onChanged: widget.bridge.busy || printer == null
                               ? null
-                              : (value) =>
-                                    setState(() => highPrintQuality = value),
+                              : (value) => setState(() {
+                                  highPrintQuality = value;
+                                  refreshPhotoResolution();
+                                }),
                         ),
                       ],
                       const SizedBox(height: 12),

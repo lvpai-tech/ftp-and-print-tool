@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -66,7 +67,29 @@ class WorkstationBridge extends ControlledBridge {
       arguments[method] = args;
       return {'printerStatus': 'Normal', 'jobs': []};
     }
+    if (method == 'photoPrinterResolution') {
+      calls.add(method);
+      arguments[method] = args;
+      final dpi = args.last == true ? 720 : 360;
+      return {'dpiX': dpi, 'dpiY': dpi};
+    }
     return super.call(method, args);
+  }
+}
+
+class _PreferencesBridge extends WorkstationBridge {
+  final preferences = Completer<void>();
+
+  @override
+  Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
+    if (method == 'printerPreferences') return preferences.future;
+    return super.call(method, args);
+  }
+
+  @override
+  Future<void> shutdown() async {
+    await preferences.future;
+    await super.shutdown();
   }
 }
 
@@ -77,6 +100,7 @@ class _RefreshingAccount extends WorkstationAccount {
     (id: '1', name: '隔离测试景区', code: 'TEST'),
   ]);
   WorkstationIdentity? current = identity;
+  String? savedScenic;
   WorkstationAccountError? refreshError;
   int refreshCount = 0;
 
@@ -91,10 +115,29 @@ class _RefreshingAccount extends WorkstationAccount {
   }
 
   @override
+  Future<String?> lastScenic(WorkstationIdentity user) async => savedScenic;
+
+  @override
   Future<void> rememberScenic(
     WorkstationIdentity user,
     WorkstationScenic scenic,
-  ) async {}
+  ) async => savedScenic = scenic.id;
+}
+
+class _SwitchingBridge extends WorkstationBridge {
+  final scenicStarts = <String?>[];
+
+  @override
+  Future<void> start({
+    String? personnelToken,
+    Uri? personnelOrigin,
+    String? scenicId,
+    bool resume = false,
+  }) async {
+    scenicStarts.add(scenicId);
+    connected = true;
+    notifyListeners();
+  }
 }
 
 void main() {
@@ -219,7 +262,7 @@ void main() {
     expect(find.text('申请机位'), findsOneWidget);
   });
 
-  testWidgets('桌面最小窗口在检查更新左侧显示实际版本和构建号', (tester) async {
+  testWidgets('桌面最小窗口的更多菜单提供检查更新入口', (tester) async {
     tester.view.physicalSize = const Size(820, 600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -231,13 +274,133 @@ void main() {
 
     final version = find.text('v2.3.4+57');
     final update = find.text('检查更新');
-    expect(version, findsOneWidget);
-    expect(
-      tester.getRect(version).right,
-      lessThan(tester.getRect(update).left),
-    );
-    expect(tester.getCenter(version).dy, tester.getCenter(update).dy);
+    expect(version, findsNothing);
+    expect(update, findsNothing);
+    await tester.tap(find.text('更多'));
+    await tester.pumpAndSettle();
+    expect(version, findsNothing);
+    expect(update, findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  for (final width in [820.0, 1426.0]) {
+    testWidgets('${width.toInt()} 宽首页显示账号姓名，菜单在顶栏控件下方展开', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 600);
+      addTearDown(tester.view.reset);
+      const accountName = '测试值班员';
+      final account = _RefreshingAccount()
+        ..current = const WorkstationIdentity('7', accountName, 'admin', [
+          (id: '21', name: '武陵源', code: 'WLY'),
+          (id: '22', name: '蓝月谷', code: 'LYG'),
+        ])
+        ..savedScenic = '21';
+      final session = WorkstationSession(_SwitchingBridge(), account: account);
+      await tester.pumpWidget(PhotoFtpApp(session: session));
+      await tester.pumpAndSettle();
+
+      final scenic = find.byTooltip('切换工作景区');
+      final accountButton = find.byType(PopupMenuButton<String>);
+      final moreButton = find.byType(PopupMenuButton<VoidCallback>);
+      expect(find.text(accountName), findsOneWidget);
+      for (final (button, item) in [
+        (accountButton, '切换账号'),
+        (moreButton, '打印取片码'),
+      ]) {
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        final popup = find.ancestor(
+          of: find.text(item),
+          matching: find.byWidgetPredicate(
+            (widget) => widget is Material && widget.type == MaterialType.card,
+          ),
+        );
+        final popupTop = tester.getTopLeft(popup).dy;
+        for (final control in [scenic, accountButton, moreButton]) {
+          expect(popupTop, greaterThan(tester.getBottomLeft(control).dy));
+        }
+        await tester.tapAt(const Offset(20, 240));
+        await tester.pumpAndSettle();
+        expect(find.text(item), findsNothing);
+      }
+      expect(find.byTooltip('当前账号：$accountName'), findsOneWidget);
+    });
+  }
+
+  testWidgets('顶栏直接展开可搜索下拉，切换受运行状态限制并保留上传页', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(420, 600);
+    addTearDown(tester.view.reset);
+    const first = (id: '21', name: '武陵源', code: 'WLY');
+    const next = (id: '22', name: '蓝月谷', code: 'LYG');
+    final account = _RefreshingAccount()
+      ..current = const WorkstationIdentity('7', '测试员工', 'operator', [
+        first,
+        next,
+      ])
+      ..savedScenic = first.id;
+    final bridge = _SwitchingBridge();
+    final session = WorkstationSession(bridge, account: account);
+    await tester.pumpWidget(PhotoFtpApp(session: session));
+    await tester.pumpAndSettle();
+    expect(session.scenic, first);
+    final switchScenic = find.byTooltip('切换工作景区');
+    final search = find.widgetWithText(TextField, '搜索景区名称');
+    await tester.tap(switchScenic);
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    expect(find.text('照片工作台'), findsOneWidget);
+    expect(
+      tester.getRect(search).top,
+      greaterThan(tester.getRect(switchScenic).bottom),
+    );
+    final currentOption = find.widgetWithText(ListTile, '武陵源');
+    expect(tester.widget<ListTile>(currentOption).selected, isTrue);
+    await tester.tap(currentOption);
+    await tester.pumpAndSettle();
+    expect(search, findsNothing);
+    expect(bridge.shutdownCount, 0);
+
+    await tester.tap(switchScenic);
+    await tester.pumpAndSettle();
+    await open(tester, 'open-upload');
+    expect(search, findsNothing);
+    final transfer = tester.state(find.byType(TransferPage));
+    await tester.tap(switchScenic);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(search, findsNothing);
+    expect(tester.state(find.byType(TransferPage)), same(transfer));
+
+    Future<void> selectOtherScenic() async {
+      await tester.tap(switchScenic);
+      await tester.pumpAndSettle();
+      await tester.enterText(search, '月谷');
+      await tester.pumpAndSettle();
+      expect(currentOption, findsNothing);
+      await tester.tap(find.widgetWithText(ListTile, '蓝月谷'));
+      await tester.pumpAndSettle();
+    }
+
+    session.setTransferActive(true);
+    await tester.pumpAndSettle();
+    await selectOtherScenic();
+    expect(find.text('当前无法切换景区'), findsOneWidget);
+    expect(session.scenic, first);
+    expect(bridge.shutdownCount, 0);
+    await tester.tap(find.text('关闭'));
+    session.setTransferActive(false);
+    await tester.pumpAndSettle();
+
+    await selectOtherScenic();
+    expect(session.scenic, next);
+    expect(account.savedScenic, next.id);
+    expect(bridge.shutdownCount, 1);
+    expect(bridge.scenicStarts, [first.id, next.id]);
+    expect(find.text('上传机位'), findsOneWidget);
+    expect(tester.state(find.byType(TransferPage)), isNot(same(transfer)));
+    expect(session.updateUploads, isNotNull);
   });
 
   for (final width in [420.0, 820.0, 1280.0, 1600.0]) {
@@ -253,7 +416,7 @@ void main() {
       expect(find.text('照片工作台'), findsOneWidget);
       expect(find.text('帧集快拍'), findsOneWidget);
       final version = find.text('v2.3.4+57');
-      expect(version, findsOneWidget);
+      expect(version, findsNothing);
       expect(find.byType(Image), findsNothing);
       expect(tester.widget<Text>(keyed('status-upload')).data, '机位待配置');
       expect(tester.widget<Text>(keyed('status-print')).data, '自动打印已关闭');
@@ -297,7 +460,7 @@ void main() {
       expect(bridge.calls, isNot(contains('autoPrint')));
       await tester.tap(find.byTooltip('返回工作台'));
       await tester.pumpAndSettle();
-      expect(version, findsOneWidget);
+      expect(version, findsNothing);
       await open(tester, 'open-upload');
       expect(tester.state(find.byType(TransferPage)), same(transferState));
       expect(tester.takeException(), isNull);
@@ -305,35 +468,44 @@ void main() {
   }
 
   for (final size in [const Size(375, 800), const Size(1000, 680)]) {
-    testWidgets('打印设置在 ${size.width} 宽可校验和保存 DPI', (tester) async {
+    testWidgets('打印设置在 ${size.width} 宽可预览并保存', (tester) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final bridge = WorkstationBridge();
+      if (Platform.isWindows) bridge.config['printDpi'] = 1200;
       await tester.pumpWidget(PhotoFtpApp(session: WorkstationSession(bridge)));
       await tester.pumpAndSettle();
       await open(tester, 'open-print');
       await open(tester, 'print-settings-button');
       final field = keyed('print-dpi-field');
       final save = find.text('保存打印设置');
-      await tester.ensureVisible(field);
-      expect(tester.widget<TextFormField>(field).controller!.text, '300');
-      await tester.enterText(field, '300.5');
-      await tester.ensureVisible(save);
-      await tester.tap(save);
-      await tester.pumpAndSettle();
-      expect(find.text('请输入 72–1200 之间的整数'), findsOneWidget);
-      expect(bridge.calls, isNot(contains('saveConfig')));
-      await tester.ensureVisible(field);
-      await tester.enterText(field, '360');
       if (Platform.isWindows) {
         final highQuality = keyed('print-high-quality');
         await tester.ensureVisible(highQuality);
+        expect(field, findsNothing);
+        expect(find.text('当前驱动分辨率（6 寸照片）：360 × 360 DPI'), findsOneWidget);
         expect(tester.widget<SwitchListTile>(highQuality).value, isFalse);
         await tester.tap(highQuality);
         await tester.pumpAndSettle();
         expect(tester.widget<SwitchListTile>(highQuality).value, isTrue);
+        expect(bridge.arguments['photoPrinterResolution'], [
+          WorkstationBridge.printer,
+          true,
+        ]);
+        expect(find.text('当前驱动分辨率（6 寸照片）：720 × 720 DPI'), findsOneWidget);
+      } else {
+        await tester.ensureVisible(field);
+        expect(tester.widget<TextFormField>(field).controller!.text, '300');
+        await tester.enterText(field, '300.5');
+        await tester.ensureVisible(save);
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        expect(find.text('请输入 72–1200 之间的整数'), findsOneWidget);
+        expect(bridge.calls, isNot(contains('saveConfig')));
+        await tester.ensureVisible(field);
+        await tester.enterText(field, '360');
       }
       await tester.ensureVisible(save);
       await tester.tap(save);
@@ -341,7 +513,7 @@ void main() {
       expect(bridge.arguments['saveConfig'], [
         {
           'printer': WorkstationBridge.printer,
-          'printDpi': 360,
+          if (!Platform.isWindows) 'printDpi': 360,
           if (Platform.isWindows) 'highPrintQuality': true,
         },
       ]);
@@ -421,7 +593,7 @@ void main() {
     expect(bridge.arguments['saveConfig'], [
       {
         'printer': WorkstationBridge.alternatePrinter,
-        'printDpi': 300,
+        if (!Platform.isWindows) 'printDpi': 300,
         if (Platform.isWindows) 'highPrintQuality': true,
       },
     ]);
@@ -520,6 +692,54 @@ void main() {
     expect(session.canExit(), true);
   });
 
+  testWidgets('托盘退出提示关闭打印首选项，窗口关闭后继续退出', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const windowChannel = MethodChannel('window_manager');
+    const trayChannel = MethodChannel('tray_manager');
+    final nativeCalls = <String>[];
+    for (final channel in [windowChannel, trayChannel]) {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        nativeCalls.add('${channel.name}:${call.method}');
+        if (call.method == 'isMinimized') return false;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    }
+    final bridge = _PreferencesBridge();
+    final session = WorkstationSession(bridge);
+    final navigatorKey = GlobalKey<NavigatorState>();
+    final lifecycle = DesktopLifecycle(session, navigatorKey);
+    await tester.pumpWidget(
+      PhotoFtpApp(session: session, navigatorKey: navigatorKey),
+    );
+    await tester.pumpAndSettle();
+
+    final preferences = bridge.openPrinterPreferences(WorkstationBridge.printer);
+    final exitItem = MenuItem(key: 'exit', label: '退出客户端');
+    final exit = lifecycle.onTrayMenuItemClick(exitItem);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('等待关闭打印首选项'), findsOneWidget);
+    expect(find.textContaining('关闭后，工作台会自动继续退出'), findsOneWidget);
+    expect(nativeCalls, contains('window_manager:show'));
+    expect(nativeCalls, isNot(contains('window_manager:destroy')));
+
+    await lifecycle.onTrayMenuItemClick(exitItem);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    bridge.preferences.complete();
+    await preferences;
+    await exit;
+    expect(bridge.printerPreferencesOpen, isFalse);
+    expect(bridge.shutdownCount, 1);
+    expect(
+      nativeCalls,
+      containsAllInOrder(['tray_manager:destroy', 'window_manager:destroy']),
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    session.dispose();
+    bridge.dispose();
+  });
+
   testWidgets('托盘退出受阻时唤起窗口，只弹一次，任务完成后可以重试', (tester) async {
     final nativeCalls = <String>[];
     final messenger = tester.binding.defaultBinaryMessenger;
@@ -602,7 +822,7 @@ void main() {
     ]);
   });
 
-  testWidgets('Windows 首页卸载入口在检查更新旁，确认后打开程序文件夹', (tester) async {
+  testWidgets('Windows 首页更多菜单的卸载入口可打开程序文件夹', (tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     const launchChannel = MethodChannel('plugins.flutter.io/url_launcher');
     final launched = <Uri>[];
@@ -622,23 +842,22 @@ void main() {
     await tester.pumpAndSettle();
 
     final uninstall = find.text('卸载客户端…');
-    final update = find.text('检查更新');
-    expect(uninstall, findsOneWidget);
-    expect(tester.getCenter(uninstall).dy, tester.getCenter(update).dy);
-    expect(
-      tester.getCenter(uninstall).dx,
-      greaterThan(tester.getCenter(update).dx),
-    );
-    await tester.tap(uninstall);
-    await tester.pumpAndSettle();
+    Future<void> openUninstall() async {
+      await tester.tap(find.text('更多'));
+      await tester.pumpAndSettle();
+      await tester.tap(uninstall);
+      await tester.pumpAndSettle();
+    }
+
+    expect(uninstall, findsNothing);
+    await openUninstall();
     expect(find.text('卸载客户端'), findsOneWidget);
     expect(find.textContaining('请保留收图文件夹和照片'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(launched, isEmpty);
 
-    await tester.tap(uninstall);
-    await tester.pumpAndSettle();
+    await openUninstall();
     await tester.tap(find.text('打开程序文件夹'));
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
@@ -646,8 +865,7 @@ void main() {
     expect(launched.map((uri) => uri.toFilePath()), [folder]);
 
     launchSucceeds = false;
-    await tester.tap(uninstall);
-    await tester.pumpAndSettle();
+    await openUninstall();
     await tester.tap(find.text('打开程序文件夹'));
     await tester.pumpAndSettle();
     expect(find.text('无法打开程序文件夹'), findsOneWidget);

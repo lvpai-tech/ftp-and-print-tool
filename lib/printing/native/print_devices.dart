@@ -140,6 +140,17 @@ class NativePrintDevices {
     );
   }
 
+  Future<PrintJson> photoResolution(String printer, bool high) async {
+    if (!Platform.isWindows) throw StateError('当前平台不支持读取照片驱动分辨率');
+    return printObject(
+      await win.windowsPrint(win.WindowsPrintOperation.photoResolution, [
+        printer,
+        high ? '1' : '0',
+      ]),
+      'Windows 未返回照片打印分辨率',
+    );
+  }
+
   Future<PrintJson> probe(
     PrintJson config,
     String printer, {
@@ -190,7 +201,6 @@ class NativePrintDevices {
     if (config['legacyExternalCommands'] == true) {
       throw PrintSubmissionError(legacyCommandError, beforeSubmission: true);
     }
-    final dpi = config['printDpi'] as int;
     if (Platform.isMacOS) {
       final String media;
       final (String format, int orientation) photo;
@@ -209,7 +219,7 @@ class NativePrintDevices {
           media: media,
           format: photo.$1,
           orientation: photo.$2,
-          dpi: dpi,
+          dpi: config['printDpi'] as int,
         );
       } on CupsPrintRejected catch (error) {
         throw PrintSubmissionError(error.message, beforeSubmission: true);
@@ -226,7 +236,6 @@ class NativePrintDevices {
           file.path,
           name,
           '1',
-          '$dpi',
           config['highPrintQuality'] == true ? '1' : '0',
         ]),
         'Win32 未返回系统作业编号',

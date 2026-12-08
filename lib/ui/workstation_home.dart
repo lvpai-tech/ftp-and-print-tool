@@ -27,13 +27,11 @@ class WorkstationHome extends StatelessWidget {
     required this.uploadActive,
     required this.printActive,
     required this.onOpen,
-    this.showPickupCards = false,
   });
 
   final String uploadStatus, printStatus;
   final bool uploadActive, printActive;
   final ValueChanged<WorkModule> onOpen;
-  final bool showPickupCards;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -70,47 +68,17 @@ class WorkstationHome extends StatelessWidget {
               children: [
                 Padding(
                   padding: EdgeInsets.only(left: spacious ? 14 : 0),
-                  child: Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 16,
-                    runSpacing: 12,
-                    children: [
-                      Semantics(
-                        header: true,
-                        child: Text(
-                          '照片工作台',
-                          style: TextStyle(
-                            fontSize: spacious ? 48 : 34,
-                            height: 1.16,
-                            color: _homeInk,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      '照片工作台',
+                      style: TextStyle(
+                        fontSize: spacious ? 48 : 34,
+                        height: 1.16,
+                        color: _homeInk,
+                        fontWeight: FontWeight.w700,
                       ),
-                      if (showPickupCards)
-                        MenuAnchor(
-                          menuChildren: [
-                            MenuItemButton(
-                              leadingIcon: const Icon(Icons.qr_code_2),
-                              onPressed: () => onOpen(WorkModule.pickupCards),
-                              child: const Text('打印取片码'),
-                            ),
-                          ],
-                          builder: (context, controller, _) =>
-                              OutlinedButton.icon(
-                                onPressed: () {
-                                  if (controller.isOpen) {
-                                    controller.close();
-                                  } else {
-                                    controller.open();
-                                  }
-                                },
-                                icon: const Icon(Icons.expand_more),
-                                label: const Text('更多操作'),
-                              ),
-                        ),
-                    ],
+                    ),
                   ),
                 ),
                 if (wide)

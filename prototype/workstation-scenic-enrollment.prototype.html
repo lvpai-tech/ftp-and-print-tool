@@ -6,303 +6,473 @@
   <title>帧集快拍 · 景区与机位申请原型</title>
   <!-- 交互原型。验证工作景区和申请归属能否独立选择，数据仅保存在内存。 -->
   <style>
+    @font-face {
+      font-family: "Prototype Material Icons";
+      src: url("data:font/otf;base64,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") format("opentype");
+      font-display: block;
+    }
     :root {
       color-scheme: light;
-      font: 14px/1.5 "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
-      color: #17253a;
-      background: #f1f5fa;
-      --accent: #1567c8;
-      --accent-soft: #edf5ff;
-      --border: #dce5ef;
-      --muted: #51647b;
+      font: 14px/1.45 "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+      color: #171e27;
+      background: #f3f6fa;
+      --ink: #192943;
+      --muted: #536479;
+      --border: #d4dbe6;
+      --blue: #176bce;
+      --form-blue: #405787;
+      --form-background: #f5f8fb;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; }
-    h1, h2, h3, p { margin: 0; }
+    body, h1, h2, h3, p { margin: 0; }
     button, input { font: inherit; }
     button { cursor: pointer; }
     button:disabled { cursor: default; }
     button:focus-visible, input:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 3px;
+      outline: 2px solid var(--form-blue);
+      outline-offset: 2px;
     }
     [hidden] { display: none !important; }
-    .wrap { max-width: 1440px; padding: 39px 38px 30px; margin: auto; }
-    .intro { margin-bottom: 24px; }
-    .eyebrow { color: #285a94; font-weight: 700; font-size: 12px; letter-spacing: .12em; }
-    h1 { font-size: clamp(25px, 3vw, 36px); line-height: 1.3; margin: 7px 0 9px; }
-    .muted { color: var(--muted); }
-    .layout { display: grid; grid-template-columns: minmax(0, 1fr) 248px; gap: 20px; align-items: start; }
-    .window, .guide { background: white; border: 1px solid var(--border); border-radius: 16px; }
-    .window { overflow: hidden; box-shadow: 0 14px 35px #213b6310; }
-    .appbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 19px; }
-    .brand { margin-right: auto; font-size: 19px; font-weight: 800; letter-spacing: .035em; }
-    .toolbar-label { font-size: 11px; color: var(--muted); line-height: 1.25; }
-    .toolbar-location { display: grid; text-align: left; line-height: 1.4; }
+    .icon {
+      font: normal 22px/1 "Prototype Material Icons";
+      font-synthesis: none;
+      display: inline-grid;
+      place-items: center;
+      flex: none;
+    }
+    .appbar {
+      height: 72px;
+      padding: 0 32px 0 40px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--ink);
+      background: #fff;
+      border-bottom: 1px solid #dbe3ef;
+    }
+    .appbar.upload { height: 68px; padding: 0 16px; gap: 24px; }
+    .appbar h1 { font-size: 26px; margin-right: auto; line-height: 1.2; }
+    .appbar.upload h1 { font-size: 22px; }
+    .toolbar-actions { display: flex; align-items: center; gap: 8px; }
     .button {
-      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-      border: 1px solid var(--border); background: #fff; color: inherit; border-radius: 8px;
-      padding: 8px 13px; min-height: 38px; white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 36px;
+      padding: 7px 14px;
+      border: 1px solid #bfc6d2;
+      border-radius: 6px;
+      color: inherit;
+      background: #fff;
+      white-space: nowrap;
     }
-    .button:hover, .option:hover { background: #f3f7fb; }
-    .primary { background: var(--accent); border-color: var(--accent); color: white; font-weight: 700; }
-    .primary:hover { background: #1056a9; }
-    .primary:disabled { background: #e8edf3; border-color: #e8edf3; color: #66758a; }
-    .current-button { gap: 11px; background: var(--accent-soft); border-color: #c9def7; color: #124d92; }
-    .current-button:disabled { cursor: default; }
-    .pin { position: relative; width: 12px; height: 12px; border: 1.7px solid currentColor; border-radius: 50% 50% 50% 1px; transform: rotate(-45deg); flex: none; }
-    .pin::after { content: ""; position: absolute; inset: 2.6px; border-radius: 50%; background: currentColor; }
-    .chevron { width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); margin: -3px 2px 0 3px; }
-    [aria-expanded="true"] > .chevron { transform: rotate(225deg); margin-top: 3px; }
-    .nav { display: flex; gap: 21px; padding: 0 20px; border-top: 1px solid #edf1f6; border-bottom: 1px solid var(--border); }
-    .nav button { padding: 10px 0 8px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); }
-    .nav button[aria-current="page"] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 700; }
-    .desk { position: relative; display: grid; min-height: 540px; background: #f4f7fb; }
-    .desk > * { grid-area: 1 / 1; }
-    .page { padding: 29px 26px; }
-    .page h2 { font-size: 25px; margin-bottom: 4px; }
-    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
-    .station, .tile {
-      display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      background: white; padding: 16px; border: 1px solid var(--border); border-radius: 11px;
+    .button:hover:not(:disabled), .option:hover { background: #ecf0f7; }
+    .plain { border-color: transparent; background: transparent; padding: 6px 10px; }
+    .plain:disabled { opacity: 1; }
+    .icon-button { padding: 5px; }
+    .filled { background: var(--form-blue); border-color: var(--form-blue); color: white; }
+    .filled:hover:not(:disabled) { background: #354b78; }
+    .filled:disabled { background: #e3e4e6; color: #777e88; border-color: transparent; }
+    .current-button { border-radius: 20px; padding: 5px 11px; gap: 5px; color: var(--ink); }
+    .current-button .icon { font-size: 17px; }
+    .version { font-size: 12px; color: var(--muted); }
+    .toolbar-menu { position: relative; }
+    .toolbar-menu summary { list-style: none; }
+    .toolbar-menu summary::-webkit-details-marker { display: none; }
+    .toolbar-menu summary:hover, .toolbar-menu[open] summary { background: #ecf0f7; }
+    .toolbar-menu summary:focus-visible { outline: 2px solid var(--form-blue); outline-offset: 2px; }
+    .toolbar-menu-panel {
+      position: absolute;
+      z-index: 1;
+      right: 0;
+      top: calc(100% + 5px);
+      min-width: 160px;
+      border-radius: 8px;
+      padding: 4px;
+      border: 1px solid var(--border);
+      background: white;
+      box-shadow: 0 4px 12px #24355623;
     }
-    .station p { font-size: 13px; margin-top: 4px; }
-    .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 18px; }
-    .tile { display: grid; justify-content: stretch; gap: 11px; }
-    .tile h3 { font-size: 19px; }
+    .toolbar-menu-panel .button { display: flex; width: 100%; justify-content: flex-start; }
+    .toolbar-menu-panel .version { padding: 9px 11px 5px; margin-top: 4px; border-top: 1px solid var(--border); }
+    .muted { color: var(--muted); }
+    .home-page, .upload-page { width: min(1088px, calc(100% - 80px)); margin: 0 auto; }
+    .home-page { padding: 66px 0 48px; }
+    .home-heading, .upload-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .home-heading { margin: 0 0 44px 14px; }
+    .home-heading h2 { font-size: 48px; font-weight: 750; line-height: 1.22; }
+    .rounded { border-radius: 22px; }
+    .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; }
+    .tile { display: flex; flex-direction: column; padding: 38px 35px; background: #fff; border: 1px solid #d1d8e3; border-radius: 18px; }
+    .tile > .icon { font-size: 60px; align-self: flex-start; }
+    .tile h3 { font-size: 38px; margin-top: 19px; line-height: 1.18; }
+    .tile p { color: #3c4654; font-size: 20px; margin-top: 10px; line-height: 1.4; }
+    .tile .module-status {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 19px;
+      padding-top: 17px;
+      margin: 26px 0 22px;
+      border-top: 1px solid #d1d8e3;
+    }
+    .tile .module-status::before { content: ""; width: 14px; height: 14px; background: #aab1ba; border-radius: 50%; }
+    .tile-action { width: 100%; border: 0; border-radius: 10px; min-height: 48px; font-size: 22px; font-weight: 700; color: white; background: var(--blue); }
+    .tile-action:hover:not(:disabled) { background: #135cae; }
+    .upload-page { padding: 24px 0; }
+    .upload-heading h2 { font-size: 24px; font-weight: 800; }
+    .upload-heading .button, .actions .plain { color: var(--form-blue); }
+    .upload-heading + p { margin-top: 4px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 12px; }
+    .actions .button { min-height: 32px; padding: 4px 14px; }
+    .actions .icon { font-size: 18px; }
+    .station {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 16px;
+      background: #fff;
+      border: 1px solid #dde3ec;
+      border-radius: 14px;
+    }
+    .station p { margin-top: 4px; }
+    .station .station-name { font-size: 16px; }
+    .station-actions { display: flex; gap: 12px; color: #4b5565; }
+    .tag { display: inline-block; padding: 2px 8px; border-radius: 20px; font-size: 12px; font-weight: 600; background: #eef2f7; color: #36465c; }
+    .station .tag { margin: 5px 0 2px; }
     .modal-layer {
-      display: grid; place-items: center; align-self: stretch; padding: 21px;
-      background: #243b54a6; z-index: 2;
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 12px 16px;
+      overflow: auto;
+      background: #0008;
+      z-index: 2;
     }
     .dialog {
-      width: min(100%, 490px); margin: auto; background: white; border: 1px solid var(--border);
-      box-shadow: 0 16px 44px #17253a30; border-radius: 14px;
+      width: min(100%, 460px);
+      background: #fff;
+      margin: auto;
+      border-radius: 8px;
+      box-shadow: 0 7px 20px #0002;
     }
-    .dialog-header, .dialog-body, .dialog-footer { padding: 16px 20px; }
-    .dialog-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #edf1f6; }
-    .dialog-header h2 { font-size: 20px; line-height: 1.25; }
-    .close { min-height: 32px; padding: 0 8px; font-size: 21px; line-height: 1; border-color: transparent; }
-    .dialog-body { display: grid; gap: 13px; }
-    .dialog-footer { display: flex; justify-content: flex-end; gap: 8px; border-top: 1px solid #edf1f6; }
-    .field { display: grid; gap: 5px; }
-    .field-label { font-weight: 700; font-size: 13px; }
-    .field small { min-height: 18px; font-size: 12px; }
-    .picker { position: relative; }
-    .select { width: 100%; min-height: 42px; justify-content: space-between; background: #f8fafd; }
-    .select:disabled { color: inherit; background: #f3f6fa; text-align: left; }
-    .select[aria-expanded="true"] { border-color: var(--accent); }
+    .dialog-header { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px 0 20px; min-height: 48px; }
+    .dialog-header h2 { font-size: 17px; line-height: 1.2; font-weight: 700; }
+    .close { width: 38px; min-height: 38px; padding: 0; color: #404754; }
+    .close .icon { font-size: 20px; }
+    .dialog-body { display: grid; gap: 12px; padding: 8px 20px 16px; }
+    .dialog-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 0 20px 16px; }
+    .dialog-footer .button { min-height: 32px; padding: 5px 15px; }
+    .field { display: grid; gap: 4px; }
+    .field-label { font-size: 14px; }
+    .picker, .input-wrap { position: relative; }
+    .select { width: 100%; min-height: 36px; justify-content: space-between; border-radius: 8px; padding: 5px 11px; }
+    .select:disabled { text-align: left; background: var(--form-background); }
+    .select[aria-expanded="true"] { border-color: var(--form-blue); background: #eef0f5; }
+    .chevron { font-size: 18px; color: var(--form-blue); }
+    [aria-expanded="true"] > .chevron { transform: rotate(180deg); }
     .option-label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; text-align: left; }
-    .tag { color: #144c90; background: var(--accent-soft); padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 700; }
+    .option-label .tag { background: #edf1f8; color: #42577d; padding: 1px 7px; font-size: 11px; }
     .choices {
-      display: grid; overflow: auto; max-height: 174px; padding: 4px;
-      border: 1px solid #bdd2ec; border-radius: 9px; background: white;
+      display: grid;
+      overflow: auto;
+      max-height: min(170px, 30dvh);
+      padding: 4px;
+      border: 1px solid #bdc4d1;
+      border-radius: 8px;
+      background: #fff;
     }
+    .scenic-search {
+      position: relative;
+    }
+    .scenic-search::before, .scenic-search::after {
+      content: "";
+      position: absolute;
+      pointer-events: none;
+      color: #54647d;
+    }
+    .scenic-search::before {
+      width: 8px;
+      height: 8px;
+      top: 10px;
+      left: 11px;
+      border: 1.5px solid currentColor;
+      border-radius: 50%;
+    }
+    .scenic-search::after {
+      width: 5px;
+      top: 21px;
+      left: 19px;
+      border-top: 1.5px solid;
+      transform: rotate(45deg);
+    }
+    .scenic-search input {
+      display: block;
+      width: 100%;
+      height: 34px;
+      padding: 5px 9px 5px 33px;
+      border: 1px solid #c5cfde;
+      border-radius: 6px;
+      color: inherit;
+      background: var(--form-background);
+    }
+    .scenic-search input:focus { border-color: var(--form-blue); outline: none; }
+    .scenic-search input::placeholder { color: #586a84; }
+    .scenic-empty { padding: 10px 9px; color: var(--muted); }
     .popover {
-      position: absolute; z-index: 3; top: calc(100% + 5px); left: 0; right: 0;
-      box-shadow: 0 10px 25px #15274a24;
+      position: absolute;
+      z-index: 3;
+      top: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      padding: 6px;
+      border: 1px solid #bdc4d1;
+      border-radius: 8px;
+      background: white;
+      box-shadow: 0 3px 8px #2e3b561a;
     }
+    .popover .choices { border: 0; padding: 4px 0 0; }
+    .workspace-picker { display: grid; gap: 6px; }
     .option {
-      display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px;
-      min-height: 39px; border: 0; border-radius: 5px; background: #fff; color: inherit; text-align: left;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      min-height: 36px;
+      padding: 7px 8px;
+      border: 0;
+      border-radius: 5px;
+      background: #fff;
+      color: inherit;
+      text-align: left;
     }
-    .option[aria-selected="true"] { background: var(--accent-soft); color: #104f99; }
-    .input { width: 100%; min-height: 41px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafd; color: inherit; }
-    .field-note { display: flex; justify-content: space-between; gap: 8px; }
-    .note { padding: 10px 12px; border-radius: 7px; background: var(--accent-soft); color: #204f82; font-size: 12px; }
-    .guide { padding: 16px; }
-    .guide h2 { font-size: 16px; margin-bottom: 10px; }
-    .guide ol { list-style: none; padding: 0; margin: 0; display: grid; gap: 7px; }
-    .step { width: 100%; justify-content: flex-start; white-space: normal; text-align: left; }
-    .step[aria-pressed="true"] { border-color: #c9def7; background: var(--accent-soft); color: #114f94; }
-    .step span { font-variant-numeric: tabular-nums; color: #476784; }
-    .guide label { display: block; font-size: 12px; font-weight: 700; margin: 14px 0 5px; }
-    .guide select { font: inherit; width: 100%; padding: 7px 5px; border: 1px solid var(--border); border-radius: 7px; background: white; color: inherit; }
-    .state { display: grid; gap: 10px; padding-top: 13px; margin: 14px 0 0; border-top: 1px solid var(--border); }
-    .state dt { font-size: 12px; color: var(--muted); }
-    .state dd { margin: 2px 0 0; font-weight: 700; }
+    .option[aria-selected="true"] { background: #edf1f8; color: #293e66; }
+    .input {
+      width: 100%;
+      height: 47px;
+      border: 1px solid #dbe3f0;
+      border-radius: 10px;
+      padding: 8px 53px 8px 16px;
+      color: inherit;
+      background: var(--form-background);
+    }
+    .input::placeholder { color: #596c88; opacity: 1; }
+    .counter { position: absolute; top: 50%; right: 12px; transform: translateY(-50%); color: #4b5464; pointer-events: none; font-size: 12px; }
+    .cross-note { padding: 7px 9px; border-radius: 6px; color: #3b5075; background: #eef2f8; font-size: 12px; }
     .history-list { display: grid; gap: 8px; overflow: auto; max-height: 270px; }
     .status { color: #805206; background: #fff2d7; }
-    @media (max-width: 980px) {
-      .wrap { padding: 24px 20px; }
-      .layout { grid-template-columns: minmax(0, 1fr); }
-      .guide { max-width: none; }
-      .guide ol { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    @media (max-width: 900px) {
+      .appbar { padding: 0 16px; }
+      .home-page, .upload-page { width: calc(100% - 32px); }
+      .home-page { padding-top: 34px; }
+      .home-heading { margin: 0 0 24px; }
+      .home-heading h2 { font-size: 34px; }
+      .tile { padding: 26px; }
+      .tile h3 { font-size: 28px; }
+      .tile p, .tile .module-status { font-size: 16px; }
+      .tile-action { font-size: 17px; }
     }
-    @media (max-width: 520px) {
-      .wrap { padding: 16px 9px; }
-      .page, .modal-layer { padding: 14px; }
-      .desk { min-height: 570px; }
-      .dialog-header, .dialog-body, .dialog-footer { padding: 12px 13px; }
-      .guide ol, .tiles { grid-template-columns: 1fr; }
-      .account-label { display: none; }
+    @media (max-width: 600px) {
+      .appbar, .appbar.upload { gap: 6px; padding: 0 12px; }
+      .appbar h1, .appbar.upload h1 { font-size: 18px; }
+      .toolbar-actions { gap: 4px; }
+      .toolbar-actions .upload-update { display: none; }
+      .toolbar-menu summary { gap: 3px; padding-inline: 4px; font-size: 12px; }
+      .current-button { max-width: 170px; min-height: 32px; font-size: 12px; }
+      .tiles { grid-template-columns: 1fr; gap: 14px; }
+      .tile { padding: 21px; }
+      .tile > .icon { font-size: 42px; }
     }
   </style>
 </head>
 <body>
-  <main class="wrap">
-    <header class="intro">
-      <p class="eyebrow">帧集快拍 · 交互原型</p>
-      <h1>景区切换与机位申请</h1>
-      <p class="muted">顶栏显示当前工作景区。申请时默认带入，也可以为其他已授权景区申请机位。</p>
-    </header>
-    <div class="layout">
-      <section class="window" aria-label="桌面工作台示意">
-        <header class="appbar">
-          <span class="brand">帧集快拍</span>
-          <button class="button current-button" id="workspace-button" type="button" aria-haspopup="dialog">
-            <span class="pin" aria-hidden="true"></span>
-            <span class="toolbar-location"><span class="toolbar-label">当前工作景区</span><strong id="workspace-name"></strong></span>
-            <span class="chevron" id="workspace-chevron" aria-hidden="true"></span>
-          </button>
-          <span class="muted account-label">管理员</span>
-        </header>
-        <nav class="nav" aria-label="工作台页面">
-          <button type="button" data-page="home">照片工作台</button>
-          <button type="button" data-page="upload">上传照片</button>
-        </nav>
-        <div class="desk">
-          <div class="page" id="workspace-content">
-            <section id="home-page" hidden>
-              <h2>照片工作台</h2>
-              <div class="tiles">
-                <article class="tile">
-                  <h3>上传照片</h3>
-                  <p class="muted">查看上传机位和收图状态</p>
-                  <button class="button primary" type="button" data-page="upload">进入上传</button>
-                </article>
-                <article class="tile">
-                  <h3>打印照片</h3>
-                  <p class="muted">查看待打印照片，核对后打印</p>
-                </article>
-              </div>
-            </section>
-            <section id="upload-page">
-              <h2>上传机位</h2>
-              <p class="muted" id="station-summary"></p>
-              <div class="actions">
-                <button class="button primary" type="button" id="apply-button">＋ 申请机位</button>
-                <button class="button" type="button" id="history-button">申请记录</button>
-              </div>
-              <div class="station" id="station-row" hidden>
-                <div><strong>A01 · 观景台</strong><p class="muted">张家界·武陵源</p></div>
-                <span class="muted">未运行</span>
-              </div>
-            </section>
+  <main id="workspace-content">
+    <header class="appbar" id="appbar">
+      <button class="button plain icon-button" id="back-button" type="button" data-page="home" aria-label="返回工作台">
+        <span class="icon" aria-hidden="true">&#xe092;</span>
+      </button>
+      <h1 id="page-title">帧集快拍</h1>
+      <div class="toolbar-actions">
+        <button class="button plain upload-update" id="upload-update" disabled type="button"><span class="icon" aria-hidden="true">&#xe637;</span>检查更新</button>
+        <button class="button current-button" id="workspace-button" type="button" aria-haspopup="dialog">
+          <span class="icon" aria-hidden="true">&#xf193;</span>
+          <strong id="workspace-name"></strong>
+          <span class="icon chevron" id="workspace-chevron" aria-hidden="true">&#xe246;</span>
+        </button>
+        <details class="toolbar-menu" id="account-menu" name="home-toolbar">
+          <summary class="button plain">管理员<span class="icon chevron" aria-hidden="true">&#xe246;</span></summary>
+          <div class="toolbar-menu-panel">
+            <button class="button plain" type="button" disabled>切换账号</button>
+            <button class="button plain" type="button" disabled>退出登录</button>
           </div>
-          <div class="modal-layer" id="modal-layer" hidden>
-            <section class="dialog" role="dialog" aria-labelledby="dialog-title">
-              <header class="dialog-header">
-                <h2 id="dialog-title"></h2>
-                <button class="button close" type="button" id="close-button" aria-label="关闭">×</button>
-              </header>
-              <form id="application" hidden>
-                <div class="dialog-body">
-                  <div class="field">
-                    <span class="field-label" id="target-label">申请景区</span>
-                    <div class="picker" id="picker">
-                      <button class="button select" id="target-button" aria-labelledby="target-label target-name" aria-haspopup="listbox"
-                              aria-expanded="false" aria-controls="target-options" type="button">
-                        <span class="option-label"><strong id="target-name"></strong><span class="tag" id="target-current">当前工作景区</span></span>
-                        <span class="chevron" id="target-chevron" aria-hidden="true"></span>
-                      </button>
-                      <div class="choices popover" id="target-options" role="listbox" aria-labelledby="target-label" hidden></div>
-                    </div>
-                    <small class="muted" id="target-hint"></small>
-                  </div>
-                  <div class="field">
-                    <label for="applicant-name" class="field-label">申请人姓名</label>
-                    <input class="input" id="applicant-name" maxlength="20" placeholder="请输入申请人姓名" required>
-                  </div>
-                  <div class="field">
-                    <label for="location" class="field-label">具体地点</label>
-                    <input class="input" id="location" maxlength="60" placeholder="例如 东门观景台入口右侧" required aria-describedby="location-count">
-                    <small class="field-note muted"><span>填写现场人员能找到的位置</span><span id="location-count">0/60</span></small>
-                  </div>
-                  <p class="note" id="cross-note" hidden></p>
+        </details>
+        <details class="toolbar-menu" id="more-menu" name="home-toolbar">
+          <summary class="button plain">更多<span class="icon chevron" aria-hidden="true">&#xe246;</span></summary>
+          <div class="toolbar-menu-panel">
+            <button class="button plain" type="button" disabled>打印取片码</button>
+            <button class="button plain" type="button" disabled>检查更新</button>
+            <button class="button plain" type="button" disabled>卸载客户端…</button>
+            <button class="button plain" type="button" disabled>退出客户端</button>
+            <p class="version">v0.4.5+26</p>
+          </div>
+        </details>
+      </div>
+    </header>
+
+    <section class="home-page" id="home-page" hidden>
+      <div class="home-heading">
+        <h2>照片工作台</h2>
+      </div>
+      <div class="tiles">
+        <article class="tile">
+          <span class="icon" aria-hidden="true">&#xef64;</span>
+          <h3>上传照片</h3>
+          <p>指定文件夹中的新照片会自动上传</p>
+          <p class="module-status">自动上传未开启</p>
+          <button class="tile-action" type="button" data-page="upload">查看上传</button>
+        </article>
+        <article class="tile">
+          <span class="icon" aria-hidden="true">&#xf2ce;</span>
+          <h3>打印照片</h3>
+          <p>查看待打印照片，核对后打印</p>
+          <p class="module-status">自动打印已关闭</p>
+          <button class="tile-action" type="button" disabled>进入打印</button>
+        </article>
+      </div>
+    </section>
+
+    <section class="upload-page" id="upload-page" hidden>
+      <div class="upload-heading">
+        <h2>上传机位</h2>
+        <button class="button plain" type="button" disabled><span class="icon" aria-hidden="true">&#xe514;</span>刷新机位</button>
+      </div>
+      <p id="station-summary"></p>
+      <div class="actions">
+        <button class="button filled rounded" id="apply-button" type="button"><span class="icon" aria-hidden="true">&#xe047;</span>申请机位</button>
+        <button class="button plain rounded" type="button" disabled>手动绑定机位</button>
+        <button class="button plain rounded" id="history-button" type="button">
+          <span class="icon" aria-hidden="true">&#xe314;</span><span id="history-label">申请记录</span>
+        </button>
+      </div>
+      <div class="station" id="station-row" hidden>
+        <div><span class="station-name">A01 · 工作台示例机位</span><br><span class="tag">未运行</span><p>张家界·武陵源 · 待传 0 · 异常 0</p></div>
+        <div class="station-actions" aria-hidden="true"><span class="icon">&#xe404;</span><span class="icon" style="transform: rotate(-90deg)">&#xe246;</span></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="modal-layer" id="modal-layer" hidden>
+    <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+      <header class="dialog-header">
+        <h2 id="dialog-title"></h2>
+        <button class="button plain close" type="button" id="close-button" aria-label="关闭弹窗"><span class="icon" aria-hidden="true">&#xf647;</span></button>
+      </header>
+      <form id="application" hidden>
+        <div class="dialog-body">
+          <div class="field">
+            <span class="field-label" id="target-label">申请景区</span>
+            <div class="picker" id="picker">
+              <button class="button select" id="target-button" aria-labelledby="target-label target-name" aria-haspopup="listbox"
+                      aria-expanded="false" aria-controls="target-options" type="button">
+                <span class="option-label"><span id="target-name"></span><span class="tag" id="target-current">当前工作景区</span></span>
+                <span class="icon chevron" id="target-chevron" aria-hidden="true">&#xe246;</span>
+              </button>
+              <div class="popover" id="target-popup" hidden>
+                <div class="scenic-search">
+                  <input id="target-search" type="search" aria-label="搜索申请景区" aria-controls="target-options"
+                         placeholder="搜索景区名称" autocomplete="off">
                 </div>
-                <footer class="dialog-footer">
-                  <button class="button" type="button" data-close>取消</button>
-                  <button class="button primary" type="submit" id="submit-button">提交申请</button>
-                </footer>
-              </form>
-              <section id="workspace-switch" hidden>
-                <div class="dialog-body">
-                  <p class="muted">切换后，上传和打印将进入所选景区的工作台。</p>
-                  <div class="choices" id="workspace-options" role="listbox" aria-label="工作景区"></div>
-                </div>
-                <footer class="dialog-footer">
-                  <button class="button" type="button" data-close>取消</button>
-                  <button class="button primary" id="confirm-switch" type="button">切换工作景区</button>
-                </footer>
-              </section>
-              <section id="history" hidden>
-                <div class="dialog-body">
-                  <p class="muted" id="history-description">本机在账号已授权景区提交的申请</p>
-                  <div class="history-list" id="history-list" aria-describedby="history-description"></div>
-                </div>
-                <footer class="dialog-footer"><button class="button" type="button" data-close>完成</button></footer>
-              </section>
-            </section>
+                <div class="choices" id="target-options" role="listbox" aria-labelledby="target-label"></div>
+                <p class="scenic-empty" id="target-empty" role="status" hidden>没有匹配的景区</p>
+              </div>
+            </div>
+          </div>
+          <div class="input-wrap">
+            <label for="applicant-name" class="sr-only">申请人姓名</label>
+            <input class="input" id="applicant-name" maxlength="20" placeholder="申请人姓名" required aria-describedby="name-count">
+            <span class="counter" id="name-count">0/20</span>
+          </div>
+          <div class="input-wrap">
+            <label for="location" class="sr-only">具体地点</label>
+            <input class="input" id="location" maxlength="60" placeholder="具体地点" required aria-describedby="location-count">
+            <span class="counter" id="location-count">0/60</span>
+          </div>
+          <p class="cross-note" id="cross-note" hidden></p>
+        </div>
+        <footer class="dialog-footer">
+          <button class="button" type="button" data-close>取消</button>
+          <button class="button filled" type="submit" id="submit-button">提交申请</button>
+        </footer>
+      </form>
+      <section id="workspace-switch" hidden>
+        <div class="dialog-body">
+          <p class="muted">切换后，上传和打印将进入所选景区。</p>
+          <div class="workspace-picker">
+            <div class="scenic-search">
+              <input id="workspace-search" type="search" aria-label="搜索工作景区" aria-controls="workspace-options"
+                     placeholder="搜索景区名称" autocomplete="off">
+            </div>
+            <div class="choices" id="workspace-options" role="listbox" aria-label="工作景区"></div>
+            <p class="scenic-empty" id="workspace-empty" role="status" hidden>没有匹配的景区</p>
           </div>
         </div>
+        <footer class="dialog-footer">
+          <button class="button" type="button" data-close>取消</button>
+          <button class="button filled" id="confirm-switch" type="button">切换景区</button>
+        </footer>
       </section>
-
-      <aside class="guide" aria-label="原型演示控制">
-        <h2>试用路径</h2>
-        <ol>
-          <li><button class="button step" type="button" data-step="workspace"><span>01</span> 切换工作景区</button></li>
-          <li><button class="button step" type="button" data-step="apply"><span>02</span> 选择申请景区</button></li>
-          <li><button class="button step" type="button" data-step="history"><span>03</span> 查看申请记录</button></li>
-        </ol>
-        <label for="permission">演示账号</label>
-        <select id="permission">
-          <option value="multi">有多个授权景区</option>
-          <option value="single">只有 1 个授权景区</option>
-        </select>
-        <dl class="state" aria-live="polite">
-          <div><dt>当前工作景区</dt><dd id="state-workspace"></dd></div>
-          <div><dt>本次申请景区</dt><dd id="state-target"></dd></div>
-          <div><dt>已提交申请</dt><dd id="state-history"></dd></div>
-        </dl>
-      </aside>
-    </div>
-  </main>
+      <section id="history" hidden>
+        <div class="dialog-body">
+          <p class="muted" id="history-description">本机在账号已授权景区提交的申请</p>
+          <div class="history-list" id="history-list" aria-describedby="history-description"></div>
+        </div>
+        <footer class="dialog-footer"><button class="button" type="button" data-close>完成</button></footer>
+      </section>
+    </section>
+  </div>
   <script>
     // 原型规则。当前工作景区与单笔申请归属分别维护。
     const scenics = ['张家界·武陵源', '玉龙雪山·蓝月谷', '汉京中心（SOMA）'];
     const $ = (id) => document.getElementById(id);
-    let allowed = [...scenics];
+    const parameters = new URLSearchParams(window.location.search);
+    const allowed = parameters.get('account') === 'single' ? scenics.slice(0, 1) : scenics;
     let workspace = allowed[0];
     let target = workspace;
     let switchTo = workspace;
-    let applications = [];
-    let page = 'upload';
+    const applications = [];
+    let page = parameters.get('view') === 'home' ? 'home' : 'upload';
     let dialog = null;
     let lastTrigger;
 
     function renderWorkspace() {
+      const home = page === 'home';
+      $('appbar').classList.toggle('upload', !home);
+      $('page-title').textContent = home ? '帧集快拍' : '上传照片';
+      $('back-button').hidden = home;
+      $('upload-update').hidden = home;
+      $('account-menu').hidden = !home;
+      $('more-menu').hidden = !home;
       $('workspace-name').textContent = workspace;
+      $('workspace-button').setAttribute('aria-label', '当前工作景区：' + workspace);
+      $('workspace-button').title = allowed.length > 1 ? '切换工作景区' : '当前工作景区';
       $('workspace-button').disabled = allowed.length === 1;
       $('workspace-chevron').hidden = allowed.length === 1;
-      $('home-page').hidden = page !== 'home';
-      $('upload-page').hidden = page !== 'upload';
+      $('home-page').hidden = !home;
+      $('upload-page').hidden = home;
       const hasStation = workspace === scenics[0];
       $('station-row').hidden = !hasStation;
-      $('station-summary').textContent = hasStation ? '已绑定 1 个机位 · 0 个监听中' : '当前景区还没有绑定机位';
-      document.querySelectorAll('.nav button').forEach((button) => {
-        button.setAttribute('aria-current', button.dataset.page === page ? 'page' : 'false');
-      });
-      renderState();
+      $('station-summary').textContent = hasStation
+        ? '已绑定 1 个机位 · 0 个监听中 · 0 个上传中'
+        : '这台电脑还没有绑定机位。申请或绑定后可选择收图文件夹。';
+      renderHistoryButton();
     }
 
-    function renderState() {
-      $('state-workspace').textContent = workspace;
-      $('state-target').textContent = dialog === 'apply' ? target : '—';
-      $('state-history').textContent = applications.length ? applications.length + ' 笔待审核' : '暂无';
-      $('history-button').textContent = applications.length ? '申请记录（' + applications.length + '）' : '申请记录';
-      document.querySelectorAll('[data-step]').forEach((button) => {
-        button.setAttribute('aria-pressed', button.dataset.step === dialog);
-      });
+    function renderHistoryButton() {
+      $('history-label').textContent = applications.length ? '申请记录（' + applications.length + '）' : '申请记录';
     }
 
     function showDialog(kind, trigger) {
@@ -323,14 +493,15 @@
       } else if (kind === 'workspace') {
         $('dialog-title').textContent = '切换工作景区';
         switchTo = workspace;
+        $('workspace-search').value = '';
         renderWorkspaceOptions();
-        $('workspace-options').firstElementChild.focus();
+        $('workspace-search').focus();
       } else {
         $('dialog-title').textContent = '申请记录';
         renderHistory();
         $('close-button').focus();
       }
-      renderState();
+      renderHistoryButton();
     }
 
     function closeDialog() {
@@ -338,7 +509,6 @@
       dialog = null;
       $('modal-layer').hidden = true;
       $('workspace-content').inert = false;
-      renderState();
       if (lastTrigger && !lastTrigger.disabled) lastTrigger.focus();
     }
 
@@ -347,21 +517,25 @@
       $('target-current').hidden = target !== workspace;
       $('target-button').disabled = allowed.length === 1;
       $('target-chevron').hidden = allowed.length === 1;
-      $('target-hint').textContent = allowed.length === 1 ? '此账号仅开通该景区' : '每次申请选择一个已授权景区';
       $('cross-note').hidden = target === workspace;
-      $('cross-note').textContent = '机位将归属「' + target + '」，工作台仍停留在「' + workspace + '」。';
+      $('cross-note').textContent = '机位将归属「' + target + '」，当前工作景区仍是「' + workspace + '」。';
       renderLocation();
-      renderState();
     }
 
     function renderLocation() {
+      $('name-count').textContent = $('applicant-name').value.length + '/20';
       $('location-count').textContent = $('location').value.length + '/60';
       $('submit-button').disabled = !$('applicant-name').value.trim() || !$('location').value.trim();
     }
 
-    function renderOptions(container, selected, choose) {
+    function renderOptions(picker, selected, choose) {
+      const container = $(picker + '-options');
+      const query = $(picker + '-search').value.trim().normalize('NFKC').toLowerCase();
+      const matches = allowed.filter((scenic) => scenic.normalize('NFKC').toLowerCase().includes(query));
+      container.hidden = matches.length === 0;
+      $(picker + '-empty').hidden = matches.length > 0;
       container.replaceChildren();
-      for (const scenic of allowed) {
+      for (const scenic of matches) {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'option';
@@ -389,24 +563,29 @@
     }
 
     function openOptions() {
-      renderOptions($('target-options'), target, (scenic) => {
+      $('target-search').value = '';
+      renderTargetOptions();
+      $('target-popup').hidden = false;
+      $('target-button').setAttribute('aria-expanded', 'true');
+      $('target-search').focus();
+    }
+
+    function renderTargetOptions() {
+      renderOptions('target', target, (scenic) => {
         target = scenic;
         hideOptions();
         renderTarget();
         $('target-button').focus();
       });
-      $('target-options').hidden = false;
-      $('target-button').setAttribute('aria-expanded', 'true');
-      $('target-options').querySelector('[aria-selected="true"]').focus();
     }
 
     function hideOptions() {
-      $('target-options').hidden = true;
+      $('target-popup').hidden = true;
       $('target-button').setAttribute('aria-expanded', 'false');
     }
 
     function renderWorkspaceOptions() {
-      renderOptions($('workspace-options'), switchTo, (scenic) => {
+      renderOptions('workspace', switchTo, (scenic) => {
         switchTo = scenic;
         renderWorkspaceOptions();
         $('workspace-options').querySelector('[aria-selected="true"]').focus();
@@ -446,17 +625,6 @@
         button.blur();
       });
     });
-    document.querySelectorAll('[data-step]').forEach((button) => {
-      button.addEventListener('click', () => {
-        if (button.dataset.step === 'workspace' && allowed.length === 1) {
-          if (dialog) closeDialog();
-          page = 'home';
-          renderWorkspace();
-          return;
-        }
-        showDialog(button.dataset.step, button);
-      });
-    });
     $('workspace-button').addEventListener('click', (event) => showDialog('workspace', event.currentTarget));
     $('apply-button').addEventListener('click', (event) => showDialog('apply', event.currentTarget));
     $('history-button').addEventListener('click', (event) => showDialog('history', event.currentTarget));
@@ -466,9 +634,11 @@
       if (event.target === $('modal-layer')) closeDialog();
     });
     $('target-button').addEventListener('click', () => {
-      if ($('target-options').hidden) openOptions();
+      if ($('target-popup').hidden) openOptions();
       else hideOptions();
     });
+    $('target-search').addEventListener('input', renderTargetOptions);
+    $('workspace-search').addEventListener('input', renderWorkspaceOptions);
     $('application').addEventListener('input', renderLocation);
     $('confirm-switch').addEventListener('click', () => {
       workspace = switchTo;
@@ -483,35 +653,49 @@
       applications.unshift({ scenic: target, name, location });
       showDialog('history', $('history-button'));
     });
-    $('permission').addEventListener('change', () => {
-      allowed = $('permission').value === 'single' ? scenics.slice(0, 1) : [...scenics];
-      workspace = allowed[0];
-      applications = [];
-      page = 'upload';
-      renderWorkspace();
-      showDialog('apply', $('permission'));
-    });
     document.addEventListener('click', (event) => {
       if (!$('picker').contains(event.target)) hideOptions();
+      for (const menu of document.querySelectorAll('.toolbar-menu[open]')) {
+        if (!menu.contains(event.target)) menu.open = false;
+      }
     });
     document.addEventListener('keydown', (event) => {
+      if (event.isComposing) return;
       if (event.key === 'Escape' && dialog) {
-        if ($('target-options').hidden) closeDialog();
+        if ($('target-popup').hidden) closeDialog();
         else {
           hideOptions();
           $('target-button').focus();
         }
       }
+      if (event.key === 'Escape' && !dialog) {
+        const menu = document.querySelector('.toolbar-menu[open]');
+        if (menu) {
+          menu.open = false;
+          menu.querySelector('summary').focus();
+        }
+      }
       const option = document.activeElement;
+      if (option.type === 'search' && ['ArrowDown', 'Enter'].includes(event.key)) {
+        event.preventDefault();
+        const first = $(option.getAttribute('aria-controls')).firstElementChild;
+        if (event.key === 'ArrowDown') first?.focus();
+        else first?.click();
+        return;
+      }
       if (option.getAttribute('role') === 'option' && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
         event.preventDefault();
         const next = event.key === 'ArrowDown' ? option.nextElementSibling : option.previousElementSibling;
         if (next) next.focus();
+        else if (event.key === 'ArrowUp') {
+          const search = option.parentElement.id.replace('-options', '-search');
+          $(search).focus();
+        }
       }
     });
 
     renderWorkspace();
-    showDialog('apply', $('apply-button'));
+    if (page === 'upload') showDialog('apply', $('apply-button'));
   </script>
 </body>
 </html>

@@ -381,6 +381,12 @@ class NativePrintRuntime {
         return devices.registerPickupCardPaper(first as String, paper);
       case 'printerPreferences':
         return devices.preferences(first as String);
+      case 'photoPrinterResolution':
+        final high = args.elementAtOrNull(1);
+        if (first is! String || high is! bool) {
+          throw StateError('照片打印分辨率查询参数无效');
+        }
+        return devices.photoResolution(first, high);
       case 'printPickupCardPdf':
         if (_personnel == null) throw StateError('请先登录工作台');
         final paper = args.length == 2
@@ -606,7 +612,9 @@ class NativePrintRuntime {
         settings.add({
           'printer': name,
           'location': location,
-          'printDpi': _dpi(row['printDpi']),
+          'printDpi': _dpi(
+            row['printDpi'] ?? (Platform.isWindows ? 300 : null),
+          ),
           'highPrintQuality': row['highPrintQuality'],
           'autoPrint': row['autoPrint'],
         });

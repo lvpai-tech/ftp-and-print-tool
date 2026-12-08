@@ -73,14 +73,8 @@ class WorkstationEnrollmentPanelState extends State<WorkstationEnrollmentPanel>
       _updateApplications(() {
         _error = null;
         for (final local in applications) {
+          if (!_enrollment.canRead(local)) continue;
           final draft = local['draft'] as Map<String, dynamic>;
-          final scenic = widget.session?.scenic;
-          if (scenic != null &&
-              (draft['scenicId'] != null
-                  ? draft['scenicId'] != scenic.id
-                  : draft['scenicName'] != scenic.name)) {
-            continue;
-          }
           final id = draft['requestId'] as String;
           _applications.putIfAbsent(
             id,
@@ -151,11 +145,16 @@ class WorkstationEnrollmentPanelState extends State<WorkstationEnrollmentPanel>
   }
 
   Future<void> _apply() async {
+    final current = widget.session?.scenic;
     final draft =
         await showDialog<({EnrollmentScenic scenic, String location})>(
           context: context,
-          builder: (_) =>
-              _EnrollmentDialog(loadScenics: _enrollment.loadScenics),
+          builder: (_) => _EnrollmentDialog(
+            loadScenics: _enrollment.loadScenics,
+            current: current == null
+                ? null
+                : EnrollmentScenic(current.id, current.name),
+          ),
         );
     if (draft == null || !mounted || _applying) return;
     setState(() => _applying = true);
@@ -174,8 +173,14 @@ class WorkstationEnrollmentPanelState extends State<WorkstationEnrollmentPanel>
       _updateApplications(() => _applications[id] = app);
       unawaited(_refresh(id, app));
       unawaited(_openHistory());
-    } catch (_) {
-      if (mounted) setState(() => _error = '无法保存新申请，请检查系统安全存储权限');
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = error is EnrollmentError
+              ? error.message
+              : '无法保存新申请，请检查系统安全存储权限';
+        });
+      }
     } finally {
       if (mounted) setState(() => _applying = false);
     }
@@ -364,9 +369,10 @@ class _Application {
 }
 
 class _EnrollmentDialog extends StatefulWidget {
-  const _EnrollmentDialog({required this.loadScenics});
+  const _EnrollmentDialog({required this.loadScenics, required this.current});
 
   final Future<List<EnrollmentScenic>> Function() loadScenics;
+  final EnrollmentScenic? current;
 
   @override
   State<_EnrollmentDialog> createState() => _EnrollmentDialogState();
@@ -392,45 +398,69 @@ class _EnrollmentDialogState extends State<_EnrollmentDialog> {
     super.dispose();
   }
 
-  Widget _scenicField() => FutureBuilder<List<EnrollmentScenic>>(
-    future: _scenics,
-    builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
-        return const Text('正在加载景区…');
-      }
-      final scenics = snapshot.data;
-      if (scenics == null || scenics.isEmpty) {
-        return Wrap(
-          spacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text(scenics == null ? '景区列表加载失败' : '暂无可申请的景区'),
-            TextButton(
-              onPressed: () {
-                final retry = widget.loadScenics();
-                setState(() {
-                  _scenics = retry;
-                });
-              },
-              child: const Text('重试'),
-            ),
-          ],
-        );
-      }
-      return DropdownField<EnrollmentScenic>(
-        label: '景区',
-        placeholder: '请选择景区',
-        options: scenics,
-        labelFor: (scenic) => scenic.name,
-        value: _scenic,
-        onChanged: (scenic) => setState(() => _scenic = scenic),
+  Widget _scenicField(
+    AsyncSnapshot<List<EnrollmentScenic>> snapshot,
+    EnrollmentScenic? selected,
+  ) {
+    if (snapshot.connectionState != ConnectionState.done) {
+      return const Text('正在加载景区…');
+    }
+    final scenics = snapshot.data;
+    if (scenics == null || scenics.isEmpty) {
+      return Wrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(scenics == null ? '景区列表加载失败' : '暂无可申请的景区'),
+          TextButton(
+            onPressed: () {
+              final retry = widget.loadScenics();
+              setState(() {
+                _scenics = retry;
+              });
+            },
+            child: const Text('重试'),
+          ),
+        ],
       );
-    },
-  );
+    }
+    if (scenics.length == 1) {
+      return InputDecorator(
+        decoration: const InputDecoration(labelText: '申请景区'),
+        child: Text(scenics.single.name),
+      );
+    }
+    return DropdownField<EnrollmentScenic>(
+      label: '申请景区',
+      placeholder: '请选择景区',
+      searchHint: '搜索景区名称',
+      options: scenics,
+      labelFor: (scenic) => scenic.id == widget.current?.id
+          ? '${scenic.name}（当前工作景区）'
+          : scenic.name,
+      value: selected,
+      onChanged: (scenic) => setState(() => _scenic = scenic),
+    );
+  }
 
   @override
-  Widget build(BuildContext context) {
-    final scenic = _scenic;
+  Widget build(BuildContext context) => FutureBuilder(
+    future: _scenics,
+    builder: (context, snapshot) => _buildDialog(context, snapshot),
+  );
+
+  Widget _buildDialog(
+    BuildContext context,
+    AsyncSnapshot<List<EnrollmentScenic>> snapshot,
+  ) {
+    final options = snapshot.connectionState == ConnectionState.done
+        ? snapshot.data ?? const <EnrollmentScenic>[]
+        : const <EnrollmentScenic>[];
+    final current = widget.current;
+    final scenic = options.length == 1
+        ? options.single
+        : _scenic ??
+              options.where((option) => option.id == current?.id).firstOrNull;
     final locationFields = EnrollmentLocationFields(
       name: _name,
       location: _location,
@@ -444,7 +474,15 @@ class _EnrollmentDialogState extends State<_EnrollmentDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 12,
-          children: [_scenicField(), locationFields],
+          children: [
+            _scenicField(snapshot, scenic),
+            locationFields,
+            if (current != null && scenic != null && scenic.id != current.id)
+              Text(
+                '机位将归属「${scenic.name}」，当前工作景区仍是「${current.name}」。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+          ],
         ),
       ),
       actions: [

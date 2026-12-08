@@ -235,7 +235,7 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
                     paperResult?.available == false)
                   TextButton(
                     onPressed: () => _launch(() async {
-                      await widget.bridge.call('printerPreferences', [choice]);
+                      await widget.bridge.openPrinterPreferences(choice);
                     }),
                     child: const Text('打开打印首选项'),
                   ),

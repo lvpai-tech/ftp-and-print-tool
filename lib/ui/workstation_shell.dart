@@ -1,15 +1,16 @@
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../branding.dart';
 import '../printing/app.dart';
 import '../printing/pickup_cards/page.dart';
+import '../workstation_account.dart';
 import '../workstation_session.dart';
 import 'app_dialogs.dart';
+import 'dropdown_field.dart';
 import 'transfer_page.dart';
 import 'update_button.dart';
 import 'workstation_home.dart';
@@ -21,18 +22,20 @@ class WorkstationShell extends StatefulWidget {
     this.connectionBanner,
     this.onLogout,
     this.onChangeScenic,
+    this.initialModule,
   });
   final WorkstationSession session;
   final MaterialBanner? connectionBanner;
-  final Future<void> Function()? onLogout, onChangeScenic;
+  final Future<void> Function()? onLogout;
+  final Future<void> Function(WorkstationScenic, WorkModule?)? onChangeScenic;
+  final WorkModule? initialModule;
 
   @override
   State<WorkstationShell> createState() => _WorkstationShellState();
 }
 
 class _WorkstationShellState extends State<WorkstationShell> {
-  late final _packageInfo = PackageInfo.fromPlatform();
-  WorkModule? _module;
+  late WorkModule? _module = widget.initialModule;
   bool _openedPickupCards = false;
 
   String get _uploadStatus {
@@ -66,7 +69,10 @@ class _WorkstationShellState extends State<WorkstationShell> {
     });
   }
 
-  Future<void> _accountAction(String action) async {
+  Future<void> _accountAction(
+    String action,
+    Future<void> Function() perform,
+  ) async {
     final blockers = widget.session.signOutBlockers;
     if (blockers.isNotEmpty) {
       final goUpload = widget.session.activeStations.isNotEmpty;
@@ -104,11 +110,98 @@ class _WorkstationShellState extends State<WorkstationShell> {
       );
       return;
     }
-    if (action == '切换景区') {
-      await widget.onChangeScenic?.call();
-    } else {
-      await widget.onLogout?.call();
+    await perform();
+  }
+
+  Widget _scenicButton(WorkstationScenic scenic, double width) {
+    final scenics =
+        widget.session.identity?.scenics ?? const <WorkstationScenic>[];
+    final change = widget.onChangeScenic;
+    final label = ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: width < 520 ? 100 : 184),
+      child: Text(scenic.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+    );
+    if (scenics.length < 2 || change == null) {
+      return Tooltip(
+        message: '当前工作景区：${scenic.name}',
+        child: Chip(label: label),
+      );
     }
+    return Tooltip(
+      message: '切换工作景区',
+      child: SizedBox(
+        width: width < 520 ? 144 : 184,
+        child: DropdownField<WorkstationScenic>(
+          label: '切换工作景区',
+          showLabel: false,
+          placeholder: scenic.name,
+          searchHint: '搜索景区名称',
+          options: scenics,
+          labelFor: (option) => option.name,
+          value: scenics.where((option) => option.id == scenic.id).firstOrNull,
+          icon: Icons.location_on_outlined,
+          menuWidth: 240,
+          buttonStyle: OutlinedButton.styleFrom(
+            minimumSize: const Size(0, 36),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            shape: const StadiumBorder(),
+          ),
+          onChanged: (target) {
+            if (target.id != scenic.id) {
+              _accountAction('切换景区', () => change(target, _module));
+            }
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _menuLabel(String label, double maxWidth) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: workstationInk),
+          ),
+        ),
+        const Icon(Icons.expand_more, size: 17, color: workstationInk),
+      ],
+    ),
+  );
+
+  Widget _moreMenu(VoidCallback? check) {
+    final session = widget.session;
+    return PopupMenuButton<VoidCallback>(
+      tooltip: '更多操作',
+      position: PopupMenuPosition.under,
+      offset: const Offset(0, 8),
+      onSelected: (action) => action(),
+      itemBuilder: (_) => [
+        if (session.personnelToken != null &&
+            session.scenic != null &&
+            session.identity != null)
+          PopupMenuItem(
+            value: () => _open(WorkModule.pickupCards),
+            child: const Text('打印取片码'),
+          ),
+        PopupMenuItem(
+          enabled: check != null,
+          value: check,
+          child: Text(check == null ? '正在检查…' : '检查更新'),
+        ),
+        if (Platform.isWindows)
+          PopupMenuItem(value: _showUninstallHelp, child: const Text('卸载客户端…')),
+        if (session.exitClient case final exit?)
+          PopupMenuItem(value: exit, child: const Text('退出客户端')),
+      ],
+      child: _menuLabel('更多', 48),
+    );
   }
 
   Future<void> _showUninstallHelp() async {
@@ -186,103 +279,37 @@ class _WorkstationShellState extends State<WorkstationShell> {
                         ),
                       ),
                       actions: [
+                        if (!home)
+                          UpdateButton(
+                            key: const ValueKey('workstation-update'),
+                            session: session,
+                          ),
+                        if (session.scenic case final scenic?
+                            when home || module == WorkModule.upload)
+                          _scenicButton(scenic, width),
+                        if (session.identity case final identity?
+                            when home && widget.onLogout != null)
+                          PopupMenuButton<String>(
+                            tooltip: '当前账号：${identity.name}',
+                            position: PopupMenuPosition.under,
+                            offset: const Offset(0, 8),
+                            onSelected: (action) =>
+                                _accountAction(action, widget.onLogout!),
+                            itemBuilder: (_) => const [
+                              PopupMenuItem(value: '切换账号', child: Text('切换账号')),
+                              PopupMenuItem(value: '退出登录', child: Text('退出登录')),
+                            ],
+                            child: _menuLabel(
+                              identity.name,
+                              width < 520 ? 62 : 130,
+                            ),
+                          ),
                         if (home)
-                          TextButtonTheme(
-                            data: TextButtonThemeData(
-                              style: TextButton.styleFrom(
-                                foregroundColor: workstationInk,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                FutureBuilder<PackageInfo>(
-                                  future: _packageInfo,
-                                  builder: (context, snapshot) {
-                                    if (snapshot.connectionState !=
-                                        ConnectionState.done) {
-                                      return const SizedBox.shrink();
-                                    }
-                                    final info = snapshot.data;
-                                    final version = info?.version.trim() ?? '';
-                                    final build =
-                                        info?.buildNumber.trim() ?? '';
-                                    return Padding(
-                                      padding: const EdgeInsets.only(right: 8),
-                                      child: Text(
-                                        version.isEmpty || build.isEmpty
-                                            ? '版本不可用'
-                                            : 'v$version+$build',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall
-                                            ?.copyWith(
-                                              color: const Color(0xff586575),
-                                            ),
-                                      ),
-                                    );
-                                  },
-                                ),
-                                UpdateButton(session: session),
-                                if (session.identity case final identity?)
-                                  PopupMenuButton<String>(
-                                    tooltip: '工作台账号',
-                                    onSelected: _accountAction,
-                                    itemBuilder: (_) => [
-                                      if (identity.scenics.length > 1)
-                                        const PopupMenuItem(
-                                          value: '切换景区',
-                                          child: Text('切换景区'),
-                                        ),
-                                      const PopupMenuItem(
-                                        value: '切换账号',
-                                        child: Text('切换账号'),
-                                      ),
-                                      const PopupMenuItem(
-                                        value: '退出登录',
-                                        child: Text('退出登录'),
-                                      ),
-                                    ],
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 12,
-                                        vertical: 10,
-                                      ),
-                                      child: ConstrainedBox(
-                                        constraints: BoxConstraints(
-                                          maxWidth: width < 500 ? 112 : 200,
-                                        ),
-                                        child: Text(
-                                          '${identity.name} · ${session.scenic?.name ?? ''}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: workstationInk,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                if (Platform.isWindows) ...[
-                                  const SizedBox(width: 8),
-                                  TextButton(
-                                    onPressed: _showUninstallHelp,
-                                    child: const Text('卸载客户端…'),
-                                  ),
-                                ],
-                                if (session.exitClient case final exit?)
-                                  IconButton(
-                                    onPressed: exit,
-                                    tooltip: '退出客户端',
-                                    icon: const Icon(
-                                      Icons.exit_to_app_outlined,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          )
-                        else
-                          UpdateButton(session: session),
+                          UpdateButton(
+                            key: const ValueKey('workstation-update'),
+                            session: session,
+                            builder: _moreMenu,
+                          ),
                         SizedBox(width: headerInset - 8),
                       ],
                     ),
@@ -314,10 +341,6 @@ class _WorkstationShellState extends State<WorkstationShell> {
                                 session.printBridge.busy ||
                                 session.printBridge.state['autoPrint'] == true,
                             onOpen: _open,
-                            showPickupCards:
-                                session.personnelToken != null &&
-                                session.scenic != null &&
-                                session.identity != null,
                           ),
                           TransferPage(
                             embedded: true,

@@ -15,6 +15,8 @@ class DropdownField<T extends Object> extends StatelessWidget {
     this.searchHint,
     this.icon,
     this.showLabel = true,
+    this.buttonStyle,
+    this.menuWidth,
   });
 
   final String label, placeholder;
@@ -25,6 +27,8 @@ class DropdownField<T extends Object> extends StatelessWidget {
   final String? errorText, searchHint;
   final IconData? icon;
   final bool showLabel;
+  final ButtonStyle? buttonStyle;
+  final double? menuWidth;
 
   bool get _enabled => onChanged != null && options.isNotEmpty;
 
@@ -63,6 +67,7 @@ class DropdownField<T extends Object> extends StatelessWidget {
         AnchoredDropdown(
           enabled: _enabled,
           preferredHeight: preferredHeight,
+          menuWidth: menuWidth,
           triggerBuilder: (context, focus, open, toggle) => Semantics(
             label: label,
             expanded: open,
@@ -71,25 +76,27 @@ class DropdownField<T extends Object> extends StatelessWidget {
               onPressed: _enabled ? toggle : null,
               style:
                   OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 44),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    backgroundColor: colors.surface,
-                    foregroundColor: foreground,
-                    shape: RoundedRectangleBorder(borderRadius: radius),
-                  ).copyWith(
-                    side: WidgetStateProperty.resolveWith(
-                      (states) => BorderSide(
-                        color: error != null
-                            ? colors.error
-                            : open || states.contains(WidgetState.focused)
-                            ? colors.primary
-                            : colors.outlineVariant,
-                      ),
-                    ),
-                  ),
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        backgroundColor: colors.surface,
+                        foregroundColor: foreground,
+                        shape: RoundedRectangleBorder(borderRadius: radius),
+                      )
+                      .copyWith(
+                        side: WidgetStateProperty.resolveWith(
+                          (states) => BorderSide(
+                            color: error != null
+                                ? colors.error
+                                : open || states.contains(WidgetState.focused)
+                                ? colors.primary
+                                : colors.outlineVariant,
+                          ),
+                        ),
+                      )
+                      .merge(buttonStyle),
               child: Row(
                 children: [
                   if (icon case final leading?) ...[

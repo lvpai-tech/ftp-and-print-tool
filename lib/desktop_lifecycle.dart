@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:developer' as developer;
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
@@ -22,11 +24,26 @@ class DesktopLifecycle with WindowListener, TrayListener {
 
   Future<void> initialize() async {
     await windowManager.ensureInitialized();
+    var title = '$workstationTitle · 版本不可用';
+    try {
+      final info = await PackageInfo.fromPlatform();
+      final version = info.version.trim();
+      final build = info.buildNumber.trim();
+      if (version.isNotEmpty && build.isNotEmpty) {
+        title = '$workstationTitle · v$version+$build';
+      }
+    } catch (error, stackTrace) {
+      developer.log(
+        'Workstation package version is unavailable',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
     await windowManager.waitUntilReadyToShow(
-      const WindowOptions(
-        size: Size(1440, 900),
-        minimumSize: Size(820, 600),
-        title: workstationTitle,
+      WindowOptions(
+        size: const Size(1440, 900),
+        minimumSize: const Size(820, 600),
+        title: title,
         center: true,
       ),
       _showWindow,
@@ -114,7 +131,8 @@ class DesktopLifecycle with WindowListener, TrayListener {
       _exitPhase = _ExitPhase.shuttingDown;
       DialogRoute<void>? progress;
       try {
-        if (session.printBridge.busy || session.printBridge.starting) {
+        final bridge = session.printBridge;
+        if (bridge.busy || bridge.starting || bridge.printerPreferencesOpen) {
           await _showWindow();
           final navigator = navigatorKey.currentState;
           if (navigator != null && navigator.mounted) {
@@ -152,6 +170,7 @@ class DesktopLifecycle with WindowListener, TrayListener {
       child: ListenableBuilder(
         listenable: bridge,
         builder: (context, _) {
+          final preferencesOpen = bridge.printerPreferencesOpen;
           final state = bridge.state;
           final active = (state['activePrintJobs'] as List? ?? const [])
               .whereType<Map>();
@@ -159,14 +178,22 @@ class DesktopLifecycle with WindowListener, TrayListener {
           final printers = (state['occupiedPrinters'] as List? ?? const [])
               .join('、');
           return AlertDialog(
-            title: const Text('处理完当前任务后退出'),
+            title: Text(
+              preferencesOpen ? '等待关闭打印首选项' : '处理完当前任务后退出',
+            ),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const LinearProgressIndicator(),
                 const SizedBox(height: 16),
-                Text(bridge.starting ? '正在等待打印连接初始化。' : '正在结束当前打印操作，退出期间暂停接单。'),
+                Text(
+                  preferencesOpen
+                      ? '请在 Windows 打印首选项窗口点「确定」或「取消」。关闭后，工作台会自动继续退出。'
+                      : bridge.starting
+                      ? '正在等待打印连接初始化。'
+                      : '正在结束当前打印操作，退出期间暂停接单。',
+                ),
                 if (printers.isNotEmpty) Text('打印机 $printers'),
                 for (final job in active.take(4))
                   Text(
@@ -177,7 +204,7 @@ class DesktopLifecycle with WindowListener, TrayListener {
               ],
             ),
             actions: [
-              if (Platform.isWindows)
+              if (Platform.isWindows && !preferencesOpen)
                 TextButton(
                   onPressed: () async {
                     try {

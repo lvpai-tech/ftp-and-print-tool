@@ -121,28 +121,17 @@ class Driver {
   std::vector<BYTE> mode_;
 };
 
-void SetQuality(Driver& driver, int dpi, bool high) {
+void RequestHighQuality(Driver& driver) {
   auto* mode = driver.Mode();
-  if (high) {
-    mode->dmFields = (mode->dmFields | DM_PRINTQUALITY) & ~DM_YRESOLUTION;
-    mode->dmPrintQuality = DMRES_HIGH;
-    mode->dmYResolution = 0;
-    return;
-  }
-  for (const auto& resolution : driver.Capabilities<POINT>(DC_ENUMRESOLUTIONS)) {
-    if (resolution.x == dpi && resolution.y == dpi) {
-      mode->dmFields |= DM_PRINTQUALITY | DM_YRESOLUTION;
-      mode->dmPrintQuality = static_cast<short>(dpi);
-      mode->dmYResolution = static_cast<short>(dpi);
-      return;
-    }
-  }
+  mode->dmFields = (mode->dmFields | DM_PRINTQUALITY) & ~DM_YRESOLUTION;
+  mode->dmPrintQuality = DMRES_HIGH;
+  mode->dmYResolution = 0;
 }
 
 void PrintCapabilities(std::ostream& output, const wchar_t* name) {
   Driver driver(name);
   const auto resolutions = driver.Capabilities<POINT>(DC_ENUMRESOLUTIONS);
-  SetQuality(driver, 0, true);
+  RequestHighQuality(driver);
   driver.Apply();
   const auto& mode = *driver.Mode();
   const bool high = (mode.dmFields & DM_PRINTQUALITY) && mode.dmPrintQuality == DMRES_HIGH;
@@ -191,8 +180,44 @@ struct DeleteContext {
   void operator()(HDC context) const { DeleteDC(context); }
 };
 
+using PhotoDeviceContext = std::unique_ptr<std::remove_pointer_t<HDC>, DeleteContext>;
+
+PhotoDeviceContext OpenPhotoDevice(Driver& driver, const wchar_t* name, bool landscape, bool high) {
+  SetPaper(driver, landscape);
+  if (high) RequestHighQuality(driver);
+  driver.Apply();
+
+  PhotoDeviceContext context(CreateDCW(nullptr, name, nullptr, driver.Mode()));
+  if (!context) WinError("CreateDCW");
+  return context;
+}
+
+POINT PhotoResolution(HDC context) {
+  const POINT dpi{GetDeviceCaps(context, LOGPIXELSX), GetDeviceCaps(context, LOGPIXELSY)};
+  if (dpi.x <= 0 || dpi.y <= 0) throw std::runtime_error("Printer returned an invalid resolution");
+  return dpi;
+}
+
+std::pair<double, double> PhotoPaperSize(HDC context, POINT dpi, bool landscape) {
+  const double width = static_cast<double>(GetDeviceCaps(context, PHYSICALWIDTH)) / dpi.x;
+  const double height = static_cast<double>(GetDeviceCaps(context, PHYSICALHEIGHT)) / dpi.y;
+  if (std::abs(width - (landscape ? 6 : 4)) > 0.12 ||
+      std::abs(height - (landscape ? 4 : 6)) > 0.12) {
+    throw std::runtime_error("Driver did not apply the requested 4 x 6 inch paper and orientation");
+  }
+  return {width, height};
+}
+
+void ReadPhotoResolution(std::ostream& output, const wchar_t* name, bool high) {
+  Driver driver(name);
+  const auto context = OpenPhotoDevice(driver, name, false, high);
+  const auto dpi = PhotoResolution(context.get());
+  PhotoPaperSize(context.get(), dpi, false);
+  output << "{\"dpiX\":" << dpi.x << ",\"dpiY\":" << dpi.y << '}';
+}
+
 int PrintPhoto(std::ostream& output, const wchar_t* name, const wchar_t* file, const wchar_t* title, int copies,
-               int dpi, bool high, bool layoutOnly, bool& submissionAttempted) {
+               bool high, bool layoutOnly, bool& submissionAttempted) {
   const Imaging imaging;
   Gdiplus::Image image(file);
   if (image.GetLastStatus() != Gdiplus::Ok || !image.GetWidth() || !image.GetHeight()) {
@@ -200,34 +225,20 @@ int PrintPhoto(std::ostream& output, const wchar_t* name, const wchar_t* file, c
   }
   Driver driver(name);
   const bool landscape = image.GetWidth() > image.GetHeight();
-  SetPaper(driver, landscape);
-  SetQuality(driver, dpi, high);
-  driver.Apply();
-
-  const std::unique_ptr<std::remove_pointer_t<HDC>, DeleteContext> context(
-      CreateDCW(nullptr, name, nullptr, driver.Mode()));
-  if (!context) WinError("CreateDCW");
+  const auto context = OpenPhotoDevice(driver, name, landscape, high);
+  const auto [driverX, driverY] = PhotoResolution(context.get());
   const int areaWidth = GetDeviceCaps(context.get(), HORZRES);
   const int areaHeight = GetDeviceCaps(context.get(), VERTRES);
-  const int driverX = GetDeviceCaps(context.get(), LOGPIXELSX);
-  const int driverY = GetDeviceCaps(context.get(), LOGPIXELSY);
-  if (areaWidth <= 0 || areaHeight <= 0 || driverX <= 0 || driverY <= 0) {
+  if (areaWidth <= 0 || areaHeight <= 0) {
     throw std::runtime_error("Printer returned an invalid printable area");
   }
-  const double paperWidth = static_cast<double>(GetDeviceCaps(context.get(), PHYSICALWIDTH)) / driverX;
-  const double paperHeight = static_cast<double>(GetDeviceCaps(context.get(), PHYSICALHEIGHT)) / driverY;
-  if (std::abs(paperWidth - (landscape ? 6 : 4)) > 0.12 ||
-      std::abs(paperHeight - (landscape ? 4 : 6)) > 0.12) {
-    throw std::runtime_error("Driver did not apply the requested 4 x 6 inch paper and orientation");
-  }
+  const auto [paperWidth, paperHeight] = PhotoPaperSize(context.get(), {driverX, driverY}, landscape);
   const double scale = (std::min)(static_cast<double>(areaWidth) / driverX / image.GetWidth(),
                                  static_cast<double>(areaHeight) / driverY / image.GetHeight());
   const double widthInches = image.GetWidth() * scale;
   const double heightInches = image.GetHeight() * scale;
-  const int width = (std::max)(1, static_cast<int>(std::lround(widthInches * driverX)));
-  const int height = (std::max)(1, static_cast<int>(std::lround(heightInches * driverY)));
-  const int rasterWidth = (std::max)(1, static_cast<int>(std::lround(widthInches * dpi)));
-  const int rasterHeight = (std::max)(1, static_cast<int>(std::lround(heightInches * dpi)));
+  const int rasterWidth = (std::max)(1, static_cast<int>(std::lround(widthInches * driverX)));
+  const int rasterHeight = (std::max)(1, static_cast<int>(std::lround(heightInches * driverY)));
   Gdiplus::Bitmap bitmap(rasterWidth, rasterHeight, PixelFormat32bppRGB);
   {
     Gdiplus::Graphics graphics(&bitmap);
@@ -281,8 +292,8 @@ int PrintPhoto(std::ostream& output, const wchar_t* name, const wchar_t* file, c
       if (StartPage(context.get()) <= 0) WinError("StartPage");
       SetStretchBltMode(context.get(), HALFTONE);
       SetBrushOrgEx(context.get(), 0, 0, nullptr);
-      const int drawn = StretchDIBits(context.get(), (areaWidth - width) / 2, (areaHeight - height) / 2,
-                                     width, height, 0, 0, rasterWidth, rasterHeight,
+      const int drawn = StretchDIBits(context.get(), (areaWidth - rasterWidth) / 2, (areaHeight - rasterHeight) / 2,
+                                     rasterWidth, rasterHeight, 0, 0, rasterWidth, rasterHeight,
                                      data, &dib, DIB_RGB_COLORS, SRCCOPY);
       if (drawn == static_cast<int>(GDI_ERROR) || drawn == 0) WinError("StretchDIBits");
       if (EndPage(context.get()) <= 0) WinError("EndPage");
@@ -486,14 +497,16 @@ extern "C" __declspec(dllexport) char* LvpaiPrint(int argc, wchar_t** argv,
       if (argc < 1) throw std::runtime_error("Missing print operation");
       const std::wstring operation(argv[0]);
       if (operation == L"capabilities" && argc == 2) PrintCapabilities(output, argv[1]);
+      else if (operation == L"photo-resolution" && argc == 3) {
+        ReadPhotoResolution(output, argv[1], Number(argv[2], 0, 1) == 1);
+      }
       else if (operation == L"preferences" && argc == 2) Preferences(output, argv[1]);
       else if (operation == L"pickup-print" || operation == L"pickup-check" ||
                operation == L"pickup-register") Pickup(output, argc, argv, submissionAttempted);
-      else if ((operation == L"print" || operation == L"layout") && argc == 7) {
+      else if ((operation == L"print" || operation == L"layout") && argc == 6) {
         *status = PrintPhoto(output, argv[1], argv[2], argv[3],
                              static_cast<int>(Number(argv[4], 1, 32767)),
-                             static_cast<int>(Number(argv[5], 72, 1200)),
-                             Number(argv[6], 0, 1) == 1,
+                             Number(argv[5], 0, 1) == 1,
                              operation == L"layout", submissionAttempted);
       } else throw std::runtime_error("Invalid print operation or arguments");
     } catch (const winrt::hresult_error& error) {

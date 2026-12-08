@@ -9,13 +9,18 @@ import 'package:lvpai_ftp_client/printing/pickup_cards/layout.dart';
 import 'package:lvpai_ftp_client/printing/pickup_cards/layout_dialog.dart';
 import 'package:lvpai_ftp_client/printing/pickup_cards/page.dart';
 import 'package:lvpai_ftp_client/printing/print_bridge.dart';
-import 'package:lvpai_ftp_client/ui/workstation_home.dart';
+import 'package:lvpai_ftp_client/ui/workstation_shell.dart';
 import 'package:lvpai_ftp_client/workstation_account.dart';
 import 'package:lvpai_ftp_client/workstation_session.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/mock_workstation_credentials.dart';
+
 class _PickupAccount extends WorkstationAccount {
   _PickupAccount() : super(Uri.parse('https://test.invalid'));
+
+  @override
+  String get token => 'pickup-test-token';
 
   String? pending;
   String? printer;
@@ -272,29 +277,30 @@ void main() {
     });
 
     testWidgets('更多操作在 ${width.toInt()} px 打开取片码入口', (tester) async {
+      setMockWorkstationCredentials({});
       await tester.binding.setSurfaceSize(Size(width, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      WorkModule? selected;
+      final bridge = _PickupBridge();
+      const scenic = (id: '42', name: '测试景区', code: 'TEST');
+      final session = WorkstationSession(bridge, account: _PickupAccount())
+        ..scenic = scenic
+        ..identity = const WorkstationIdentity('7', '测试人员', 'operator', [
+          scenic,
+        ]);
+      addTearDown(session.dispose);
+      addTearDown(bridge.dispose);
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: WorkstationHome(
-              uploadStatus: '运行中',
-              printStatus: '已关闭',
-              uploadActive: true,
-              printActive: false,
-              showPickupCards: true,
-              onOpen: (module) => selected = module,
-            ),
-          ),
-        ),
+        MaterialApp(home: WorkstationShell(session: session)),
       );
-      await tester.tap(find.text('更多操作'));
-      await tester.pumpAndSettle();
+      await tester.tap(find.text('更多'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(find.text('打印取片码'));
-      await tester.pumpAndSettle();
-      expect(selected, WorkModule.pickupCards);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(PickupCardsPage), findsOneWidget);
       expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
     });
 
     testWidgets('取片卡打印机在 ${width.toInt()} px 检测驱动、添加队列并记住选择', (tester) async {

@@ -18,6 +18,7 @@ enum WindowsPrintOperation {
   drivers('drivers', readOnly: true),
   status('status', readOnly: true),
   capabilities('capabilities', readOnly: true),
+  photoResolution('photo-resolution', readOnly: true),
   pickupCheck('pickup-check', readOnly: true),
   preferences('preferences'),
   print('print'),
