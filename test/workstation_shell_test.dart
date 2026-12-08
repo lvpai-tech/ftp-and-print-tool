@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lvpai_ftp_client/app.dart';
+import 'package:lvpai_ftp_client/auto_upload/cos_upload.dart';
 import 'package:lvpai_ftp_client/desktop_lifecycle.dart';
+import 'package:lvpai_ftp_client/profile_store.dart';
 import 'package:lvpai_ftp_client/ui/dropdown_field.dart';
 import 'package:lvpai_ftp_client/ui/transfer_page.dart';
 import 'package:lvpai_ftp_client/ui/workstation_shell.dart';
@@ -125,6 +127,10 @@ class _RefreshingAccount extends WorkstationAccount {
 }
 
 class _SwitchingBridge extends WorkstationBridge {
+  _SwitchingBridge({this.configuredScenicId});
+
+  final String? configuredScenicId;
+  late final _configuredSnapshot = snapshot;
   final scenicStarts = <String?>[];
 
   @override
@@ -135,6 +141,9 @@ class _SwitchingBridge extends WorkstationBridge {
     bool resume = false,
   }) async {
     scenicStarts.add(scenicId);
+    snapshot = configuredScenicId == null || scenicId == configuredScenicId
+        ? _configuredSnapshot
+        : {};
     connected = true;
     notifyListeners();
   }
@@ -339,7 +348,7 @@ void main() {
         next,
       ])
       ..savedScenic = first.id;
-    final bridge = _SwitchingBridge();
+    final bridge = _SwitchingBridge(configuredScenicId: first.id);
     final session = WorkstationSession(bridge, account: account);
     await tester.pumpWidget(PhotoFtpApp(session: session));
     await tester.pumpAndSettle();
@@ -401,6 +410,112 @@ void main() {
     expect(find.text('上传机位'), findsOneWidget);
     expect(tester.state(find.byType(TransferPage)), isNot(same(transfer)));
     expect(session.updateUploads, isNotNull);
+
+    await tester.tap(find.byTooltip('返回工作台'));
+    await tester.pumpAndSettle();
+    await open(tester, 'open-print');
+    expect(find.text('打印点'), findsOneWidget);
+    expect(find.text('还没有打印点'), findsOneWidget);
+    await tester.tap(switchScenic);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(search).dy,
+      greaterThan(tester.getRect(switchScenic).bottom),
+    );
+    expect(
+      tester.widget<ListTile>(find.widgetWithText(ListTile, '蓝月谷')).selected,
+      isTrue,
+    );
+    await tester.tap(currentOption);
+    await tester.pumpAndSettle();
+    expect(session.scenic, first);
+    expect(bridge.scenicStarts, [first.id, next.id, first.id]);
+    expect(find.text('打印点'), findsOneWidget);
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpAndSettle();
+    await tester.tap(switchScenic);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(search).dy,
+      greaterThan(tester.getRect(switchScenic).bottom),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(search, findsNothing);
+    await open(tester, 'print-location-default');
+    expect(switchScenic, findsNothing);
+    expect(find.byTooltip('检查更新'), findsNothing);
+    await tester.tap(find.byTooltip('返回打印点列表'));
+    await tester.pumpAndSettle();
+    expect(switchScenic, findsOneWidget);
+  });
+
+  testWidgets('上传机位详情隐藏顶栏更新和景区选择，返回列表后恢复', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.reset);
+    final temporary = Directory.systemTemp.createTempSync('upload-header-');
+    addTearDown(() => temporary.deleteSync(recursive: true));
+    const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      pathProvider,
+      (_) async => temporary.path,
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(pathProvider, null));
+    const scenic = (id: '21', name: '武陵源', code: 'WLY');
+    const other = (id: '22', name: '蓝月谷', code: 'LYG');
+    await const ProfileStore().saveCos(
+      CosUploadProfile(
+        workstationUploadApiBase,
+        '317',
+        'a' * 64,
+        stationCode: 'A08',
+        scenicId: scenic.id,
+        scenicName: scenic.name,
+      ),
+    );
+    final bridge = WorkstationBridge();
+    final session = WorkstationSession(bridge)
+      ..scenic = scenic
+      ..identity = const WorkstationIdentity('7', '测试员工', 'operator', [
+        scenic,
+        other,
+      ]);
+    addTearDown(bridge.dispose);
+    addTearDown(session.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: WorkstationShell(
+          session: session,
+          onChangeScenic: (_, _) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await open(tester, 'open-upload');
+    final scenicSelector = find.byTooltip('切换工作景区');
+    final update = keyed('workstation-update');
+    expect(scenicSelector, findsOneWidget);
+    expect(update, findsOneWidget);
+    await open(tester, '317');
+    expect(find.text('返回机位列表'), findsOneWidget);
+    expect(find.byTooltip('返回工作台'), findsOneWidget);
+    expect(scenicSelector, findsNothing);
+    expect(update, findsNothing);
+    await tester.tap(find.text('返回机位列表'));
+    await tester.pumpAndSettle();
+    expect(scenicSelector, findsOneWidget);
+    expect(update, findsOneWidget);
+    await open(tester, '317');
+    await tester.tap(find.byTooltip('返回工作台'));
+    await tester.pumpAndSettle();
+    await open(tester, 'open-upload');
+    expect(find.text('返回机位列表'), findsNothing);
+    expect(scenicSelector, findsOneWidget);
+    expect(update, findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   for (final width in [420.0, 820.0, 1280.0, 1600.0]) {
@@ -714,7 +829,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final preferences = bridge.openPrinterPreferences(WorkstationBridge.printer);
+    final preferences = bridge.openPrinterPreferences(
+      WorkstationBridge.printer,
+    );
     final exitItem = MenuItem(key: 'exit', label: '退出客户端');
     final exit = lifecycle.onTrayMenuItemClick(exitItem);
     await tester.pump();

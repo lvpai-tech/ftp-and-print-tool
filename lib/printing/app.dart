@@ -50,6 +50,7 @@ class Workstation extends StatefulWidget {
     this.embedded = false,
     this.selectedPage,
     this.onBack,
+    this.locationHeaderAction,
     this.session,
     this.visible = true,
   });
@@ -57,6 +58,7 @@ class Workstation extends StatefulWidget {
   final bool embedded;
   final int? selectedPage;
   final VoidCallback? onBack;
+  final Widget? locationHeaderAction;
   final WorkstationSession? session;
   final bool visible;
   @override
@@ -72,7 +74,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   bool _viewingBatches = false;
   bool _showQueue = false;
   String? _queueProfile;
-  String? _queueLocation;
   Object? _openingLocation;
   final selected = <String>{};
   bool _monitoringPrinters = false;
@@ -142,7 +143,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         });
       } else {
         _showQueue = false;
-        _queueLocation = null;
         _queueProfile = null;
       }
     }
@@ -483,7 +483,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
 
   void openConfig() => _scaffoldKey.currentState?.openEndDrawer();
 
-  Future<void> _openLocation(String id, String? location) async {
+  Future<void> _openLocation(String id) async {
     if (_openingLocation != null) return;
     final switched = bridge.config['activeScenicProfileId'] != id;
     if (switched) {
@@ -505,7 +505,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         selected.clear();
         _viewingBatches = false;
       }
-      _queueLocation = location;
       _queueProfile = id;
       _showQueue = true;
     });
@@ -514,7 +513,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   void _showLocations() {
     _openingLocation = null;
     setState(() {
-      _queueLocation = null;
       _queueProfile = null;
       _showQueue = false;
     });
@@ -679,36 +677,32 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                   }
                 },
               ),
-              title: Row(
-                children: [
-                  const Text(
-                    '打印照片',
-                    style: TextStyle(
-                      color: WorkstationStyle.ink,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  if (putControlsInHeader) ...[
-                    const SizedBox(width: 16),
-                    const SizedBox(
-                      height: 24,
-                      child: VerticalDivider(width: 1),
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(child: _scenicControl()),
-                    if (bridge.canSend) ...[
-                      const SizedBox(width: 12),
-                      _connectionStatus(),
-                    ],
-                  ],
-                ],
+              title: const Text(
+                '打印照片',
+                style: TextStyle(
+                  color: WorkstationStyle.ink,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
               actions: [
                 if (putControlsInHeader && bridge.canSend && bridge.configured)
                   _autoPrintControl(),
                 if (putControlsInHeader) _printSettingsButton(),
-                const SizedBox(width: 8),
-                UpdateButton(session: widget.session),
+                if (!showQueue) ...[
+                  UpdateButton(
+                    session: widget.session,
+                    builder:
+                        MediaQuery.sizeOf(context).width < 520 &&
+                            widget.locationHeaderAction != null
+                        ? (check) => IconButton(
+                            tooltip: check == null ? '正在检查…' : '检查更新',
+                            onPressed: check,
+                            icon: const Icon(Icons.system_update_alt),
+                          )
+                        : null,
+                  ),
+                  ?widget.locationHeaderAction,
+                ],
                 const SizedBox(width: 8),
               ],
             ),
@@ -810,13 +804,17 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               spacing: 10,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                _scenicControl(),
-                if (bridge.canSend && bridge.configured) ...[
-                  _connectionStatus(),
-                  _autoPrintControl(),
-                ],
+                if (bridge.canSend && bridge.configured) _autoPrintControl(),
                 _printSettingsButton(),
               ],
+            ),
+          if (bridge.canSend && bridge.printing)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 6),
+              child: Text(
+                '正在打印，请勿关闭设备',
+                style: TextStyle(color: WorkstationStyle.muted),
+              ),
             ),
           if (bridge.busy) const LinearProgressIndicator(minHeight: 2),
           if (bridge.error case final error? when bridge.canSend)
@@ -851,54 +849,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
     icon: const Icon(Icons.tune_outlined, size: 18),
     label: const Text('打印设置'),
-  );
-
-  Widget _scenicControl() => TextButton(
-    key: const ValueKey('print-open-locations'),
-    onPressed: _showLocations,
-    style: TextButton.styleFrom(
-      foregroundColor: WorkstationStyle.ink,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      minimumSize: const Size(40, 44),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.all(Radius.circular(8)),
-      ),
-    ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Icon(Icons.landscape_outlined, size: 18),
-        const SizedBox(width: 6),
-        Flexible(
-          child: Text(
-            _queueLocation ?? scenicLabel,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-        const SizedBox(width: 6),
-        const Icon(Icons.list_alt_outlined, size: 18),
-      ],
-    ),
-  );
-
-  Widget _connectionStatus() => Text.rich(
-    TextSpan(
-      children: [
-        WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: Icon(
-            bridge.printing ? Icons.print_outlined : Icons.circle,
-            size: bridge.printing ? 16 : 7,
-            color: bridge.printing
-                ? WorkstationStyle.accent
-                : WorkstationStyle.ok,
-          ),
-        ),
-        TextSpan(text: bridge.printing ? '  正在打印，请勿关闭设备' : '  打印服务已连接'),
-      ],
-    ),
-    style: const TextStyle(color: WorkstationStyle.muted, fontSize: 13),
   );
 
   Widget _autoPrintControl() {

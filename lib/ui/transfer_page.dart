@@ -37,6 +37,7 @@ class TransferPage extends StatefulWidget {
     this.onActiveChanged,
     this.onUploadingChanged,
     this.onConfiguredChanged,
+    this.onStationDetailChanged,
     this.batchClient,
     this.supportDirectory,
     this.session,
@@ -47,6 +48,7 @@ class TransferPage extends StatefulWidget {
   final ValueChanged<bool>? onActiveChanged;
   final ValueChanged<bool>? onUploadingChanged;
   final ValueChanged<bool>? onConfiguredChanged;
+  final ValueChanged<bool>? onStationDetailChanged;
   final http.Client? batchClient;
   final Future<Directory> Function()? supportDirectory;
   final WorkstationSession? session;
@@ -434,10 +436,15 @@ class _TransferPageState extends State<TransferPage>
   String _stationLabel(StationUpload station) =>
       station.name.isEmpty ? '机位 ${station.profile.stationId}' : station.name;
 
+  void _selectStation(StationUpload? station) {
+    setState(() => _selected = station);
+    widget.onStationDetailChanged?.call(station != null);
+  }
+
   void _forgetStation(String id) {
     final station = _stations.remove(id);
     if (station == null) return;
-    if (_selected == station) _selected = null;
+    if (_selected == station) _selectStation(null);
     station.removeListener(_refresh);
     station.dispose();
   }
@@ -681,9 +688,7 @@ class _TransferPageState extends State<TransferPage>
                 ),
                 onTap: _removing.contains(station)
                     ? null
-                    : () => setState(() {
-                        _selected = station;
-                      }),
+                    : () => _selectStation(station),
               ),
             ),
           ),
@@ -698,7 +703,7 @@ class _TransferPageState extends State<TransferPage>
       canPop: !widget.visible || station == null,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && widget.visible && station != null) {
-          setState(() => _selected = null);
+          _selectStation(null);
         }
       },
       child: IndexedStack(
@@ -713,7 +718,7 @@ class _TransferPageState extends State<TransferPage>
                 Align(
                   alignment: Alignment.centerLeft,
                   child: TextButton.icon(
-                    onPressed: () => setState(() => _selected = null),
+                    onPressed: () => _selectStation(null),
                     style: TextButton.styleFrom(
                       minimumSize: const Size(0, 40),
                       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -780,7 +785,7 @@ class _TransferPageState extends State<TransferPage>
         ? null
         : AppBar(
             title: const Text('$appBrandName · 照片传输'),
-            actions: const [UpdateButton()],
+            actions: [if (_selected == null) const UpdateButton()],
           ),
     body: SafeArea(
       top: false,

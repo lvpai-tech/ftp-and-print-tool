@@ -662,8 +662,10 @@ void main() {
       {'id': 'other'},
     ]);
     expect(find.text('待打印'), findsOneWidget);
-    expect(find.text('另一景区'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('print-open-locations')));
+    expect(find.text('另一景区'), findsNothing);
+    expect(find.textContaining('打印服务已连接', findRichText: true), findsNothing);
+    expect(find.text('检查更新'), findsNothing);
+    await tester.tap(find.byTooltip('返回打印点列表'));
     await tester.pumpAndSettle();
     final current = find.byKey(const ValueKey('print-location-other'));
     expect(
@@ -1287,7 +1289,14 @@ void main() {
     await openCurrentPrintLocation(tester);
     final tail = find.text('4987');
     final top = tester.getTopLeft(tail).dy;
+    expect(find.text('隔离测试景区'), findsNothing);
+    expect(find.textContaining('打印服务已连接', findRichText: true), findsNothing);
+    expect(find.text('检查更新'), findsNothing);
     expect(find.text('自动打印 关闭'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('print-settings-button')).hitTestable(),
+      findsOneWidget,
+    );
     expect(find.text('打印本单'), findsOneWidget);
     expect(find.text('打印选中'), findsNothing);
     await tester.tap(find.byType(Checkbox).last);

@@ -22,7 +22,7 @@ class PrintLocationsPage extends StatelessWidget {
 
   final PrintBridge bridge;
   final Widget settingsButton;
-  final void Function(String id, String? location) onOpen;
+  final ValueChanged<String> onOpen;
   final Perform perform;
   final WorkstationSession? session;
 
@@ -241,7 +241,7 @@ class PrintLocationsPage extends StatelessWidget {
               ),
             ],
           ),
-          onTap: current || !locked ? () => onOpen(id, location) : null,
+          onTap: current || !locked ? () => onOpen(id) : null,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
