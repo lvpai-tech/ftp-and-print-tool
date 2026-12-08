@@ -2,12 +2,16 @@
 #include <winspool.h>
 #include <gdiplus.h>
 #include <shlwapi.h>
+#include <prntvpt.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Data.Pdf.h>
+#include <winrt/Windows.Data.Xml.Dom.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.Storage.Streams.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cmath>
 #include <cstring>
@@ -81,6 +85,20 @@ class Driver {
   }
 
   DEVMODEW* Mode() { return reinterpret_cast<DEVMODEW*>(mode_.data()); }
+  const wchar_t* Name() const { return name_.c_str(); }
+  const wchar_t* DriverName() const {
+    return reinterpret_cast<const PRINTER_INFO_2W*>(info_.data())->pDriverName;
+  }
+  void UseMode(const DEVMODEW* mode, size_t size) {
+    if (size < sizeof(DEVMODEW) || size != mode_.size() ||
+        mode->dmSize != Mode()->dmSize ||
+        mode->dmDriverExtra != Mode()->dmDriverExtra ||
+        mode->dmDriverVersion != Mode()->dmDriverVersion ||
+        static_cast<size_t>(mode->dmSize) + mode->dmDriverExtra > size) {
+      throw std::runtime_error("PrintTicket returned an incompatible printer DEVMODE");
+    }
+    std::memcpy(mode_.data(), mode, size);
+  }
 
   void Apply() {
     if (Properties(Mode(), Mode(), DM_IN_BUFFER | DM_OUT_BUFFER) != IDOK) {
@@ -208,6 +226,397 @@ std::pair<double, double> PhotoPaperSize(HDC context, POINT dpi, bool landscape)
   return {width, height};
 }
 
+struct PhotoOptions {
+  std::wstring media, quality, resolution;
+};
+
+using winrt::Windows::Data::Xml::Dom::IXmlNode;
+using winrt::Windows::Data::Xml::Dom::XmlDocument;
+
+std::wstring Attribute(const IXmlNode& node, const wchar_t* name) {
+  const auto attr = node.Attributes().GetNamedItem(name);
+  return attr ? std::wstring(attr.InnerText()) : std::wstring{};
+}
+
+std::wstring LocalName(const std::wstring& name) {
+  const auto colon = name.find(L':');
+  return colon == std::wstring::npos ? name : name.substr(colon + 1);
+}
+
+IXmlNode TicketFeature(const XmlDocument& xml, const wchar_t* name) {
+  for (const auto& node : xml.DocumentElement().ChildNodes()) {
+    if (LocalName(std::wstring(node.NodeName())) == L"Feature" &&
+        LocalName(Attribute(node, L"name")) == name) return node;
+  }
+  return nullptr;
+}
+
+struct TicketOption {
+  std::wstring feature, name;
+  std::wstring x, y;
+  std::wstring Id() const { return LocalName(name); }
+};
+
+std::vector<TicketOption> TicketOptions(const XmlDocument& xml, const wchar_t* name) {
+  std::vector<TicketOption> result;
+  if (const auto feature = TicketFeature(xml, name)) {
+    for (const auto& node : feature.ChildNodes()) {
+      if (LocalName(std::wstring(node.NodeName())) != L"Option") continue;
+      TicketOption option{Attribute(feature, L"name"), Attribute(node, L"name"), {}, {}};
+      if (option.name.empty()) continue;
+      for (const auto& prop : node.ChildNodes()) {
+        if (LocalName(std::wstring(prop.NodeName())) != L"ScoredProperty") continue;
+        const auto key = LocalName(Attribute(prop, L"name"));
+        if (key == L"ResolutionX") option.x = prop.InnerText();
+        if (key == L"ResolutionY") option.y = prop.InnerText();
+      }
+      result.push_back(std::move(option));
+    }
+  }
+  return result;
+}
+
+std::wstring EscapeXml(const std::wstring& value) {
+  std::wstring escaped;
+  for (const auto ch : value) {
+    if (ch == L'&') escaped += L"&amp;";
+    else if (ch == L'"') escaped += L"&quot;";
+    else if (ch == L'<') escaped += L"&lt;";
+    else escaped += ch;
+  }
+  return escaped;
+}
+
+winrt::com_ptr<IStream> XmlStream(const std::wstring& xml = {}) {
+  const auto utf8 = Utf8(xml.c_str());
+  winrt::com_ptr<IStream> stream;
+  stream.attach(SHCreateMemStream(utf8.empty() ? nullptr :
+      reinterpret_cast<const BYTE*>(utf8.data()), static_cast<UINT>(utf8.size())));
+  if (!stream) throw std::runtime_error("Could not create PrintTicket stream");
+  return stream;
+}
+
+XmlDocument ReadXml(IStream* stream) {
+  STATSTG stats{};
+  winrt::check_hresult(stream->Stat(&stats, STATFLAG_NONAME));
+  if (stats.cbSize.QuadPart == 0 || stats.cbSize.QuadPart > 8 * 1024 * 1024) {
+    throw std::runtime_error("Invalid printer XML size");
+  }
+  std::string bytes(static_cast<size_t>(stats.cbSize.QuadPart), '\0');
+  winrt::check_hresult(stream->Seek({}, STREAM_SEEK_SET, nullptr));
+  ULONG read = 0;
+  winrt::check_hresult(stream->Read(bytes.data(), static_cast<ULONG>(bytes.size()), &read));
+  if (read != bytes.size()) throw std::runtime_error("Incomplete printer XML");
+  XmlDocument xml;
+  xml.LoadXml(winrt::to_hstring(bytes));
+  return xml;
+}
+
+class PhotoComApartment {
+ public:
+  PhotoComApartment() {
+    // The runner keeps this DLL for its process lifetime. Keep cached driver
+    // COM objects valid between FFI workers and leave teardown to the process.
+    static const HRESULT mta = [] {
+      CO_MTA_USAGE_COOKIE cookie{};
+      return CoIncrementMTAUsage(&cookie);
+    }();
+    winrt::check_hresult(mta);
+    const auto hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (hr != RPC_E_CHANGED_MODE) winrt::check_hresult(hr);
+    uninitialize_ = SUCCEEDED(hr);
+  }
+  ~PhotoComApartment() {
+    if (uninitialize_) CoUninitialize();
+  }
+  PhotoComApartment(const PhotoComApartment&) = delete;
+  PhotoComApartment& operator=(const PhotoComApartment&) = delete;
+
+ private:
+  bool uninitialize_ = false;
+};
+
+class PrintTicketProvider {
+ public:
+  explicit PrintTicketProvider(const wchar_t* printer) {
+    winrt::check_hresult(PTOpenProvider(printer, 1, &handle_));
+  }
+  ~PrintTicketProvider() { PTCloseProvider(handle_); }
+  PrintTicketProvider(const PrintTicketProvider&) = delete;
+  PrintTicketProvider& operator=(const PrintTicketProvider&) = delete;
+
+  winrt::com_ptr<IStream> Ticket(Driver& driver) const {
+    auto stream = XmlStream();
+    auto* mode = driver.Mode();
+    winrt::check_hresult(PTConvertDevModeToPrintTicket(handle_,
+        mode->dmSize + mode->dmDriverExtra, mode, kPTJobScope, stream.get()));
+    Rewind(stream.get());
+    return stream;
+  }
+
+  XmlDocument Capabilities(Driver& driver) const {
+    auto stream = XmlStream();
+    const auto ticket = Ticket(driver);
+    winrt::check_hresult(PTGetPrintCapabilities(handle_, ticket.get(), stream.get(), nullptr));
+    return ReadXml(stream.get());
+  }
+
+  void Apply(Driver& driver, const XmlDocument& capabilities,
+             const std::vector<TicketOption>& options) const {
+    auto base = Ticket(driver);
+    std::wstring delta = LR"(<psf:PrintTicket xmlns:psf="http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" version="1")";
+    const auto attributes = capabilities.DocumentElement().Attributes();
+    for (uint32_t index = 0; index < attributes.Length(); ++index) {
+      const auto attribute = attributes.Item(index);
+      const auto name = std::wstring(attribute.NodeName());
+      if (name.rfind(L"xmlns:", 0) == 0 && name != L"xmlns:psf" &&
+          name != L"xmlns:xsi" && name != L"xmlns:xsd") {
+        delta += L" " + name + L"=\"" + EscapeXml(std::wstring(attribute.InnerText())) + L"\"";
+      }
+    }
+    delta += L">";
+    for (const auto& option : options) {
+      delta += L"<psf:Feature name=\"" + EscapeXml(option.feature) + L"\"><psf:Option name=\"" +
+          EscapeXml(option.name) + L"\">";
+      if (!option.x.empty() && !option.y.empty()) {
+        const auto prefix = option.feature.substr(0, option.feature.find(L':') + 1);
+        delta += L"<psf:ScoredProperty name=\"" + prefix +
+            L"ResolutionX\"><psf:Value xsi:type=\"xsd:integer\">" + EscapeXml(option.x) +
+            L"</psf:Value></psf:ScoredProperty><psf:ScoredProperty name=\"" + prefix +
+            L"ResolutionY\"><psf:Value xsi:type=\"xsd:integer\">" + EscapeXml(option.y) +
+            L"</psf:Value></psf:ScoredProperty>";
+      }
+      delta += L"</psf:Option></psf:Feature>";
+    }
+    delta += L"</psf:PrintTicket>";
+    auto changes = XmlStream(delta);
+    auto result = XmlStream();
+    winrt::check_hresult(PTMergeAndValidatePrintTicket(handle_, base.get(), changes.get(),
+        kPTJobScope, result.get(), nullptr));
+    Rewind(result.get());
+    ULONG size = 0;
+    PDEVMODE mode = nullptr;
+    winrt::check_hresult(PTConvertPrintTicketToDevMode(handle_, result.get(),
+        kUserDefaultDevmode, kPTJobScope, &size, &mode, nullptr));
+    const std::unique_ptr<DEVMODEW, decltype(&PTReleaseMemory)> owned(mode, PTReleaseMemory);
+    if (!owned) throw std::runtime_error("PrintTicket did not return a printer DEVMODE");
+    driver.UseMode(owned.get(), size);
+    driver.Apply();
+    const auto applied = ReadXml(Ticket(driver).get());
+    for (const auto& option : options) {
+      const auto entries = TicketOptions(applied, LocalName(option.feature).c_str());
+      if (entries.size() != 1 || entries.front().Id() != option.Id() ||
+          entries.front().x != option.x || entries.front().y != option.y) {
+        throw std::runtime_error("The driver did not keep the requested quality or resolution");
+      }
+    }
+  }
+
+ private:
+  static void Rewind(IStream* stream) {
+    winrt::check_hresult(stream->Seek({}, STREAM_SEEK_SET, nullptr));
+  }
+  HPTPROVIDER handle_ = nullptr;
+};
+
+TicketOption FindTicketOption(const XmlDocument& xml, const wchar_t* feature,
+                              const std::wstring& id) {
+  const auto options = TicketOptions(xml, feature);
+  const auto matches = [&](const auto& option) { return option.Id() == id; };
+  if (std::count_if(options.begin(), options.end(), matches) != 1 ||
+      id == L"AdvancedSetting") {
+    throw std::runtime_error("The saved quality or resolution is not available for this queue");
+  }
+  return *std::find_if(options.begin(), options.end(), matches);
+}
+
+struct PhotoMode {
+  PhotoDeviceContext context;
+  POINT dpi;
+};
+
+PhotoMode PreparePhoto(Driver& driver, bool landscape, bool legacyHigh,
+                       const PhotoOptions& options) {
+  SetPaper(driver, landscape);
+  const short paper = driver.Mode()->dmPaperSize;
+  DWORD media = 0;
+  if (!options.media.empty()) {
+    const auto ids = driver.Capabilities<DWORD>(DC_MEDIATYPES);
+    const auto match = std::find_if(ids.begin(), ids.end(), [&](DWORD id) {
+      return std::to_wstring(id) == options.media;
+    });
+    if (match == ids.end()) throw std::runtime_error("The saved paper type is not available for this queue");
+    media = *match;
+    driver.Mode()->dmFields |= DM_MEDIATYPE;
+    driver.Mode()->dmMediaType = media;
+  }
+  if (legacyHigh && options.quality.empty() && options.resolution.empty()) RequestHighQuality(driver);
+  driver.Apply();
+
+  if (!options.quality.empty() || !options.resolution.empty()) {
+    const PrintTicketProvider provider(driver.Name());
+    const auto capabilities = provider.Capabilities(driver);
+    std::vector<TicketOption> desired;
+    if (!options.quality.empty()) {
+      desired.push_back(FindTicketOption(capabilities, L"PageOutputQuality", options.quality));
+    }
+    if (!options.resolution.empty()) {
+      const auto option = FindTicketOption(capabilities, L"PageResolution", options.resolution);
+      if (option.x.empty() || option.y.empty()) {
+        throw std::runtime_error("The driver did not publish DPI for the requested resolution");
+      }
+      desired.push_back(option);
+    }
+    provider.Apply(driver, capabilities, desired);
+  }
+
+  const auto* mode = driver.Mode();
+  if ((!options.media.empty() && (!(mode->dmFields & DM_MEDIATYPE) || mode->dmMediaType != media)) ||
+      mode->dmPaperSize != paper ||
+      mode->dmOrientation != (landscape ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT) ||
+      mode->dmCopies != 1) {
+    throw std::runtime_error("The driver did not keep the requested media, 4 x 6 paper or orientation");
+  }
+  PhotoDeviceContext context(CreateDCW(nullptr, driver.Name(), nullptr, driver.Mode()));
+  if (!context) WinError("CreateDCW");
+  const auto dpi = PhotoResolution(context.get());
+  PhotoPaperSize(context.get(), dpi, landscape);
+  return {std::move(context), dpi};
+}
+
+void JsonString(std::ostream& output, const std::wstring& value) {
+  output << '"';
+  for (const auto ch : Utf8(value.c_str())) {
+    if (ch == '"' || ch == '\\') output << '\\' << ch;
+    else if (static_cast<unsigned char>(ch) < 32)
+      output << "\\u00" << "0123456789abcdef"[(ch >> 4) & 15] << "0123456789abcdef"[ch & 15];
+    else output << ch;
+  }
+  output << '"';
+}
+
+using PhotoChoices = std::vector<std::pair<std::wstring, std::wstring>>;
+
+void WriteChoices(std::ostream& output, const PhotoChoices& choices) {
+  output << '[';
+  bool first = true;
+  for (const auto& [id, label] : choices) {
+    if (!std::exchange(first, false)) output << ',';
+    output << "{\"id\":";
+    JsonString(output, id);
+    output << ",\"label\":";
+    JsonString(output, label);
+    output << '}';
+  }
+  output << ']';
+}
+
+void PhotoSettings(std::ostream& output, const wchar_t* name, bool legacyHigh,
+                   const PhotoOptions& options, bool includeChoices) {
+  const PhotoComApartment apartment;
+  Driver defaults(name);
+  const auto baseline = PreparePhoto(defaults, false, false, {});
+  Driver current(name);
+  POINT effective{};
+  std::wstring optionError;
+  try {
+    effective = PreparePhoto(current, false, legacyHigh, options).dpi;
+    if (!includeChoices) {
+      Driver landscape(name);
+      PreparePhoto(landscape, true, legacyHigh, options);
+    }
+  } catch (const std::exception& error) {
+    if (!includeChoices) throw;
+    optionError = winrt::to_hstring(error.what());
+  } catch (const winrt::hresult_error& error) {
+    if (!includeChoices) throw;
+    optionError = error.message();
+  }
+  if (!includeChoices) {
+    output << "{\"dpiX\":" << effective.x << ",\"dpiY\":" << effective.y << '}';
+    return;
+  }
+
+  PhotoChoices media, quality, resolution;
+  const auto usable = [&](const PhotoOptions& candidate) {
+    try {
+      Driver portrait(name), landscape(name);
+      PreparePhoto(portrait, false, legacyHigh, candidate);
+      PreparePhoto(landscape, true, legacyHigh, candidate);
+      return true;
+    } catch (const std::exception&) {
+      return false;
+    } catch (const winrt::hresult_error&) {
+      return false;
+    }
+  };
+  const auto active = optionError.empty() ? options : PhotoOptions{};
+  const auto codes = defaults.Capabilities<DWORD>(DC_MEDIATYPES);
+  const auto names = defaults.Capabilities<std::array<wchar_t, 64>>(DC_MEDIATYPENAMES);
+  std::wstring defaultMedia;
+  if (codes.size() == names.size()) {
+    for (size_t i = 0; i < codes.size(); ++i) {
+      if (std::count(codes.begin(), codes.end(), codes[i]) != 1) continue;
+      const std::wstring label(names[i].begin(), std::find(names[i].begin(), names[i].end(), L'\0'));
+      if (label.empty()) continue;
+      if ((defaults.Mode()->dmFields & DM_MEDIATYPE) && defaults.Mode()->dmMediaType == codes[i])
+        defaultMedia = label;
+      const auto id = std::to_wstring(codes[i]);
+      if (usable({id, {}, {}})) media.emplace_back(id, label);
+    }
+  }
+
+  std::wstring defaultQuality, defaultResolution, ticketError;
+  try {
+    const PrintTicketProvider provider(name);
+    const auto ticket = ReadXml(provider.Ticket(defaults).get());
+    if (const auto entries = TicketOptions(ticket, L"PageOutputQuality"); entries.size() == 1)
+      defaultQuality = entries.front().Id();
+    if (const auto entries = TicketOptions(ticket, L"PageResolution"); entries.size() == 1 &&
+        !entries.front().x.empty() && !entries.front().y.empty())
+      defaultResolution = entries.front().x + L" x " + entries.front().y + L" DPI";
+    Driver query(name);
+    PreparePhoto(query, false, false, {active.media, {}, {}});
+    const auto caps = provider.Capabilities(query);
+    for (const auto& option : TicketOptions(caps, L"PageOutputQuality")) {
+      const auto id = option.Id();
+      if (id != L"AdvancedSetting" && usable({active.media, id, active.resolution}))
+        quality.emplace_back(id, id);
+    }
+    for (const auto& option : TicketOptions(caps, L"PageResolution")) {
+      const auto id = option.Id();
+      if (!option.x.empty() && !option.y.empty() && usable({active.media, active.quality, id}))
+        resolution.emplace_back(id, option.x + L" x " + option.y + L" DPI (" + id + L")");
+    }
+  } catch (const std::exception& error) {
+    ticketError = winrt::to_hstring(error.what());
+  } catch (const winrt::hresult_error& error) {
+    ticketError = error.message();
+  }
+
+  output << "{\"driverName\":";
+  JsonString(output, defaults.DriverName() ? defaults.DriverName() : L"");
+  output << ",\"dpiX\":" << effective.x << ",\"dpiY\":" << effective.y
+         << ",\"defaultDpiX\":" << baseline.dpi.x << ",\"defaultDpiY\":" << baseline.dpi.y
+         << ",\"defaultMedia\":";
+  JsonString(output, defaultMedia);
+  output << ",\"defaultQuality\":";
+  JsonString(output, defaultQuality);
+  output << ",\"defaultResolution\":";
+  JsonString(output, defaultResolution);
+  output << ",\"optionError\":";
+  JsonString(output, optionError);
+  output << ",\"ticketError\":";
+  JsonString(output, ticketError);
+  output << ",\"photoOptions\":{\"media\":";
+  WriteChoices(output, media);
+  output << ",\"quality\":";
+  WriteChoices(output, quality);
+  output << ",\"resolution\":";
+  WriteChoices(output, resolution);
+  output << "}}";
+}
+
 void ReadPhotoResolution(std::ostream& output, const wchar_t* name, bool high) {
   Driver driver(name);
   const auto context = OpenPhotoDevice(driver, name, false, high);
@@ -217,7 +626,8 @@ void ReadPhotoResolution(std::ostream& output, const wchar_t* name, bool high) {
 }
 
 int PrintPhoto(std::ostream& output, const wchar_t* name, const wchar_t* file, const wchar_t* title, int copies,
-               bool high, bool layoutOnly, bool& submissionAttempted) {
+                bool high, const PhotoOptions& options, bool layoutOnly, bool& submissionAttempted) {
+  const PhotoComApartment apartment;
   const Imaging imaging;
   Gdiplus::Image image(file);
   if (image.GetLastStatus() != Gdiplus::Ok || !image.GetWidth() || !image.GetHeight()) {
@@ -225,8 +635,9 @@ int PrintPhoto(std::ostream& output, const wchar_t* name, const wchar_t* file, c
   }
   Driver driver(name);
   const bool landscape = image.GetWidth() > image.GetHeight();
-  const auto context = OpenPhotoDevice(driver, name, landscape, high);
-  const auto [driverX, driverY] = PhotoResolution(context.get());
+  const auto prepared = PreparePhoto(driver, landscape, high, options);
+  const auto& context = prepared.context;
+  const auto [driverX, driverY] = prepared.dpi;
   const int areaWidth = GetDeviceCaps(context.get(), HORZRES);
   const int areaHeight = GetDeviceCaps(context.get(), VERTRES);
   if (areaWidth <= 0 || areaHeight <= 0) {
@@ -253,6 +664,7 @@ int PrintPhoto(std::ostream& output, const wchar_t* name, const wchar_t* file, c
               << ",\"dpiX\":" << driverX << ",\"dpiY\":" << driverY
               << ",\"paperWidth\":" << paperWidth << ",\"paperHeight\":" << paperHeight
               << ",\"quality\":" << driver.Mode()->dmPrintQuality
+              << ",\"media\":" << driver.Mode()->dmMediaType
               << ",\"rasterWidth\":" << rasterWidth << ",\"rasterHeight\":" << rasterHeight << "}\n";
     return 0;
   }
@@ -305,7 +717,7 @@ int PrintPhoto(std::ostream& output, const wchar_t* name, const wchar_t* file, c
     throw;
   }
   bitmap.UnlockBits(&pixels);
-  output << "{\"jobId\":" << id << "}\n";
+  output << "{\"jobId\":" << id << ",\"dpiX\":" << driverX << ",\"dpiY\":" << driverY << "}\n";
   return 0;
 }
 
@@ -500,13 +912,18 @@ extern "C" __declspec(dllexport) char* LvpaiPrint(int argc, wchar_t** argv,
       else if (operation == L"photo-resolution" && argc == 3) {
         ReadPhotoResolution(output, argv[1], Number(argv[2], 0, 1) == 1);
       }
+      else if ((operation == L"photo-settings" || operation == L"photo-validate") && argc == 6) {
+        PhotoSettings(output, argv[1], Number(argv[2], 0, 1) == 1,
+                      {argv[3], argv[4], argv[5]}, operation == L"photo-settings");
+      }
       else if (operation == L"preferences" && argc == 2) Preferences(output, argv[1]);
       else if (operation == L"pickup-print" || operation == L"pickup-check" ||
                operation == L"pickup-register") Pickup(output, argc, argv, submissionAttempted);
-      else if ((operation == L"print" || operation == L"layout") && argc == 6) {
+      else if ((operation == L"print" || operation == L"layout") && (argc == 6 || argc == 9)) {
         *status = PrintPhoto(output, argv[1], argv[2], argv[3],
                              static_cast<int>(Number(argv[4], 1, 32767)),
                              Number(argv[5], 0, 1) == 1,
+                             argc == 9 ? PhotoOptions{argv[6], argv[7], argv[8]} : PhotoOptions{},
                              operation == L"layout", submissionAttempted);
       } else throw std::runtime_error("Invalid print operation or arguments");
     } catch (const winrt::hresult_error& error) {

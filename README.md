@@ -69,6 +69,12 @@ Windows 和 macOS 工作台首页提供「上传照片」与「打印照片」�
 
 macOS 的「打印设置」显示 CUPS 报告的队列默认分辨率及支持档位。6 寸照片和开头片按队列驱动选定的分辨率送打。需调整相纸、画质或队列时，可从工作台打开系统「打印机与扫描仪」。
 
+Windows 在「打印设置」的队列齿轮中提供「打印机参数」。相纸、画质和驱动输出分辨率按队列保存，只有通过当前驱动校验的选项才可应用。选择「跟随驱动」清除该项的覆盖。现有队列的参数和自动派单逐项保存，打印机位置备注在点「完成」时保存。新队列点「添加此打印机」确认。双向打印及 Epson 高级调节仍在「打开系统打印首选项」中设置。照片使用 4 × 6 英寸，送打位图按作业画布生成。取片卡沿用单独的队列和纸型。
+
+Windows Release 构建后，可从此目录运行 `python -X utf8 tool/windows_photo_print_smoke.py "EPSON L8050 Series" --media 325 --quality HighQuality`，查询驱动、验证已选配置并输出横竖样张的布局读数。在装有 4 × 6 相纸的测试队列上添加 `--print`，送打一张合成样张并尝试按作业 ID 读取队列参数。
+
+Windows 本地验收已核对 L8050 样张作业的纸型、介质和分辨率，Windows 队列记录已打印一页。纸样尺寸、边距和画质的目视验收待确认。
+
 试印遇到队列离线、暂停或拒收时，可以重新检测原队列，或选择已就绪的备用照片队列。确认后，工作台将它设为手动及试印默认队列。关闭提示后回到预览手动重新试印。
 
 修改打印后运行 `flutter analyze --no-pub`、`flutter test --no-pub` 和 `dart --packages=.dart_tool/package_config.json tool/print_lease_smoke.dart`。前两项走常规 Flutter 检查，租约冒烟覆盖同进程热重启模型和受控强退。涉及 Win32 或 CUPS 纸型、出纸状态时，在对应平台用真实队列补验。托盘窗口单实例可在隔离 Windows 会话运行 [single-instance-smoke.ps1](tool/single-instance-smoke.ps1)。

@@ -43,6 +43,8 @@ class TestPrinter extends NativePrintDevices {
   final submitted = <String>[];
   final submittedKinds = <String>[];
   final submittedMacOptions = <Object?>[];
+  final submittedWindowsOptions = <Object?>[];
+  final submittedLegacyHigh = <bool>[];
   final jobs = <String, PrintJson>{};
   final blocking = <String, Completer<void>>{};
   final states = <String, String>{};
@@ -61,6 +63,19 @@ class TestPrinter extends NativePrintDevices {
   Future<bool> photoQueueReady(PrintJson config, String printer) async =>
       NativePrintDevices.describe(await probe(config, printer))['status'] ==
       'ready';
+
+  @override
+  Future<PrintJson> windowsPhotoSettings(
+    String printer,
+    bool legacyHigh,
+    Map<String, String>? options, {
+    bool validateOnly = false,
+  }) async {
+    if (options?['media'] == 'invalid') {
+      throw StateError('驱动拒绝相纸');
+    }
+    return {'dpiX': 720, 'dpiY': 720};
+  }
 
   @override
   Future<PrintJson> probe(
@@ -93,6 +108,8 @@ class TestPrinter extends NativePrintDevices {
     submitted.add(printer);
     submittedKinds.add(sheet['kind'] as String);
     submittedMacOptions.add(config['macPhotoOptions']);
+    submittedWindowsOptions.add(config['windowsPhotoOptions']);
+    submittedLegacyHigh.add(config['highPrintQuality'] == true);
     final id = submitted.length;
     final interrupted = id == stopAtSubmission;
     jobs[printer] = {
@@ -116,6 +133,7 @@ class TestPrintServer {
   final HttpServer server;
   final attempts = <String, int>{'1': 1, '2': 1, '3': 1};
   final status = <String, String>{'1': 'QUEUED', '2': 'QUEUED', '3': 'QUEUED'};
+  final completed = <String, int>{};
   final calls = <String>[];
   final reported = <PrintJson>[];
   final selections = <PrintJson>[];
@@ -134,7 +152,7 @@ class TestPrintServer {
     'id': id,
     'attempt': attempts[id],
     'status': status[id],
-    'completedSheets': 0,
+    'completedSheets': completed[id] ?? 0,
     'totalSheets': id == '1' ? (includeCover ? 3 : 2) : 1,
     'createdAt': '2026-11-27T02:00:00Z',
     'cardTail': 'ABC001',
@@ -263,6 +281,11 @@ class TestPrintServer {
       expect(status[id], 'QUEUED');
       status[id] = 'CLAIMED';
       data = job(id);
+    } else if (path == '/jobs/1/continue') {
+      expect(status['1'], 'FAILED');
+      status['1'] = 'CLAIMED';
+      attempts['1'] = attempts['1']! + 1;
+      data = job('1');
     } else if (path == '/jobs/1/begin-selection') {
       final selection =
           jsonDecode(await utf8.decoder.bind(request).join()) as PrintJson;
@@ -519,6 +542,92 @@ void main() {
     expect(device.submitted, ['A', 'B']);
     expect(device.submittedMacOptions, [options, null]);
   }, skip: !Platform.isMacOS);
+
+  test('Windows 兼容旧配置，重启后试印、手动、续打及自动派单按队列取参数', () async {
+    final old = jsonDecode(await config.readAsString()) as PrintJson;
+    final oldRows = (old['photoPrinters'] as List).cast<PrintJson>();
+    oldRows.first['highPrintQuality'] = true;
+    oldRows.first['printDpi'] = 1200;
+    await savePrintJson(config, old);
+    await start();
+    final preview = await runtime.call('previewJob', ['1']) as PrintJson;
+    final item = (preview['items'] as List).single;
+    await runtime.call('trialPrintItem', [item]);
+    expect(device.submittedWindowsOptions, [null]);
+    expect(device.submittedLegacyHigh, [true]);
+
+    final a = {
+      ...oldRows.first,
+      'windowsPhotoOptions': {'media': '325'},
+      'autoPrint': false,
+    };
+    final b = {
+      ...oldRows.last,
+      'windowsPhotoOptions': {'quality': 'HighQuality'},
+    };
+    await runtime.call('saveConfig', [
+      {
+        'photoPrinters': [a, b],
+      },
+    ]);
+    final saved = await config.readAsString();
+    await expectLater(
+      runtime.call('saveConfig', [
+        {
+          'photoPrinters': [
+            a,
+            {
+              ...b,
+              'windowsPhotoOptions': {'media': 'invalid'},
+            },
+          ],
+        },
+      ]),
+      throwsStateError,
+    );
+    expect(await config.readAsString(), saved);
+    await clearRuntime();
+    runtime = create();
+    await start();
+    final settings =
+        (await runtime.call('snapshot', []))['config'] as PrintJson;
+    final rows = (settings['photoPrinters'] as List).cast<PrintJson>();
+    expect(rows.map((row) => row['windowsPhotoOptions']), [
+      {'media': '325'},
+      {'quality': 'HighQuality'},
+    ]);
+    expect(rows.first['printDpi'], 1200);
+    await runtime.call('trialPrintItem', [item]);
+    await runtime.call('printJobs', [
+      ['2'],
+    ]);
+    expect(device.submittedWindowsOptions, [
+      null,
+      {'media': '325'},
+      {'media': '325'},
+    ]);
+
+    await runtime.call('saveConfig', [
+      {'printer': 'B'},
+    ]);
+    backend.status['1'] = 'FAILED';
+    backend.completed['1'] = 1;
+    await runtime.call('queryJobs', [
+      {'printStatus': 'ALL'},
+    ]);
+    await runtime.call('continueJobs', [
+      ['1'],
+    ]);
+    expect(backend.reported.last['completedSheets'], 2);
+    await runtime.call('autoPrint', [true]);
+    await waitFor(() => backend.status['3'] == 'PRINTED');
+    await runtime.call('autoPrint', [false]);
+    expect(device.submitted, ['A', 'A', 'A', 'B', 'B']);
+    expect(device.submittedWindowsOptions.skip(3), [
+      {'quality': 'HighQuality'},
+      {'quality': 'HighQuality'},
+    ]);
+  }, skip: !Platform.isWindows);
 
   test('预览提前读取当前试印原图，点击后复用下载中的请求', () async {
     await start();

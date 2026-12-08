@@ -451,6 +451,16 @@ class NativePrintRuntime {
         return devices.probe(_config, first as String, capabilities: true);
       case 'photoPrinterCapabilities':
         return devices.photoCapabilities(first as String);
+      case 'windowsPhotoSettings':
+        final high = args.elementAtOrNull(1);
+        if (first is! String || high is! bool) {
+          throw StateError('Windows 照片参数查询无效');
+        }
+        return devices.windowsPhotoSettings(
+          first,
+          high,
+          _windowsPhotoOptions(args.elementAtOrNull(2)),
+        );
       case 'listReadyTrialPrinters':
         return _listReadyTrialPrinters(first as String);
       case 'switchTrialPrinter':
@@ -581,6 +591,22 @@ class NativePrintRuntime {
     return value;
   }
 
+  Map<String, String>? _windowsPhotoOptions(Object? value) {
+    if (value == null) return null;
+    final options = printObject(value, 'Windows 照片参数无效');
+    if (options.entries.any(
+      (entry) =>
+          !const {'media', 'quality', 'resolution'}.contains(entry.key) ||
+          entry.value is! String ||
+          (entry.value as String).isEmpty ||
+          (entry.value as String).length > 128 ||
+          (entry.value as String).contains('\u0000'),
+    )) {
+      throw StateError('Windows 照片参数无效');
+    }
+    return Map<String, String>.from(options);
+  }
+
   Map<String, String>? _macPhotoOptions(Object? value) {
     if (value == null) return null;
     final options = printObject(value, 'Mac 照片参数无效');
@@ -652,6 +678,10 @@ class NativePrintRuntime {
             'epsonPhotoPreset': row['epsonPhotoPreset'] ?? false,
           if (Platform.isMacOS)
             'macPhotoOptions': _macPhotoOptions(row['macPhotoOptions']),
+          if (Platform.isWindows && row.containsKey('windowsPhotoOptions'))
+            'windowsPhotoOptions': _windowsPhotoOptions(
+              row['windowsPhotoOptions'],
+            ),
           'autoPrint': row['autoPrint'],
         });
       }
@@ -942,6 +972,30 @@ class NativePrintRuntime {
         (row) => !available.contains(row['printer']),
       )) {
         throw StateError('所选照片打印机已移除，请刷新并重新选择');
+      }
+      if (Platform.isWindows) {
+        final original = {for (final row in _devices) row['printer']: row};
+        for (final row
+            in (settings['photoPrinters'] as List).cast<PrintJson>()) {
+          final options = row['windowsPhotoOptions'] as Map<String, String>?;
+          if (options == null || options.isEmpty) continue;
+          final name = row['printer'] as String;
+          final old = original[name];
+          final previous = old?['windowsPhotoOptions'] as Map<String, String>?;
+          if (old?['highPrintQuality'] == row['highPrintQuality'] &&
+              previous?.length == options.length &&
+              options.entries.every(
+                (entry) => previous![entry.key] == entry.value,
+              )) {
+            continue;
+          }
+          await devices.windowsPhotoSettings(
+            name,
+            row['highPrintQuality'] == true,
+            options,
+            validateOnly: true,
+          );
+        }
       }
     }
     await _persist(values);

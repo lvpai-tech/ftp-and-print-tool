@@ -50,6 +50,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
   late bool highPrintQuality;
   bool epsonPhotoPreset = false;
   Map<String, String>? macPhotoOptions;
+  Map<String, String>? windowsPhotoOptions;
   bool addingPrinter = false;
   bool dispatchEnabled = true;
   List<String> printers = [];
@@ -59,31 +60,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
   bool loadingPrinters = false;
   bool checkingPrinters = false;
   String? printerStatus;
-  Future<(int, int)>? photoResolution;
-
-  void refreshPhotoResolution() {
-    final name = printer;
-    photoResolution =
-        !Platform.isWindows ||
-            name == null ||
-            widget.showChecks ||
-            !widget.bridge.configured
-        ? null
-        : readPhotoResolution(name, highPrintQuality);
-  }
-
-  Future<(int, int)> readPhotoResolution(String name, bool high) async {
-    final result = await widget.bridge.call('photoPrinterResolution', [
-      name,
-      high,
-    ]);
-    final x = result['dpiX'];
-    final y = result['dpiY'];
-    if (x is! int || y is! int || x <= 0 || y <= 0) {
-      throw StateError('Windows 未返回有效的照片打印分辨率');
-    }
-    return (x, y);
-  }
+  bool get autoSaveSettings => Platform.isMacOS || Platform.isWindows;
 
   String? dpiError;
   Json? macPhotoCapabilities;
@@ -113,7 +90,6 @@ class _SettingsPanelState extends State<SettingsPanel> {
     setState(() {
       checkingPrinters = true;
       printerStatus = null;
-      refreshPhotoResolution();
     });
     try {
       final result = await widget.bridge.call('printerStatus', [name]);
@@ -133,7 +109,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                   '${_formatResolution(resolution)}';
             }
           }
-        } else if (capabilities is Map) {
+        } else if (!Platform.isWindows && capabilities is Map) {
           final resolutions = List<String>.from(capabilities['resolutions']);
           final resolutionText = resolutions.isEmpty
               ? '驱动未公开数值分辨率'
@@ -214,13 +190,14 @@ class _SettingsPanelState extends State<SettingsPanel> {
     super.dispose();
   }
 
-  Future<bool> savePrintSettings() async {
+  Future<bool> savePrintSettings({bool makeDefault = false}) async {
     final name = printer;
     if (name == null || !printForm.currentState!.validate()) return false;
     final resolution = dpi == null
         ? null
         : int.parse(dpi!.text.trim(), radix: 10);
     final manageDevices =
+        Platform.isWindows ||
         addingPrinter ||
         widget.bridge.config['photoPrinters'] is List ||
         pickupLocation.text.trim().isNotEmpty;
@@ -229,10 +206,12 @@ class _SettingsPanelState extends State<SettingsPanel> {
       final index = devices.indexWhere((entry) => entry['printer'] == name);
       final savedResolution = index < 0 ? null : devices[index]['printDpi'];
       final device = {
+        if (Platform.isWindows && index >= 0) ...devices[index],
         'printer': name,
         'location': pickupLocation.text.trim(),
         if (!Platform.isMacOS) 'printDpi': ?(resolution ?? savedResolution),
         'highPrintQuality': highPrintQuality,
+        if (Platform.isWindows) 'windowsPhotoOptions': ?windowsPhotoOptions,
         if (Platform.isMacOS) ...{
           'epsonPhotoPreset': epsonPhotoPreset,
           'macPhotoOptions': ?macPhotoOptions,
@@ -247,7 +226,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
     }
     final saved = await widget.perform('saveConfig', [
       if (manageDevices)
-        {'photoPrinters': devices}
+        {'photoPrinters': devices, if (makeDefault) 'printer': name}
       else
         {
           'printer': name,
@@ -270,12 +249,14 @@ class _SettingsPanelState extends State<SettingsPanel> {
   Future<void> choosePrinter(String name) async {
     final previous = printer;
     setState(() => selectPrinter(name));
-    if (!Platform.isMacOS ||
+    if (!autoSaveSettings ||
         addingPrinter ||
         widget.bridge.config['photoPrinters'] is List) {
       return;
     }
-    if (await savePrintSettings() || !mounted) return;
+    if (await savePrintSettings(makeDefault: Platform.isWindows) || !mounted) {
+      return;
+    }
     setState(() {
       if (previous != null) {
         selectPrinter(previous);
@@ -319,7 +300,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
   Future<void> changeDispatch(bool value) async {
     final previous = dispatchEnabled;
     setState(() => dispatchEnabled = value);
-    if (Platform.isMacOS &&
+    if (autoSaveSettings &&
         !addingPrinter &&
         !await savePrintSettings() &&
         mounted) {
@@ -366,6 +347,10 @@ class _SettingsPanelState extends State<SettingsPanel> {
         .firstOrNull;
     final options = device?['macPhotoOptions'];
     macPhotoOptions = options is Map ? Map<String, String>.from(options) : null;
+    final windowsOptions = device?['windowsPhotoOptions'];
+    windowsPhotoOptions = windowsOptions is Map
+        ? Map<String, String>.from(windowsOptions)
+        : null;
     if (device != null) {
       dpi?.text = '${device['printDpi']}';
       pickupLocation.text = '${device['location']}';
@@ -373,13 +358,15 @@ class _SettingsPanelState extends State<SettingsPanel> {
       highPrintQuality = device['highPrintQuality'] == true;
       epsonPhotoPreset = device['epsonPhotoPreset'] == true;
     } else {
-      highPrintQuality =
-          Platform.isWindows && epsonL8050Printers.contains(value);
+      highPrintQuality = false;
       epsonPhotoPreset = false;
       dpi?.text = '300';
+      if (Platform.isWindows && !addingPrinter) {
+        pickupLocation.clear();
+        dispatchEnabled = true;
+      }
     }
     if (Platform.isMacOS) unawaited(readPhotoCapabilities(value));
-    refreshPhotoResolution();
   }
 
   Future<void> readPhotoCapabilities(String name) async {
@@ -404,7 +391,6 @@ class _SettingsPanelState extends State<SettingsPanel> {
     } finally {
       if (mounted && request == dpiRequest) setState(() => readingDpi = false);
     }
-    refreshPhotoResolution();
   }
 
   Future<void> openMacPhotoParameters(String name) async {
@@ -560,6 +546,251 @@ class _SettingsPanelState extends State<SettingsPanel> {
     return false;
   }
 
+  Future<void> openWindowsPhotoParameters(String name) async {
+    var draft = <String, String>{...?windowsPhotoOptions};
+    var legacyHigh = highPrintQuality;
+    var saving = false;
+    final adding = addingPrinter;
+    Future<Json> read() async => Json.from(
+      await widget.bridge.call('windowsPhotoSettings', [
+        name,
+        legacyHigh,
+        draft,
+      ]) as Map,
+    );
+    var capabilities = read();
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => FutureBuilder<Json>(
+          future: capabilities,
+          builder: (context, snapshot) {
+            final data = snapshot.data;
+            final supported = data?['photoOptions'] as Map? ?? const {};
+            final loading = snapshot.connectionState != ConnectionState.done;
+            final optionError = data?['optionError'] as String?;
+            final invalid = optionError?.isNotEmpty == true;
+            final dpiX = data?['dpiX'], dpiY = data?['dpiY'];
+            const fields = {
+              'media': '相纸类型',
+              'quality': '画质',
+              'resolution': '驱动输出分辨率',
+            };
+
+            Future<void> change(Map<String, String> next, bool high) async {
+              final previous = draft;
+              final previousHigh = legacyHigh;
+              final previousSaved = windowsPhotoOptions;
+              final previousSavedHigh = highPrintQuality;
+              setDialogState(() {
+                draft = next;
+                legacyHigh = high;
+                if (adding) {
+                  capabilities = read();
+                } else {
+                  saving = true;
+                }
+              });
+              if (adding) return;
+              windowsPhotoOptions = next;
+              highPrintQuality = high;
+              final saved = await savePrintSettings();
+              if (!saved && mounted) {
+                windowsPhotoOptions = previousSaved;
+                highPrintQuality = previousSavedHigh;
+              }
+              if (!context.mounted) return;
+              setDialogState(() {
+                saving = false;
+                if (saved) {
+                  capabilities = read();
+                } else {
+                  draft = previous;
+                  legacyHigh = previousHigh;
+                }
+              });
+            }
+
+            return PopScope(
+              canPop: !saving,
+              child: WorkstationFormDialog(
+                title: '打印机参数',
+                canClose: !saving,
+                content: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(name),
+                    if (data?['driverName'] case final String driver)
+                      Text(driver),
+                    const SizedBox(height: 12),
+                    const Text('照片纸型：4 × 6 英寸'),
+                    if (loading)
+                      const Text('正在读取驱动能力…')
+                    else if (snapshot.hasError)
+                      Text('读取驱动能力失败：${appErrorMessage(snapshot.error!)}')
+                    else ...[
+                      if (invalid)
+                        Text('已选参数无法应用：$optionError')
+                      else
+                        Text('当前作业画布：$dpiX × $dpiY DPI'),
+                      const Text('送打位图按作业画布生成。'),
+                      if ((data?['ticketError'] as String?)?.isNotEmpty == true)
+                        const Text('部分厂商参数由系统打印首选项管理。'),
+                      if (invalid)
+                        TextButton(
+                          onPressed: saving ? null : () => change({}, false),
+                          child: const Text('恢复全部跟随驱动'),
+                        ),
+                      for (final field in fields.entries) ...[
+                        const SizedBox(height: 12),
+                        _windowsPhotoOption(
+                          key: field.key,
+                          label: field.value,
+                          available: supported[field.key] as List? ?? const [],
+                          selected:
+                              field.key == 'quality' &&
+                                  legacyHigh &&
+                                  !draft.containsKey('quality')
+                              ? 'legacy'
+                              : draft[field.key],
+                          defaultValue: switch (field.key) {
+                            'media' => data?['defaultMedia'] as String?,
+                            'quality' => _windowsQualityLabel(
+                              data?['defaultQuality'] as String? ?? '',
+                            ),
+                            _ =>
+                              (data?['defaultResolution'] as String?)
+                                  ?.replaceAll(' x ', ' × '),
+                          },
+                          onChanged: saving
+                              ? null
+                              : (value) {
+                                  if (value == 'legacy' ||
+                                      (value == (draft[field.key] ?? '') &&
+                                          !(field.key == 'quality' &&
+                                              legacyHigh))) {
+                                    return;
+                                  }
+                                  final next = {...draft};
+                                  if (value.isEmpty) {
+                                    next.remove(field.key);
+                                  } else {
+                                    next[field.key] = value;
+                                  }
+                                  unawaited(
+                                    change(
+                                      next,
+                                      field.key == 'quality'
+                                          ? false
+                                          : legacyHigh,
+                                    ),
+                                  );
+                                },
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      const Text('双向打印在系统打印首选项中设置。'),
+                    ],
+                  ],
+                ),
+                actions: [
+                  OutlinedButton(
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            await openPrinterPreferences(name);
+                            if (context.mounted) {
+                              final updated = read();
+                              setDialogState(() {
+                                capabilities = updated;
+                              });
+                            }
+                          },
+                    child: const Text('打开系统打印首选项'),
+                  ),
+                  FilledButton(
+                    onPressed:
+                        saving ||
+                            (adding &&
+                                (loading || invalid || snapshot.hasError))
+                        ? null
+                        : () {
+                            if (adding && printer == name) {
+                              setState(() {
+                                windowsPhotoOptions = draft;
+                                highPrintQuality = legacyHigh;
+                              });
+                            }
+                            Navigator.of(dialogContext).pop();
+                          },
+                    child: Text(
+                      saving
+                          ? '正在保存…'
+                          : adding
+                          ? '应用到打印设置'
+                          : '完成',
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  String _windowsQualityLabel(String id) => switch (id) {
+    'Draft' => '草稿',
+    'Normal' || 'Standard' => '标准',
+    'High' || 'HighQuality' => '高画质',
+    'AdvancedSetting' => '高级设置',
+    _ => id,
+  };
+
+  Widget _windowsPhotoOption({
+    required String key,
+    required String label,
+    required List<dynamic> available,
+    required String? selected,
+    required String? defaultValue,
+    required ValueChanged<String>? onChanged,
+  }) {
+    final choices = <String, String>{
+      '': defaultValue?.isNotEmpty == true ? '跟随驱动（$defaultValue）' : '跟随驱动',
+      for (final option in available.cast<Map>())
+        option['id'] as String: key == 'quality'
+            ? _windowsQualityLabel(option['id'] as String)
+            : (option['label'] as String).replaceAll(' x ', ' × '),
+      if (selected == 'legacy') 'legacy': '旧版高画质请求',
+    };
+    if (choices.length == 1 && selected == null) {
+      return Text('$label · ${choices['']}');
+    }
+    final invalid = selected != null && !choices.containsKey(selected);
+    return DropdownField<String>(
+      key: ValueKey('windows-photo-$key'),
+      label: label,
+      placeholder: '跟随驱动',
+      value: invalid ? null : selected ?? '',
+      options: choices.keys.toList(),
+      labelFor: (value) => choices[value]!,
+      errorText: invalid ? '请重选驱动支持的参数' : null,
+      onChanged: onChanged,
+    );
+  }
+
+  void openPhotoParameters(String name) {
+    if (Platform.isWindows) {
+      unawaited(openWindowsPhotoParameters(name));
+    } else if (Platform.isMacOS) {
+      unawaited(openMacPhotoParameters(name));
+    } else {
+      unawaited(openPrinterPreferences(name));
+    }
+  }
+
   Widget _macPhotoOption(
     String key,
     String label,
@@ -595,7 +826,6 @@ class _SettingsPanelState extends State<SettingsPanel> {
   Future<void> openPrinterPreferences(String name) async {
     try {
       await widget.bridge.openPrinterPreferences(name);
-      if (mounted && printer == name) setState(refreshPhotoResolution);
     } catch (error) {
       if (!mounted) return;
       await showAppMessage(
@@ -618,7 +848,6 @@ class _SettingsPanelState extends State<SettingsPanel> {
       addingPrinter = false;
       printer = null;
       printerStatus = null;
-      photoResolution = null;
       resetResolution();
       if (devices.isNotEmpty) selectPrinter(devices.first['printer'] as String);
     });
@@ -898,7 +1127,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                         Padding(
                           padding: const EdgeInsets.only(top: 12),
                           child: Text(
-                            Platform.isMacOS
+                            autoSaveSettings
                                 ? '旧设置使用了多台打印机，请选择一台。'
                                 : '旧设置使用了多台打印机，请选择一台并保存。',
                           ),
@@ -942,11 +1171,19 @@ class _SettingsPanelState extends State<SettingsPanel> {
                               children: [
                                 if (Platform.isWindows)
                                   IconButton(
-                                    tooltip: '系统打印首选项 · ${device['printer']}',
+                                    tooltip: '打印机参数 · ${device['printer']}',
                                     icon: const Icon(Icons.settings_outlined),
-                                    onPressed: () => openPrinterPreferences(
-                                      device['printer'] as String,
-                                    ),
+                                    onPressed: widget.bridge.busy
+                                        ? null
+                                        : () {
+                                            final name =
+                                                device['printer'] as String;
+                                            setState(() {
+                                              addingPrinter = false;
+                                              selectPrinter(name);
+                                            });
+                                            openPhotoParameters(name);
+                                          },
                                   ),
                                 IconButton(
                                   tooltip: '移出工作台 · ${device['printer']}',
@@ -972,7 +1209,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                                   printerStatus = null;
                                   pickupLocation.clear();
                                   dpi?.text = '300';
-                                  photoResolution = null;
+                                  windowsPhotoOptions = null;
                                   resetResolution();
                                   dispatchEnabled = true;
                                 }),
@@ -1000,9 +1237,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                         onChanged: choosePrinter,
                         onOpenPreferences: widget.bridge.busy || printer == null
                             ? null
-                            : () => Platform.isMacOS
-                                  ? openMacPhotoParameters(printer!)
-                                  : openPrinterPreferences(printer!),
+                            : () => openPhotoParameters(printer!),
                       ),
                       if (Platform.isMacOS && printer != null) ...[
                         _macResolutionReadout(),
@@ -1044,8 +1279,8 @@ class _SettingsPanelState extends State<SettingsPanel> {
                           children: [
                             TextFormField(
                               controller: pickupLocation,
-                              readOnly: Platform.isMacOS && !addingPrinter,
-                              onTap: Platform.isMacOS && !addingPrinter
+                              readOnly: autoSaveSettings && !addingPrinter,
+                              onTap: autoSaveSettings && !addingPrinter
                                   ? editPrinterLocation
                                   : null,
                               enabled: !widget.bridge.busy && printer != null,
@@ -1055,7 +1290,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                               ),
                               validator: (value) =>
                                   (addingPrinter ||
-                                          (!Platform.isMacOS &&
+                                          (!autoSaveSettings &&
                                               widget
                                                       .bridge
                                                       .config['photoPrinters']
@@ -1119,50 +1354,15 @@ class _SettingsPanelState extends State<SettingsPanel> {
                           '默认 300 DPI。驱动决定实际输出分辨率。',
                           style: TextStyle(color: muted),
                         ),
-                      if (Platform.isWindows) ...[
-                        if (photoResolution != null)
-                          FutureBuilder<(int, int)>(
-                            future: photoResolution,
-                            builder: (context, snapshot) {
-                              final status = switch (snapshot) {
-                                AsyncSnapshot(
-                                  connectionState: ConnectionState.waiting,
-                                ) =>
-                                  '读取中…',
-                                AsyncSnapshot(data: (final x, final y)) =>
-                                  '$x × $y DPI',
-                                _ => '读取失败，请读取打印机状态后重试',
-                              };
-                              return Text(
-                                '当前驱动分辨率（6 寸照片）：$status',
-                                style: const TextStyle(color: muted),
-                              );
-                            },
-                          ),
-                      ],
-                      if (Platform.isWindows)
-                        SwitchListTile(
-                          key: const ValueKey('print-high-quality'),
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('高画质'),
-                          subtitle: const Text('送打时请求驱动的高画质档。相纸和双向打印在系统首选项设置。'),
-                          value: highPrintQuality,
-                          onChanged: widget.bridge.busy || printer == null
-                              ? null
-                              : (value) => setState(() {
-                                  highPrintQuality = value;
-                                  refreshPhotoResolution();
-                                }),
-                        ),
                       const SizedBox(height: 12),
-                      if (!Platform.isMacOS || addingPrinter)
+                      if (!autoSaveSettings || addingPrinter)
                         Align(
                           alignment: Alignment.centerLeft,
                           child: FilledButton(
                             onPressed: widget.bridge.busy || printer == null
                                 ? null
                                 : savePrintSettings,
-                            child: Text(Platform.isMacOS ? '添加此打印机' : '保存打印设置'),
+                            child: Text(autoSaveSettings ? '添加此打印机' : '保存打印设置'),
                           ),
                         ),
                       const SizedBox(height: 24),
@@ -1295,7 +1495,9 @@ class _PrinterDropdown extends StatelessWidget {
       ),
       const SizedBox(width: 4),
       IconButton(
-        tooltip: Platform.isMacOS ? '打印机参数' : '打开系统打印偏好设置',
+        tooltip: Platform.isMacOS || Platform.isWindows
+            ? '打印机参数'
+            : '打开系统打印偏好设置',
         onPressed: onOpenPreferences,
         icon: const Icon(Icons.settings_outlined, size: 18),
       ),

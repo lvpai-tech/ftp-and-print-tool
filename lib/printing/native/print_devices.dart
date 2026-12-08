@@ -205,6 +205,33 @@ class NativePrintDevices {
     );
   }
 
+  static List<String> _windowsPhotoArguments(Object? options) {
+    final values = options as Map<String, String>? ?? const {};
+    return [
+      values['media'] ?? '',
+      values['quality'] ?? '',
+      values['resolution'] ?? '',
+    ];
+  }
+
+  Future<PrintJson> windowsPhotoSettings(
+    String printer,
+    bool legacyHigh,
+    Map<String, String>? options, {
+    bool validateOnly = false,
+  }) async {
+    if (!Platform.isWindows) throw StateError('当前平台不支持 Windows 打印机参数');
+    return printObject(
+      await win.windowsPrint(
+        validateOnly
+            ? win.WindowsPrintOperation.photoValidate
+            : win.WindowsPrintOperation.photoSettings,
+        [printer, legacyHigh ? '1' : '0', ..._windowsPhotoArguments(options)],
+      ),
+      'Windows 未返回照片打印参数',
+    );
+  }
+
   Future<bool> photoQueueReady(PrintJson config, String printer) async {
     final raw = await probe(config, printer);
     if (describe(raw)['status'] != 'ready') return false;
@@ -282,6 +309,7 @@ class NativePrintDevices {
           name,
           '1',
           config['highPrintQuality'] == true ? '1' : '0',
+          ..._windowsPhotoArguments(config['windowsPhotoOptions']),
         ]),
         'Win32 未返回系统作业编号',
       );
