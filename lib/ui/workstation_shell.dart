@@ -37,6 +37,7 @@ class WorkstationShell extends StatefulWidget {
 class _WorkstationShellState extends State<WorkstationShell> {
   late WorkModule? _module = widget.initialModule;
   bool _openedPickupCards = false;
+  bool _uploadDetailOpen = false;
 
   String get _uploadStatus {
     final session = widget.session;
@@ -64,10 +65,16 @@ class _WorkstationShellState extends State<WorkstationShell> {
   void _open(WorkModule module) {
     FocusScope.of(context).unfocus();
     setState(() {
+      if (module != WorkModule.upload) _uploadDetailOpen = false;
       _module = module;
       if (module == WorkModule.pickupCards) _openedPickupCards = true;
     });
   }
+
+  void _showHome() => setState(() {
+    _module = null;
+    _uploadDetailOpen = false;
+  });
 
   Future<void> _accountAction(
     String action,
@@ -243,8 +250,10 @@ class _WorkstationShellState extends State<WorkstationShell> {
       listenable: Listenable.merge([session, session.printBridge]),
       builder: (context, _) {
         final module = _module;
+        final scenic = session.scenic;
         final width = MediaQuery.sizeOf(context).width;
         final home = module == null;
+        final uploadList = module == WorkModule.upload && !_uploadDetailOpen;
         final headerInset = home && width >= workstationWideWidth ? 40.0 : 16.0;
         return Stack(
           fit: StackFit.expand,
@@ -266,7 +275,7 @@ class _WorkstationShellState extends State<WorkstationShell> {
                           : IconButton(
                               tooltip: '返回工作台',
                               icon: const Icon(Icons.arrow_back),
-                              onPressed: () => setState(() => _module = null),
+                              onPressed: _showHome,
                             ),
                       title: Text(
                         module?.label ?? appBrandName,
@@ -279,13 +288,12 @@ class _WorkstationShellState extends State<WorkstationShell> {
                         ),
                       ),
                       actions: [
-                        if (!home)
+                        if (uploadList || module == WorkModule.pickupCards)
                           UpdateButton(
                             key: const ValueKey('workstation-update'),
                             session: session,
                           ),
-                        if (session.scenic case final scenic?
-                            when home || module == WorkModule.upload)
+                        if (scenic != null && (home || uploadList))
                           _scenicButton(scenic, width),
                         if (session.identity case final identity?
                             when home && widget.onLogout != null)
@@ -348,6 +356,8 @@ class _WorkstationShellState extends State<WorkstationShell> {
                             onActiveChanged: session.setTransferActive,
                             onUploadingChanged: session.setTransferUploading,
                             onConfiguredChanged: session.setTransferConfigured,
+                            onStationDetailChanged: (open) =>
+                                setState(() => _uploadDetailOpen = open),
                             session: session,
                           ),
                           Workstation(
@@ -358,7 +368,10 @@ class _WorkstationShellState extends State<WorkstationShell> {
                                 !session.workspaceLocked &&
                                 !session.closingWorkspace,
                             session: session,
-                            onBack: () => setState(() => _module = null),
+                            onBack: _showHome,
+                            locationHeaderAction: scenic == null
+                                ? null
+                                : _scenicButton(scenic, width),
                           ),
                           if (_openedPickupCards &&
                               session.scenic != null &&
