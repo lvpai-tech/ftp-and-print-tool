@@ -68,9 +68,13 @@ test('Mac 纸型验证失败直接回写失败，提交异常仍保留待核对�
   });
   const script = path.join(directory, 'print-image-mac.sh');
   function configForExit(code) {
-    return makeConfig(origin, directory, script, { command: [process.execPath, '-e',
-      `if (process.env.LVPAI_PRINT_NODE !== process.execPath) process.exit(3);
-       console.error('无法选择 4×6'); process.exit(${code});`, script] });
+    return makeConfig(origin, directory, script, {
+      command: [process.execPath, '-e',
+        `if (process.env.LVPAI_PRINT_NODE !== process.execPath) process.exit(3);
+         console.error('无法选择 4×6'); process.exit(${code});`, script],
+      statusCommand: [process.execPath, '-e',
+        'console.log(JSON.stringify({ printerStatus: "Normal", jobs: [] }))'],
+    });
   }
   const job = { id: '102', attempt: 1,
     items: [{ kind: 'ORIGINAL', fileUrl: '/print-agents/jobs/102/files/PHOTO/1', copies: 1 }] };

@@ -192,8 +192,25 @@ async function serve({ input = process.stdin, send, configPath, root, workstatio
       return { ...status, capabilities: await callWindowsPrinter(['capabilities', printer]) };
     }
     if (method === 'printerPreferences') {
-      if (process.platform !== 'win32') throw new Error('请在系统打印设置中调整打印机偏好');
       const printer = String(args[0] || '');
+      if (process.platform === 'darwin') {
+        const urls = [
+          'x-apple.systempreferences:com.apple.Print-Scan-Settings.extension',
+          'x-apple.systempreferences:com.apple.preference.printfax',
+        ];
+        let lastError;
+        for (const url of urls) {
+          try {
+            await execute('open', [url]);
+            return { opened: true, printer };
+          } catch (error) {
+            lastError = error;
+          }
+        }
+        const detail = lastError.stderr?.trim() || lastError.message;
+        throw new Error(`无法打开系统打印机设置：${detail}`);
+      }
+      if (process.platform !== 'win32') throw new Error('请在系统打印设置中调整打印机偏好');
       if (!(await listPrinters()).includes(printer)) throw new Error('打印机未安装');
       const child = require('node:child_process').spawn('rundll32.exe',
         ['printui.dll,PrintUIEntry', '/e', '/n', printer], { windowsHide: false, stdio: 'ignore' });

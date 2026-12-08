@@ -134,6 +134,13 @@ void main() {
       'defaultResolution': '360 x 360',
       'resolutions': ['720 x 720'],
       'high': true,
+      'driverName': 'EPSON L8050 Series',
+      'photoOptions': {
+        'media': ['13'],
+        'quality': ['5'],
+        'bidirectional': ['0', '1'],
+        'resolution': ['720 x 720'],
+      },
       'epsonPhotoPreset': true,
     });
     expect(
@@ -175,6 +182,29 @@ void main() {
       47,
     );
     final photoJob = utf8.decode(requests.last.$2, allowMalformed: true);
+    expect(
+      await cups.submit(
+        'cards',
+        file,
+        '自定义参数',
+        media: 'na_index-4x6_4x6in',
+        format: 'image/jpeg',
+        orientation: 3,
+        photoOptions: {
+          'media': '13',
+          'bidirectional': '0',
+          'resolution': '720 x 720',
+        },
+        epsonDriver: true,
+      ),
+      47,
+    );
+    final custom = utf8.decode(requests.last.$2, allowMalformed: true);
+    expect(custom, contains('EPIJ_Medi\u0000\u000213'));
+    expect(custom, contains('EPIJ_OPT_Bi_D\u0000\u00010'));
+    expect(custom, contains('Resolution\u0000\u000a720x720dpi'));
+    expect(custom, contains('printer-resolution'));
+    expect(custom, isNot(contains('print-quality')));
     expect(photoJob, isNot(contains('printer-resolution')));
     expect(photoJob, contains('print-scaling\u0000\u0003fit'));
     for (final option in [

@@ -225,12 +225,27 @@ class NativePrintDevices {
     if (Platform.isMacOS) {
       final String media;
       final (String format, int orientation) photo;
-      final epsonPreset = config['epsonPhotoPreset'] == true;
+      final options = Map<String, String>.from(
+        config['macPhotoOptions'] as Map? ?? const {},
+      );
+      final epsonPreset =
+          config['macPhotoOptions'] == null &&
+          config['epsonPhotoPreset'] == true;
+      var epsonDriver = false;
       try {
-        if (epsonPreset) {
+        if (epsonPreset || options.isNotEmpty) {
           final capabilities = await cups.photoCapabilities(printer);
-          if (capabilities['epsonPhotoPreset'] != true) {
+          epsonDriver = capabilities['driverName'] == 'EPSON L8050 Series';
+          if (epsonPreset && capabilities['epsonPhotoPreset'] != true) {
             throw StateError('当前驱动不支持 Epson 高光泽相纸预设，请检查驱动或关闭预设');
+          }
+          final supported = capabilities['photoOptions'] as Map;
+          if (options.entries.any(
+            (entry) => !(supported[entry.key] as List? ?? const []).contains(
+              entry.value,
+            ),
+          )) {
+            throw StateError('当前队列不支持已保存的照片参数，请在打印设置中重新选择');
           }
         }
         media = await cups.media(printer);
@@ -248,6 +263,8 @@ class NativePrintDevices {
           format: photo.$1,
           orientation: photo.$2,
           epsonPhotoPreset: epsonPreset,
+          photoOptions: options,
+          epsonDriver: epsonDriver,
         );
       } on CupsPrintRejected catch (error) {
         throw PrintSubmissionError(error.message, beforeSubmission: true);

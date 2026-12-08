@@ -65,7 +65,8 @@ extension _PrintExecution on NativePrintRuntime {
         'location': '',
         if (!Platform.isMacOS) 'printDpi': _config['printDpi'],
         'highPrintQuality': _config['highPrintQuality'],
-        'epsonPhotoPreset': _config['epsonPhotoPreset'],
+        'epsonPhotoPreset': false,
+        'macPhotoOptions': null,
       };
 
   bool _uncertain(String printer, [String? except]) =>

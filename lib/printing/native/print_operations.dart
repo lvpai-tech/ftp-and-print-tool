@@ -24,6 +24,7 @@ extension _PrintOperations on NativePrintRuntime {
             if (!Platform.isMacOS) 'printDpi': _config['printDpi'],
             'highPrintQuality': _config['highPrintQuality'],
             'epsonPhotoPreset': _config['epsonPhotoPreset'],
+            'macPhotoOptions': _config['macPhotoOptions'],
           },
       ];
 
@@ -549,6 +550,7 @@ extension _PrintOperations on NativePrintRuntime {
       if (configured == null) ...{
         'highPrintQuality': false,
         'epsonPhotoPreset': false,
+        'macPhotoOptions': null,
       } else if (!configured.any((row) => row['printer'] == next))
         'photoPrinters': [
           ...configured,

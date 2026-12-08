@@ -42,6 +42,7 @@ class _CosTestClient implements HttpClient {
 class TestPrinter extends NativePrintDevices {
   final submitted = <String>[];
   final submittedKinds = <String>[];
+  final submittedMacOptions = <Object?>[];
   final jobs = <String, PrintJson>{};
   final blocking = <String, Completer<void>>{};
   final states = <String, String>{};
@@ -91,6 +92,7 @@ class TestPrinter extends NativePrintDevices {
     expect(await file.exists(), isTrue);
     submitted.add(printer);
     submittedKinds.add(sheet['kind'] as String);
+    submittedMacOptions.add(config['macPhotoOptions']);
     final id = submitted.length;
     final interrupted = id == stopAtSubmission;
     jobs[printer] = {
@@ -493,6 +495,29 @@ void main() {
     expect(device.submittedKinds, ['COVER', 'COVER', 'ORIGINAL', 'ORIGINAL']);
     expect(backend.reported.single['status'], 'PRINTED');
     expect(backend.reported.single['completedSheets'], 3);
+  }, skip: !Platform.isMacOS);
+
+  test('Mac 自定义照片参数只应用于已保存的队列', () async {
+    await start();
+    final settings =
+        (await runtime.call('snapshot', []))['config'] as PrintJson;
+    final queues = (settings['photoPrinters'] as List).cast<PrintJson>();
+    const options = {'quality': '5', 'resolution': '720 x 720'};
+    await runtime.call('saveConfig', [
+      {
+        'photoPrinters': [
+          {...queues.first, 'macPhotoOptions': options},
+          queues.last,
+        ],
+      },
+    ]);
+    final preview = await runtime.call('previewJob', ['1']) as PrintJson;
+    final item = (preview['items'] as List).single;
+    await runtime.call('trialPrintItem', [item]);
+    await runtime.call('switchTrialPrinter', ['A', 'B']);
+    await runtime.call('trialPrintItem', [item]);
+    expect(device.submitted, ['A', 'B']);
+    expect(device.submittedMacOptions, [options, null]);
   }, skip: !Platform.isMacOS);
 
   test('预览提前读取当前试印原图，点击后复用下载中的请求', () async {

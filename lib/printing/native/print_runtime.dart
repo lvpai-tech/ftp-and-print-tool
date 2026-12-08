@@ -581,6 +581,25 @@ class NativePrintRuntime {
     return value;
   }
 
+  Map<String, String>? _macPhotoOptions(Object? value) {
+    if (value == null) return null;
+    final options = printObject(value, 'Mac 照片参数无效');
+    final labels = {
+      'media': RegExp(r'^(0|13)$'),
+      'quality': RegExp(r'^[45]$'),
+      'bidirectional': RegExp(r'^[01]$'),
+      'resolution': RegExp(r'^[1-9][0-9]{0,4} x [1-9][0-9]{0,4}$'),
+    };
+    if (options.entries.any(
+      (entry) =>
+          entry.value is! String ||
+          labels[entry.key]?.hasMatch(entry.value as String) != true,
+    )) {
+      throw StateError('Mac 照片参数无效');
+    }
+    return Map<String, String>.from(options);
+  }
+
   PrintJson _settings(PrintJson raw) {
     final skip =
         raw['skipPrint'] ??
@@ -629,8 +648,10 @@ class NativePrintRuntime {
               row['printDpi'] ?? (Platform.isWindows ? 300 : null),
             ),
           'highPrintQuality': row['highPrintQuality'],
-          if (row.containsKey('epsonPhotoPreset'))
+          if (Platform.isMacOS || row.containsKey('epsonPhotoPreset'))
             'epsonPhotoPreset': row['epsonPhotoPreset'] ?? false,
+          if (Platform.isMacOS)
+            'macPhotoOptions': _macPhotoOptions(row['macPhotoOptions']),
           'autoPrint': row['autoPrint'],
         });
       }
@@ -664,6 +685,9 @@ class NativePrintRuntime {
       'epsonPhotoPreset': primary == null
           ? epsonPhotoPreset
           : primary['epsonPhotoPreset'] == true,
+      'macPhotoOptions': ?_macPhotoOptions(
+        primary == null ? raw['macPhotoOptions'] : primary['macPhotoOptions'],
+      ),
       'autoPrintMs': positive('autoPrintMs', 300000),
       'listRefreshMs': positive('listRefreshMs', 30000),
       'resultRetries': positive('resultRetries', 5),
@@ -892,11 +916,17 @@ class NativePrintRuntime {
         if (!Platform.isMacOS) 'printDpi',
         'highPrintQuality',
         'epsonPhotoPreset',
+        'macPhotoOptions',
         'photoPrinters',
       ])
         if (patch.containsKey(key)) key: patch[key],
     };
     final values = {..._raw, ...changes};
+    if (changes.containsKey('printer') &&
+        changes['printer'] != _printer &&
+        !changes.containsKey('macPhotoOptions')) {
+      values.remove('macPhotoOptions');
+    }
     if (patch['useSystemPrinting'] == true) {
       if (_auto) throw StateError('请先关闭自动打印');
       values.remove('command');

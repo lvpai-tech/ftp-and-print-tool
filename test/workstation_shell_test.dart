@@ -81,6 +81,16 @@ class WorkstationBridge extends ControlledBridge {
           'defaultResolution': queueDefaultResolution,
         'resolutions': ['360 x 360', '1440 x 1440', '720 x 720', '1200 x 600'],
         'epsonPhotoPreset': printerDriver == 'EPSON L8050 Series',
+        'photoOptions': {
+          'media': [
+            if (printerDriver == 'EPSON L8050 Series') ...['0', '13'],
+          ],
+          'quality': ['4', '5'],
+          'bidirectional': [
+            if (printerDriver == 'EPSON L8050 Series') ...['0', '1'],
+          ],
+          'resolution': ['360 x 360', '720 x 720'],
+        },
       };
     }
     if (method == 'photoPrinterResolution') {
@@ -500,9 +510,12 @@ void main() {
       if (Platform.isMacOS) {
         expect(field, findsNothing);
         expect(find.text('使用最高 DPI'), findsNothing);
+        expect(save, findsNothing);
+        expect(bridge.calls, isNot(contains('saveConfig')));
         expect(find.textContaining('队列默认分辨率：360 × 360 DPI'), findsOneWidget);
         expect(find.textContaining('队列支持的分辨率：'), findsOneWidget);
         expect(find.textContaining('分辨率（IPP 读回）'), findsNothing);
+        return;
       }
       if (Platform.isWindows) {
         final highQuality = keyed('print-high-quality');
@@ -597,11 +610,75 @@ void main() {
     expect(guidance, findsNothing);
     expect(find.text('无法读取系统打印机', findRichText: true), findsNothing);
 
-    final preferences = find.byTooltip('打开系统打印偏好设置');
+    final preferences = find.byTooltip('打印机参数');
     await tester.ensureVisible(preferences);
     await tester.tap(preferences);
     await tester.pumpAndSettle();
+    expect(find.text('打印机参数'), findsOneWidget);
+    expect(keyed('mac-photo-media'), findsNothing);
+    await tester.tap(find.text('打开系统打印偏好'));
+    await tester.pumpAndSettle();
     expect(bridge.arguments['printerPreferences'], [WorkstationBridge.printer]);
+  }, skip: !Platform.isMacOS);
+
+  testWidgets('窄窗通过 Mac 参数面板独立设置相纸与 DPI 并随队列保存', (tester) async {
+    tester.view.physicalSize = const Size(420, 620);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = WorkstationBridge();
+    await tester.pumpWidget(PhotoFtpApp(session: WorkstationSession(bridge)));
+    await tester.pumpAndSettle();
+    await open(tester, 'open-print');
+    await open(tester, 'print-settings-button');
+
+    final parameters = find.byTooltip('打印机参数');
+    await tester.ensureVisible(parameters);
+    await tester.tap(parameters);
+    await tester.pumpAndSettle();
+    expect(find.text('照片纸型：4 × 6 英寸'), findsOneWidget);
+    expect(find.text('队列默认分辨率：360 × 360 DPI'), findsWidgets);
+    Future<void> select(String field, String option) async {
+      final trigger = find.descendant(
+        of: keyed('mac-photo-$field'),
+        matching: find.byType(OutlinedButton),
+      );
+      await tester.ensureVisible(trigger);
+      await tester.tap(trigger);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(option).hitTestable().last);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.tap(find.byTooltip('关闭弹窗'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(parameters);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<DropdownField<String>>(keyed('mac-photo-media')).value,
+      '',
+    );
+    await select('media', 'Epson Premium Glossy');
+    expect(bridge.arguments['saveConfig'], [
+      {
+        'printer': WorkstationBridge.printer,
+        'epsonPhotoPreset': false,
+        'macPhotoOptions': {'media': '13'},
+      },
+    ]);
+    await select('resolution', '720 × 720 DPI');
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+    expect(find.text('保存打印设置'), findsNothing);
+    expect(bridge.arguments['saveConfig'], [
+      {
+        'printer': WorkstationBridge.printer,
+        'epsonPhotoPreset': false,
+        'macPhotoOptions': {'media': '13', 'resolution': '720 x 720'},
+      },
+    ]);
+    expect(tester.takeException(), isNull);
   }, skip: !Platform.isMacOS);
 
   testWidgets('窄窗可搜索并保存唯一打印机，旧配置有多个队列时提示重选', (tester) async {
@@ -616,10 +693,22 @@ void main() {
     await open(tester, 'print-settings-button');
     final field = find.byType(DropdownField<String>);
     expect(field, findsOneWidget);
-    expect(find.byTooltip('打开系统打印偏好设置'), findsOneWidget);
-    expect(find.text('旧设置使用了多台打印机，请选择一台并保存。'), findsOneWidget);
+    expect(
+      find.byTooltip(Platform.isMacOS ? '打印机参数' : '打开系统打印偏好设置'),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        Platform.isMacOS ? '旧设置使用了多台打印机，请选择一台。' : '旧设置使用了多台打印机，请选择一台并保存。',
+      ),
+      findsOneWidget,
+    );
     final save = find.widgetWithText(FilledButton, '保存打印设置');
-    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    if (Platform.isMacOS) {
+      expect(save, findsNothing);
+    } else {
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    }
     final arrow = find.descendant(
       of: field,
       matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
@@ -659,7 +748,7 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(bridge.calls, isNot(contains('saveConfig')));
+    if (!Platform.isMacOS) expect(bridge.calls, isNot(contains('saveConfig')));
     if (Platform.isMacOS) {
       expect(bridge.arguments['photoPrinterCapabilities'], [
         WorkstationBridge.alternatePrinter,
@@ -675,9 +764,11 @@ void main() {
       await tester.ensureVisible(highQuality);
       expect(tester.widget<SwitchListTile>(highQuality).value, isTrue);
     }
-    await tester.ensureVisible(save);
-    await tester.tap(save);
-    await tester.pumpAndSettle();
+    if (!Platform.isMacOS) {
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+    }
     expect(bridge.arguments['saveConfig'], [
       {
         'printer': WorkstationBridge.alternatePrinter,
@@ -689,7 +780,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('窄窗添加第二台打印机并独立保存取片位置', (tester) async {
+  testWidgets('窄窗添加第二台打印机并独立保存打印机位置备注', (tester) async {
     tester.view.physicalSize = const Size(420, 780);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -713,10 +804,13 @@ void main() {
       find.text(WorkstationBridge.alternatePrinter).hitTestable(),
     );
     await tester.pumpAndSettle();
-    final location = find.widgetWithText(TextFormField, '取片位置');
+    final location = find.widgetWithText(TextFormField, '打印机位置备注');
     await tester.ensureVisible(location);
     await tester.enterText(location, '右侧出纸口');
-    final save = find.widgetWithText(FilledButton, '保存打印设置');
+    final save = find.widgetWithText(
+      FilledButton,
+      Platform.isMacOS ? '添加此打印机' : '保存打印设置',
+    );
     await tester.ensureVisible(save);
     await tester.tap(save);
     await tester.pumpAndSettle();
@@ -735,6 +829,29 @@ void main() {
     expect(devices.last['autoPrint'], isTrue);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('Mac 完成位置备注后自动保存', (tester) async {
+    final bridge = WorkstationBridge();
+    await tester.pumpWidget(PhotoFtpApp(session: WorkstationSession(bridge)));
+    await tester.pumpAndSettle();
+    await open(tester, 'open-print');
+    await open(tester, 'print-settings-button');
+    final location = find.widgetWithText(TextFormField, '打印机位置备注');
+    await tester.ensureVisible(location);
+    await tester.tap(location);
+    await tester.pumpAndSettle();
+    final editor = find.descendant(
+      of: find.byType(Dialog),
+      matching: find.byType(TextFormField),
+    );
+    await tester.enterText(editor, '前台左侧');
+    expect(bridge.calls, isNot(contains('saveConfig')));
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+    final patch = bridge.arguments['saveConfig']!.single as Map;
+    expect(patch['photoPrinters'].single['location'], '前台左侧');
+    expect(find.text('保存打印设置'), findsNothing);
+  }, skip: !Platform.isMacOS);
 
   testWidgets('两项任务可以同时显示运行并各自更新', (tester) async {
     final bridge = WorkstationBridge();

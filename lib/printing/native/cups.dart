@@ -210,17 +210,35 @@ class PrintCups {
       throw StateError('无法读取 CUPS 打印能力');
     }
     final high = attributes['print-quality-supported']?.contains(5) == true;
+    final driver = attributes['printer-make-and-model']?.firstOrNull;
+    final epson = driver == 'EPSON L8050 Series';
+    final media = attributes['media-type-supported'] ?? [];
+    final resolutions = attributes['printer-resolution-supported'] ?? [];
     return {
+      'photoOptions': {
+        'media': [
+          if (epson) ...['0', '13'].where(media.contains),
+        ],
+        'quality': [
+          for (final value in [4, 5])
+            if (attributes['print-quality-supported']?.contains(value) == true)
+              '$value',
+        ],
+        'bidirectional': [
+          if (epson) ...['0', '1'],
+        ],
+        'resolution': resolutions
+            .whereType<String>()
+            .where(RegExp(r'^\d+ x \d+$').hasMatch)
+            .toList(),
+      },
       if (attributes['printer-resolution-default']?.firstOrNull
           case final String resolution)
         'defaultResolution': resolution,
-      'resolutions': attributes['printer-resolution-supported'] ?? [],
+      'resolutions': resolutions,
       'high': high,
-      'epsonPhotoPreset':
-          high &&
-          attributes['printer-make-and-model']?.firstOrNull ==
-              'EPSON L8050 Series' &&
-          attributes['media-type-supported']?.contains('13') == true,
+      if (driver is String && driver.isNotEmpty) 'driverName': driver,
+      'epsonPhotoPreset': high && epson && media.contains('13'),
     };
   }
 
@@ -384,14 +402,29 @@ class PrintCups {
     required String format,
     int? orientation,
     bool epsonPhotoPreset = false,
+    Map<String, String> photoOptions = const {},
+    bool epsonDriver = false,
   }) async {
+    final quality = photoOptions['quality'];
+    final photoMedia = photoOptions['media'];
+    final bidirectional = photoOptions['bidirectional'];
+    final resolution = photoOptions['resolution'];
+    final dimensions = resolution?.split(' x ').map(int.parse).toList();
+    final ippResolution = dimensions == null
+        ? null
+        : (ByteData(9)
+                ..setInt32(0, dimensions[0])
+                ..setInt32(4, dimensions[1])
+                ..setUint8(8, 3))
+              .buffer
+              .asUint8List();
     final (status, groups) = await _call(
       2,
       printer,
       operationAttributes: [
         (0x42, 'job-name', [title]),
         (0x49, 'document-format', [format]),
-        if (orientation == null || epsonPhotoPreset)
+        if (orientation == null || epsonPhotoPreset || photoOptions.isNotEmpty)
           (0x22, 'ipp-attribute-fidelity', [true]),
       ],
       jobAttributes: [
@@ -409,6 +442,22 @@ class PrintCups {
           (0x42, 'EPIJ_Qual', ['306']),
           (0x42, 'EPIJ_OPT_Bi_D', ['1']),
         ],
+        if (quality != null) ...[
+          (0x23, 'print-quality', [int.parse(quality)]),
+          if (epsonDriver) ...[
+            (0x42, 'EPIJ_Mode', ['3']),
+            (0x42, 'EPIJ_Qual', [quality == '5' ? '306' : '303']),
+          ],
+        ],
+        if (photoMedia != null) ...[
+          (0x42, 'MediaType', [photoMedia]),
+          (0x42, 'EPIJ_Medi', [photoMedia]),
+        ],
+        if (bidirectional != null) (0x42, 'EPIJ_OPT_Bi_D', [bidirectional]),
+        if (ippResolution != null)
+          (0x32, 'printer-resolution', [ippResolution]),
+        if (dimensions != null && epsonDriver)
+          (0x42, 'Resolution', ['${dimensions[0]}x${dimensions[1]}dpi']),
       ],
       document: file,
     );
