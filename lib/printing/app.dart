@@ -422,11 +422,11 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     try {
       final result = await bridge.run(method, args);
       if (!mounted) return false;
-      if (result is Map && result['offlinePrinter'] is String) {
-        await showPrinterOffline(
+      if (result is Map && result['unreadyPrinter'] is String) {
+        await showPrinterNotReady(
           context,
           bridge: bridge,
-          printer: result['offlinePrinter'] as String,
+          printer: result['unreadyPrinter'] as String,
           message: result['message'] as String,
         );
         return false;

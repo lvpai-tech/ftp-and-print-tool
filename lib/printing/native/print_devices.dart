@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../pickup_cards/layout.dart';
 import 'cups.dart';
+import 'macos_pdf.dart';
 import 'print_api.dart';
 import 'windows_printing.dart' as win;
 
@@ -28,6 +29,7 @@ class NativePrintDevices {
     'Offline': '离线',
     'Error': '故障',
     'Paused': '已暂停',
+    'RejectingJobs': '拒收作业',
     'DoorOpen': '盖板打开',
     'NoToner': '缺墨',
     'OutputBinFull': '出纸托盘已满',
@@ -121,7 +123,10 @@ class NativePrintDevices {
           ? printers
           : printers.map((row) => row['Name'] as String).toList();
     }
-    if (Platform.isMacOS) return cups.list();
+    if (Platform.isMacOS) {
+      if (drivers) return cups.listDetailed();
+      return cups.list();
+    }
     throw StateError('当前平台不支持桌面打印');
   }
 
@@ -132,7 +137,13 @@ class NativePrintDevices {
   }
 
   Future<PrintJson> preferences(String printer) async {
-    if (!Platform.isWindows) throw StateError('请在系统打印设置中调整打印机偏好');
+    if (Platform.isMacOS) {
+      await openMacPrinterSettings();
+      return {'ok': true, 'printer': printer};
+    }
+    if (!Platform.isWindows) {
+      throw StateError('请在系统打印设置中调整打印机偏好');
+    }
     if (!(await list(false)).contains(printer)) throw StateError('打印机未安装');
     return printObject(
       await win.windowsPrint(win.WindowsPrintOperation.preferences, [printer]),
@@ -179,16 +190,26 @@ class NativePrintDevices {
         )) {
       throw StateError('打印机状态输出缺少 printerStatus 或 jobs');
     }
-    if (capabilities && Platform.isWindows) {
-      return {
-        ...status,
-        'capabilities': await win.windowsPrint(
-          win.WindowsPrintOperation.capabilities,
-          [printer],
-        ),
-      };
+    if (capabilities) {
+      return {...status, 'capabilities': await photoCapabilities(printer)};
     }
     return status;
+  }
+
+  Future<PrintJson> photoCapabilities(String printer) async {
+    if (Platform.isMacOS) return cups.photoCapabilities(printer);
+    if (!Platform.isWindows) throw StateError('当前平台不支持读取照片打印能力');
+    return printObject(
+      await win.windowsPrint(win.WindowsPrintOperation.capabilities, [printer]),
+      'Windows 未返回打印机能力',
+    );
+  }
+
+  Future<bool> photoQueueReady(PrintJson config, String printer) async {
+    final raw = await probe(config, printer);
+    if (describe(raw)['status'] != 'ready') return false;
+    if (Platform.isMacOS) await cups.media(printer);
+    return true;
   }
 
   Future<int?> submit(
@@ -204,7 +225,14 @@ class NativePrintDevices {
     if (Platform.isMacOS) {
       final String media;
       final (String format, int orientation) photo;
+      final epsonPreset = config['epsonPhotoPreset'] == true;
       try {
+        if (epsonPreset) {
+          final capabilities = await cups.photoCapabilities(printer);
+          if (capabilities['epsonPhotoPreset'] != true) {
+            throw StateError('当前驱动不支持 Epson 高光泽相纸预设，请检查驱动或关闭预设');
+          }
+        }
         media = await cups.media(printer);
         final filename = file.path;
         photo = await Isolate.run(() => _photoProperties(filename));
@@ -219,7 +247,7 @@ class NativePrintDevices {
           media: media,
           format: photo.$1,
           orientation: photo.$2,
-          dpi: config['printDpi'] as int,
+          epsonPhotoPreset: epsonPreset,
         );
       } on CupsPrintRejected catch (error) {
         throw PrintSubmissionError(error.message, beforeSubmission: true);
@@ -301,8 +329,11 @@ class NativePrintDevices {
   );
 
   Future<bool> checkPickupCardPaper(String printer, PickupPaper paper) async {
-    if (!Platform.isWindows) throw StateError('当前平台不支持读取 Windows 纸型');
     if (printer.isEmpty) throw StateError('请选择取片卡打印机');
+    if (Platform.isMacOS) {
+      return await cups.pickupMedia(printer, paper.width, paper.height) != null;
+    }
+    if (!Platform.isWindows) throw StateError('当前平台不支持读取取片卡纸型');
     final result = await _windowsPickup(
       win.WindowsPrintOperation.pickupCheck,
       printer,
@@ -370,7 +401,11 @@ class NativePrintDevices {
       return {'submitted': true, 'jobId': '$id'};
     }
     if (!Platform.isMacOS) throw StateError('当前平台不支持桌面打印');
+    if (!await Isolate.run(() => macPickupPdfMatches(filename, paper))) {
+      throw StateError('无法读取取片卡 PDF，或页面尺寸不是 ${paper.label}');
+    }
     final media = await cups.pickupMedia(printer, paper.width, paper.height);
+    if (media == null) throw StateError('所选打印机未提供 ${paper.label} 纸型');
     final int jobId;
     try {
       jobId = await cups.submit(
@@ -387,4 +422,24 @@ class NativePrintDevices {
     }
     return {'submitted': true, 'jobId': '$printer-$jobId'};
   }
+}
+
+const _macPrinterSettingsUrls = [
+  'x-apple.systempreferences:com.apple.Print-Scan-Settings.extension',
+  'x-apple.systempreferences:com.apple.preference.printfax',
+];
+
+Future<void> openMacPrinterSettings({
+  Future<ProcessResult> Function(String executable, List<String> arguments)?
+  run,
+}) async {
+  final launch = run ?? Process.run;
+  Object? detail;
+  for (final url in _macPrinterSettingsUrls) {
+    final result = await launch('open', [url]);
+    if (result.exitCode == 0) return;
+    final stderr = '${result.stderr}'.trim();
+    if (stderr.isNotEmpty) detail = stderr;
+  }
+  throw StateError(detail == null ? '无法打开系统打印机设置' : '无法打开系统打印机设置：$detail');
 }

@@ -21,8 +21,9 @@ extension _PrintOperations on NativePrintRuntime {
             'printer': _printer,
             'location': '',
             'autoPrint': true,
-            'printDpi': _config['printDpi'],
+            if (!Platform.isMacOS) 'printDpi': _config['printDpi'],
             'highPrintQuality': _config['highPrintQuality'],
+            'epsonPhotoPreset': _config['epsonPhotoPreset'],
           },
       ];
 
@@ -506,6 +507,60 @@ extension _PrintOperations on NativePrintRuntime {
       (_) => refresh(),
     );
     refresh();
+  }
+
+  Future<List<PrintJson>> _listReadyTrialPrinters(String previous) async {
+    if (previous != _printer) throw StateError('默认打印机已变更，请重新试印');
+    final config = _config;
+    final queues = (await devices.list(true)).whereType<Map>();
+    final ready = await Future.wait([
+      for (final queue in queues)
+        if (queue['Name'] case final String name when name != previous)
+          (() async {
+            try {
+              if (await devices.photoQueueReady(config, name)) {
+                return PrintJson.from(queue);
+              }
+            } catch (_) {
+              // A queue without usable status or photo paper cannot be offered.
+            }
+            return null;
+          })(),
+    ]);
+    if (_config != config || _locked || _closed) {
+      throw StateError('打印配置已变更，请重新试印');
+    }
+    return ready.nonNulls.toList();
+  }
+
+  Future<PrintJson> _switchTrialPrinter(String previous, String next) async {
+    _assertCanSwitch();
+    if (previous != _printer) throw StateError('默认打印机已变更，请重新试印');
+    if (next == previous ||
+        !(await devices.list(false)).contains(next) ||
+        !await devices.photoQueueReady(_config, next)) {
+      throw StateError('所选打印机已不可用，请重新检测');
+    }
+    if (_draining || _locked || _closed) throw StateError('工作台正在退出或已锁定');
+    final configured = _photoPrinters;
+    await _persist({
+      ..._raw,
+      'printer': next,
+      if (configured == null) ...{
+        'highPrintQuality': false,
+        'epsonPhotoPreset': false,
+      } else if (!configured.any((row) => row['printer'] == next))
+        'photoPrinters': [
+          ...configured,
+          {
+            'printer': next,
+            'location': '',
+            'highPrintQuality': false,
+            'autoPrint': false,
+          },
+        ],
+    });
+    return snapshot();
   }
 
   Future<PrintJson> _probe(String printer, {bool manual = false}) {

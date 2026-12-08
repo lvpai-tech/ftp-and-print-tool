@@ -152,6 +152,7 @@ void main() {
       );
       try {
         expect(await client.connect(), isTrue);
+        await client.setTransferType(TransferType.binary);
         final before = await client.listDirectoryContent();
         expect(before.any((e) => e.name == batch.id), isFalse);
         await work.uploadBatch(batch.id, profile);

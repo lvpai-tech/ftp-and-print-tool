@@ -249,12 +249,13 @@ class OfflineTrialBridge extends ControlledBridge {
   }
 
   Completer<Json>? trialResult;
+  String printer = 'Epson';
 
   void setStatus(String status) {
     snapshot['state'] = {
       ...state,
       'printerStates': <Json>[
-        {'printer': 'Epson', 'status': status},
+        {'printer': printer, 'status': status},
       ],
     };
     notifyListeners();
@@ -268,7 +269,7 @@ class OfflineTrialBridge extends ControlledBridge {
       if (pending != null) return pending.future;
       return printerStates.single['status'] == 'ready'
           ? {'skipped': false}
-          : {'offlinePrinter': 'Epson', 'message': '打印机未就绪：Epson（离线）'};
+          : {'unreadyPrinter': printer, 'message': '打印机未就绪：$printer（离线）'};
     }
     if (method == 'refreshPrinterStatus') {
       calls.add(method);
@@ -279,6 +280,25 @@ class OfflineTrialBridge extends ControlledBridge {
     if (method == 'readPrinterDiagnostics') {
       calls.add(method);
       return 'Epson · WSD · 离线';
+    }
+    if (method == 'listReadyTrialPrinters') {
+      calls.add(method);
+      arguments[method] = args;
+      return <Json>[
+        {
+          'Name': 'Epson_Backup',
+          'Description': '备用 Epson',
+          'DriverName': 'EPSON L8050 Series',
+          'Location': '右侧出纸口',
+        },
+      ];
+    }
+    if (method == 'switchTrialPrinter') {
+      calls.add(method);
+      arguments[method] = args;
+      printer = args[1] as String;
+      setStatus('ready');
+      return snapshot;
     }
     return super.call(method, args);
   }
@@ -563,6 +583,63 @@ void main() {
 
     pending.complete({'skipped': false});
     await tester.pumpAndSettle();
+    expect(find.textContaining('试打印命令已受理'), findsOneWidget);
+  });
+
+  testWidgetsWithThumbnailDownloads('窄窗离线试印可搜索并确认切换，关闭后才主动重新试印', (
+    tester,
+    _,
+  ) async {
+    tester.view.physicalSize = const Size(680, 520);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = OfflineTrialBridge();
+    addTearDown(bridge.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Workstation(bridge: bridge, embedded: true, onBack: () {}),
+      ),
+    );
+    await openCurrentPrintLocation(tester);
+    await tester.tap(find.byTooltip('查看照片'));
+    await tester.pumpAndSettle();
+    final trial = find.text('试打印当前张（实际出纸）');
+    await tester.tap(trial);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('切换打印机'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['listReadyTrialPrinters'], ['Epson']);
+    expect(find.text('重新检测'), findsOneWidget);
+    final confirm = find.widgetWithText(FilledButton, '确认切换');
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    await tester.tap(find.text('请选择已就绪的队列'));
+    await tester.pumpAndSettle();
+    final search = find.byWidgetPredicate(
+      (widget) => widget is TextField && widget.decoration?.hintText == '搜索打印机',
+    );
+    await tester.enterText(search, 'Backup');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Epson_Backup').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('备用 Epson · EPSON L8050 Series · 右侧出纸口'), findsOneWidget);
+    expect(bridge.calls, isNot(contains('switchTrialPrinter')));
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['switchTrialPrinter'], ['Epson', 'Epson_Backup']);
+    expect(
+      bridge.calls.where((method) => method == 'trialPrintItem'),
+      hasLength(1),
+    );
+    expect(find.textContaining('关闭后请重新试印'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    await tester.tap(trial);
+    await tester.pumpAndSettle();
+    expect(
+      bridge.calls.where((method) => method == 'trialPrintItem'),
+      hasLength(2),
+    );
     expect(find.textContaining('试打印命令已受理'), findsOneWidget);
   });
 

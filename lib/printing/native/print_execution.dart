@@ -63,8 +63,9 @@ extension _PrintExecution on NativePrintRuntime {
       {
         'printer': printer,
         'location': '',
-        'printDpi': _config['printDpi'],
+        if (!Platform.isMacOS) 'printDpi': _config['printDpi'],
         'highPrintQuality': _config['highPrintQuality'],
+        'epsonPhotoPreset': _config['epsonPhotoPreset'],
       };
 
   bool _uncertain(String printer, [String? except]) =>
@@ -113,9 +114,13 @@ extension _PrintExecution on NativePrintRuntime {
       };
     }
     if (faults.isNotEmpty) {
+      final flags = NativePrintDevices.flags(status['printerStatus']);
       throw _PrintNotReady(
         '打印机未就绪：$printer（${faults.join('、')}）',
-        offline: faults.contains('离线'),
+        offline: flags.contains('Offline'),
+        canSwitch: flags.any(
+          const {'Offline', 'Paused', 'RejectingJobs'}.contains,
+        ),
       );
     }
     final info = NativePrintDevices.describe(status);
@@ -236,9 +241,9 @@ extension _PrintExecution on NativePrintRuntime {
         'ignoredPaperOut': ignore,
       };
     } on _PrintNotReady catch (error) {
-      if (error.offline) {
-        outcome = '打印机离线';
-        return {'offlinePrinter': printer, 'message': error.message};
+      if (error.canSwitch) {
+        outcome = '打印机未就绪';
+        return {'unreadyPrinter': printer, 'message': error.message};
       }
       rethrow;
     } finally {
@@ -1137,8 +1142,13 @@ extension _PrintExecution on NativePrintRuntime {
 }
 
 class _PrintNotReady extends StateError {
-  _PrintNotReady(super.message, {required this.offline});
+  _PrintNotReady(
+    super.message, {
+    required this.offline,
+    required this.canSwitch,
+  });
   final bool offline;
+  final bool canSwitch;
 }
 
 final _previewFileRoute = RegExp(

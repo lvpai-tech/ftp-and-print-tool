@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lvpai_ftp_client/printing/native/cups.dart';
+import 'package:lvpai_ftp_client/printing/native/macos_pdf.dart';
+import 'package:lvpai_ftp_client/printing/pickup_cards/layout.dart';
 
 void main() {
   test('CUPS 枚举本机队列，通过 IPP 送打并读取真实响应的作业号', () async {
@@ -14,7 +16,11 @@ void main() {
     final file = await File('${scratch.path}/page.pdf')
         .writeAsString('%PDF-fixture');
     final requests = <(String, Uint8List)>[];
-    var rejected = false;
+    int? rejected;
+    var printerState = 3;
+    var reasons = 'none';
+    var accepting = true;
+    var reportJobResolution = true;
     server.listen((request) async {
       final bytes = BytesBuilder();
       await for (final chunk in request) {
@@ -24,7 +30,37 @@ void main() {
       requests.add((request.uri.path, data));
       final operation = ByteData.sublistView(data).getUint16(2);
       final reply = switch (operation) {
-        0x4002 => _reply(0, 4, 0x42, 'printer-name', utf8.encode('cards')),
+        0x4002 => _replyAttributes(0, 4, [
+          (0x42, 'printer-name', utf8.encode('cards')),
+          (0x41, 'printer-info', utf8.encode('取片卡队列')),
+          (0x41, 'printer-location', utf8.encode('前台')),
+          (0x41, 'printer-make-and-model', utf8.encode('EPSON L8050 Series')),
+        ]),
+        0x000b
+            when utf8
+                .decode(data, allowMalformed: true)
+                .contains('printer-resolution-supported') =>
+          _replyAttributes(0, 4, [
+            (0x41, 'printer-make-and-model', utf8.encode('EPSON L8050 Series')),
+            (0x44, 'media-type-supported', utf8.encode('13')),
+            (0x23, 'print-quality-supported', [0, 0, 0, 5]),
+            (
+              0x32,
+              'printer-resolution-default',
+              [0, 0, 1, 104, 0, 0, 1, 104, 3],
+            ),
+            (
+              0x32,
+              'printer-resolution-supported',
+              [0, 0, 2, 208, 0, 0, 2, 208, 3],
+            ),
+          ]),
+        0x000b when utf8.decode(data).contains('printer-state') =>
+          _replyAttributes(0, 4, [
+            (0x23, 'printer-state', [0, 0, 0, printerState]),
+            (0x44, 'printer-state-reasons', utf8.encode(reasons)),
+            (0x22, 'printer-is-accepting-jobs', [accepting ? 1 : 0]),
+          ]),
         0x000b => _reply(
           0,
           4,
@@ -32,8 +68,21 @@ void main() {
           'media-supported',
           utf8.encode('om_card_54x90mm'),
         ),
-        2 when rejected => _reply(0x040b, 2, 0x21, 'job-id', [0, 0, 0, 0]),
+        2 when rejected != null => _reply(rejected, 2, 0x21, 'job-id', [
+          0,
+          0,
+          0,
+          0,
+        ]),
         2 => _reply(0, 2, 0x21, 'job-id', [0, 0, 0, 47]),
+        10 => _replyAttributes(0, 1, []),
+        9 => _replyAttributes(0, 2, [
+          (0x21, 'job-id', [0, 0, 0, 47]),
+          (0x23, 'job-state', [0, 0, 0, 9]),
+          (0x44, 'job-state-reasons', utf8.encode('none')),
+          if (reportJobResolution)
+            (0x32, 'printer-resolution', [0, 0, 2, 208, 0, 0, 1, 104, 3]),
+        ]),
         _ => throw StateError('意外 IPP 操作 $operation'),
       };
       request.response.add(reply);
@@ -44,16 +93,26 @@ void main() {
           Socket.startConnect(server.address, server.port),
     );
     expect(await cups.list(), ['cards']);
+    expect(await cups.listDetailed(), [
+      {
+        'Name': 'cards',
+        'Description': '取片卡队列',
+        'Location': '前台',
+        'DriverName': 'EPSON L8050 Series',
+      },
+    ]);
     final media = await cups.pickupMedia('cards', 54, 90);
+    expect(media, 'om_card_54x90mm');
     Future<int> send() => cups.submit(
       'cards',
       file,
       '取片卡样张',
-      media: media,
+      media: media!,
       format: 'application/pdf',
     );
     expect(await send(), 47);
     expect(requests.map((request) => request.$1), [
+      '/',
       '/',
       '/printers/cards',
       '/printers/cards',
@@ -63,10 +122,125 @@ void main() {
     expect(submitted, contains('om_card_54x90mm'));
     expect(submitted, contains('取片卡样张'));
     expect(submitted, endsWith('%PDF-fixture'));
-    rejected = true;
+    expect(submitted, isNot(contains('EPIJ_Qual')));
+    expect(submitted, isNot(contains('printer-resolution')));
+    expect(submitted, isNot(contains('orientation-requested')));
+    expect(submitted, contains('print-scaling\u0000\u0004none'));
+    rejected = 0x040b;
     await expectLater(send(), throwsA(isA<CupsPrintRejected>()));
-    expect(requests, hasLength(4));
+    expect(requests, hasLength(5));
+    expect(await cups.pickupMedia('cards', 300, 300), isNull);
+    expect(await cups.photoCapabilities('cards'), {
+      'defaultResolution': '360 x 360',
+      'resolutions': ['720 x 720'],
+      'high': true,
+      'epsonPhotoPreset': true,
+    });
+    expect(
+      utf8.decode(requests.last.$2),
+      contains('printer-resolution-default'),
+    );
+    expect(
+      (await cups.probe('cards', 47))['jobs'].single['resolution'],
+      '720 x 360',
+    );
+    rejected = 0x0506;
+    await expectLater(
+      send(),
+      throwsA(
+        isA<CupsPrintRejected>().having(
+          (error) => error.message,
+          'message',
+          'CUPS 队列拒收作业',
+        ),
+      ),
+    );
+    rejected = null;
+    reportJobResolution = false;
+    expect((await cups.probe('cards', 47))['jobs'].single, {
+      'id': 47,
+      'documentName': '',
+      'status': 'Complete',
+    });
+    expect(
+      await cups.submit(
+        'cards',
+        file,
+        '照片样张',
+        media: 'na_index-4x6_4x6in',
+        format: 'image/jpeg',
+        orientation: 3,
+        epsonPhotoPreset: true,
+      ),
+      47,
+    );
+    final photoJob = utf8.decode(requests.last.$2, allowMalformed: true);
+    expect(photoJob, isNot(contains('printer-resolution')));
+    expect(photoJob, contains('print-scaling\u0000\u0003fit'));
+    for (final option in [
+      'print-quality\u0000\u0004\u0000\u0000\u0000\u0005',
+      'EPIJ_Medi\u0000\u000213',
+      'EPIJ_Qual\u0000\u0003306',
+      'EPIJ_OPT_Bi_D\u0000\u00011',
+    ]) {
+      expect(photoJob, contains(option));
+    }
+    for (final (state, reason, accepts, flags) in [
+      (3, 'offline-error', true, 'Offline'),
+      (5, 'paused', true, 'Paused'),
+      (3, 'none', false, 'RejectingJobs'),
+      (5, 'paused', false, 'Paused, RejectingJobs'),
+    ]) {
+      printerState = state;
+      reasons = reason;
+      accepting = accepts;
+      expect((await cups.probe('cards', null))['printerStatus'], flags);
+    }
   });
+
+  test('macOS 取片卡核对每一页的纸面和裁切尺寸', () async {
+    final scratch = await Directory.systemTemp.createTemp('lvpai-pickup-pdf-');
+    addTearDown(() => scratch.delete(recursive: true));
+    final path = '${scratch.path}/cards.pdf';
+    final file = File(path);
+    const card = '/MediaBox [0 0 226.772 340.157]';
+    await file.writeAsString(_pdf([card, card]));
+    expect(macPickupPdfMatches(path, PickupPaper.standard), isTrue);
+    expect(macPickupPdfMatches(path, PickupPaper.legacy), isFalse);
+    await file.writeAsString(_pdf([card, '/MediaBox [0 0 595 842]']));
+    expect(macPickupPdfMatches(path, PickupPaper.standard), isFalse);
+    await file.writeAsString(_pdf(['$card /CropBox [0 0 200 310]']));
+    expect(macPickupPdfMatches(path, PickupPaper.standard), isFalse);
+    await file.writeAsString(
+      _pdf(['/MediaBox [0 0 340.157 226.772] /Rotate 90']),
+    );
+    expect(macPickupPdfMatches(path, PickupPaper.standard), isTrue);
+  }, skip: !Platform.isMacOS);
+}
+
+String _pdf(List<String> pageAttributes) {
+  final pages = pageAttributes.indexed.map((entry) => '${entry.$1 + 3} 0 R');
+  final objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count ${pageAttributes.length} /Kids [${pages.join(' ')}] >>',
+    for (final attr in pageAttributes) '<< /Type /Page /Parent 2 0 R $attr >>',
+  ];
+  final pdf = StringBuffer('%PDF-1.4\n');
+  final offsets = <int>[];
+  for (final (index, object) in objects.indexed) {
+    offsets.add(pdf.length);
+    pdf.write('${index + 1} 0 obj\n$object\nendobj\n');
+  }
+  final xref = pdf.length;
+  pdf
+    ..writeln('xref\n0 ${objects.length + 1}\n0000000000 65535 f ')
+    ..writeAll(
+      offsets.map((value) => '${'$value'.padLeft(10, '0')} 00000 n \n'),
+    )
+    ..write(
+      'trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n',
+    );
+  return pdf.toString();
 }
 
 List<int> _reply(
@@ -75,22 +249,25 @@ List<int> _reply(
   int valueTag,
   String name,
   List<int> value,
-) => [
-  1,
-  1,
-  code >> 8,
-  code & 255,
-  0,
-  0,
-  0,
-  1,
-  group,
-  valueTag,
-  0,
-  name.length,
-  ...ascii.encode(name),
-  0,
-  value.length,
-  ...value,
-  3,
-];
+) => _replyAttributes(code, group, [(valueTag, name, value)]);
+
+List<int> _replyAttributes(
+  int code,
+  int group,
+  List<(int, String, List<int>)> attributes,
+) {
+  final bytes = BytesBuilder()
+    ..add([1, 1, code >> 8, code & 255, 0, 0, 0, 1, group]);
+  for (final (valueTag, name, value) in attributes) {
+    bytes
+      ..addByte(valueTag)
+      ..addByte(0)
+      ..addByte(name.length)
+      ..add(ascii.encode(name))
+      ..addByte(0)
+      ..addByte(value.length)
+      ..add(value);
+  }
+  bytes.addByte(3);
+  return bytes.takeBytes();
+}

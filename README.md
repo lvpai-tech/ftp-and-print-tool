@@ -67,11 +67,17 @@ Windows 和 macOS 工作台首页提供「上传照片」与「打印照片」�
 
 先写入待核对记录，再调用系统送打。系统返回作业编号后更新记录，用原作业编号和文档名核对状态。遇到已送打但结果未知的作业，保留记录走核对流程。平台差异集中在设备适配器，通过系统打印 API 扩展功能。
 
+macOS 的「打印设置」显示 CUPS 报告的队列默认分辨率及支持档位。6 寸照片和开头片按队列驱动选定的分辨率送打。需调整相纸、画质或队列时，可从工作台打开系统「打印机与扫描仪」。
+
+试印遇到队列离线、暂停或拒收时，可以重新检测原队列，或选择已就绪的备用照片队列。确认后，工作台将它设为手动及试印默认队列。关闭提示后回到预览手动重新试印。
+
 修改打印后运行 `flutter analyze --no-pub`、`flutter test --no-pub` 和 `dart --packages=.dart_tool/package_config.json tool/print_lease_smoke.dart`。前两项走常规 Flutter 检查，租约冒烟覆盖同进程热重启模型和受控强退。涉及 Win32 或 CUPS 纸型、出纸状态时，在对应平台用真实队列补验。托盘窗口单实例可在隔离 Windows 会话运行 [single-instance-smoke.ps1](tool/single-instance-smoke.ps1)。
 
 在首页「更多操作 → 打印取片码 → 排版设置」可自定义纸张宽与长，默认 80 × 120 mm。画布支持拖动太阳码、条形码和编号，也可输入坐标和尺寸，或对选中的元素点击「左右居中」。预览的太阳码来自[微信官方小程序示例](https://github.com/wechat-miniprogram/miniprogram-demo)。工作台生成的新 PDF 和试打样张只打印太阳码、条形码和编号。旧批次沿用各自纸型及卡面。排版按本机的服务地址、人员及景区保存。「试打一张」使用当前草稿，无需生成取片码批次。
 
 在 Windows 点击「应用排版」时，工作台会为已保存的取片卡队列配置纸型。首次使用时自动识别唯一的 Zenpert 4T530 队列。需要人工选择时，在「配置取片卡打印机」选好并保存即可。工作台复用可用的现有规格，或验证驱动能使用自定义尺寸后登记 Windows 纸型。驱动能使用自定义尺寸时可直接试打，登记权限由 Windows 队列决定。纸型配置失败时排版仍会保存，界面会显示需检查的队列和尺寸。确认送打时按样卡草稿或批次 PDF 的纸型复检。照片打印队列在「打印设置」配置。
+
+macOS 取片卡确认窗检查队列公布的固定纸型和自定义尺寸范围。送打前逐页核对 PDF 尺寸，按匹配的纸型原尺寸输出。
 
 「打印取片码」把生成数量与「生成 PDF」放在同一区域，「打印配置」显示当前纸型及已保存的打印机。桌面端「最近导出」按批次与规格、状态、操作三列显示，窄窗改为逐行堆叠。单个文件可直接选择保存位置，多卷可选单卷或整批 ZIP。打印单卷直接确认打印机，多卷先选择所需的 PDF 分卷。已有 Excel 批次可继续下载。
 
@@ -82,18 +88,16 @@ CI 和 `.fvmrc` 固定 Flutter **3.50.0 / Dart 3.14.0**。复现该版本时先�
 不要把Windows的build、缓存或本机SDK复制到Mac。可复制整个源码目录（排除缓存），或使用本轮提供的独立源码包。
 
 Mac需要安装Xcode及命令行工具，并按`flutter doctor -v`补齐当前依赖要求。
-拉取同一份仓库后：
+Mac 依赖、原生构建和签名按 [Apple 测试手册](APPLE_TESTING.md) 执行。以下为锁定依赖和常规回归入口。
 
 ```sh
 flutter --version
 flutter doctor -v
-export PUB_HOSTED_URL=https://pub.flutter-io.cn
+export PUB_HOSTED_URL=https://pub.dev
 export FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn
 flutter pub get --enforce-lockfile
 flutter analyze
 flutter test
-flutter run -d macos
-flutter build macos --release
 ```
 
 已为macOS Debug/Profile及Release补充外连网络、用户选择文件只读、安全书签及Keychain配置。

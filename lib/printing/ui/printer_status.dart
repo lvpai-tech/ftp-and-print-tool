@@ -2,6 +2,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../ui/app_dialogs.dart';
+import '../../ui/dropdown_field.dart';
+import '../../ui/workstation_form_dialog.dart';
 import '../../workstation_time.dart';
 import '../print_bridge.dart';
 
@@ -120,19 +122,23 @@ class PrinterStatusStrip extends StatelessWidget {
   }
 }
 
-Future<void> showPrinterOffline(
+Future<void> showPrinterNotReady(
   BuildContext context, {
   required PrintBridge bridge,
   required String printer,
   required String message,
 }) => showDialog<void>(
   context: context,
-  builder: (context) =>
-      _PrinterOfflineDialog(bridge: bridge, printer: printer, message: message),
+  barrierDismissible: false,
+  builder: (context) => _PrinterNotReadyDialog(
+    bridge: bridge,
+    printer: printer,
+    message: message,
+  ),
 );
 
-class _PrinterOfflineDialog extends StatefulWidget {
-  const _PrinterOfflineDialog({
+class _PrinterNotReadyDialog extends StatefulWidget {
+  const _PrinterNotReadyDialog({
     required this.bridge,
     required this.printer,
     required this.message,
@@ -143,12 +149,20 @@ class _PrinterOfflineDialog extends StatefulWidget {
   final String message;
 
   @override
-  State<_PrinterOfflineDialog> createState() => _PrinterOfflineDialogState();
+  State<_PrinterNotReadyDialog> createState() => _PrinterNotReadyDialogState();
 }
 
-class _PrinterOfflineDialogState extends State<_PrinterOfflineDialog> {
+class _PrinterNotReadyDialogState extends State<_PrinterNotReadyDialog> {
   bool _checking = false;
+  bool _loading = false;
+  bool _switching = false;
+  Json? _reading;
+  List<Json>? _alternatives;
+  Json? _choice;
+  String? _switched;
   String? _error;
+
+  bool get _busy => _checking || _loading || _switching;
 
   Future<void> _refresh() async {
     setState(() {
@@ -156,11 +170,53 @@ class _PrinterOfflineDialogState extends State<_PrinterOfflineDialog> {
       _error = null;
     });
     try {
-      await widget.bridge.refreshPrinterStatus(widget.printer);
+      final reading = await widget.bridge.refreshPrinterStatus(widget.printer);
+      if (mounted) setState(() => _reading = reading);
     } catch (error) {
       if (mounted) setState(() => _error = appErrorMessage(error));
     } finally {
       if (mounted) setState(() => _checking = false);
+    }
+  }
+
+  Future<void> _loadAlternatives() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+      _alternatives = null;
+      _choice = null;
+    });
+    try {
+      final result = await widget.bridge.call('listReadyTrialPrinters', [
+        widget.printer,
+      ]) as List;
+      if (mounted) setState(() => _alternatives = result.cast<Json>());
+    } catch (error) {
+      if (mounted) setState(() => _error = appErrorMessage(error));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _switchPrinter() async {
+    final name = _choice!['Name'] as String;
+    setState(() {
+      _switching = true;
+      _error = null;
+    });
+    try {
+      await widget.bridge.run('switchTrialPrinter', [widget.printer, name]);
+      if (mounted) setState(() => _switched = name);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _alternatives = null;
+          _choice = null;
+          _error = appErrorMessage(error);
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _switching = false);
     }
   }
 
@@ -169,33 +225,110 @@ class _PrinterOfflineDialogState extends State<_PrinterOfflineDialog> {
     listenable: widget.bridge,
     builder: (context, _) {
       final connected = widget.bridge.connected;
-      final reading = widget.bridge.printerStates
-          .where((entry) => entry['printer'] == widget.printer)
-          .firstOrNull;
+      final reading = _reading;
       final ready = connected && reading?['status'] == 'ready';
-      return AlertDialog(
-        title: Text(ready ? '打印机已就绪' : '打印机未就绪'),
-        content: SelectableText(
-          _error ??
-              (!connected
-                  ? '打印服务已断开，请检查工作台连接。'
-                  : ready
-                  ? '${widget.printer} 已就绪。关闭后可以重新试印。'
-                  : reading == null
-                  ? widget.message
-                  : '${widget.printer}\n${_detail(reading)}\n请检查打印机电源和连接。'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('关闭'),
+      final canAct = connected && !_busy && !widget.bridge.busy;
+      final switched = _switched;
+      final alternatives = _alternatives;
+      final choosing = alternatives?.isNotEmpty == true;
+      final choice = _choice;
+      final device = choice == null
+          ? ''
+          : [
+                  choice['Description'],
+                  choice['DriverName'],
+                  choice['Location'],
+                  choice['PortName'],
+                ]
+                .whereType<String>()
+                .where((value) => value.trim().isNotEmpty)
+                .toSet()
+                .join(' · ');
+      return PopScope(
+        canPop: !_switching,
+        child: WorkstationFormDialog(
+          title: switched != null
+              ? '已切换打印机'
+              : ready
+              ? '打印机已就绪'
+              : '打印机未就绪',
+          canClose: !_switching,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SelectableText(
+                !connected
+                    ? '打印服务已断开，请检查工作台连接。'
+                    : switched != null
+                    ? '已将 $switched 设为手动及试印默认队列。关闭后请重新试印。'
+                    : ready
+                    ? '${widget.printer} 已就绪。关闭后可以重新试印。'
+                    : reading == null
+                    ? widget.message
+                    : '${widget.printer}\n${_detail(reading)}',
+              ),
+              if (connected && switched == null && !ready) ...[
+                const SizedBox(height: 12),
+                if (_loading) const Text('正在检测其他打印队列…'),
+                if (alternatives?.isEmpty == true)
+                  const Text('暂未找到其他已就绪的照片打印队列。'),
+                if (choosing) ...[
+                  DropdownField<Json>(
+                    label: '目标打印队列',
+                    placeholder: '请选择已就绪的队列',
+                    options: alternatives!,
+                    labelFor: (queue) => queue['Name'] as String,
+                    value: choice,
+                    searchHint: '搜索打印机',
+                    onChanged: canAct
+                        ? (value) => setState(() => _choice = value)
+                        : null,
+                  ),
+                  if (device.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    SelectableText(device),
+                  ],
+                ],
+              ],
+              if (_error case final error?) ...[
+                const SizedBox(height: 8),
+                Text(
+                  error,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+            ],
           ),
-          if (!ready)
-            FilledButton(
-              onPressed: connected && !_checking ? _refresh : null,
-              child: Text(_checking ? '正在检测…' : '重新检测'),
+          actions: [
+            TextButton(
+              onPressed: _switching ? null : () => Navigator.of(context).pop(),
+              child: const Text('关闭'),
             ),
-        ],
+            if (switched == null && !ready) ...[
+              TextButton(
+                onPressed: canAct ? _refresh : null,
+                child: Text(_checking ? '正在检测…' : '重新检测'),
+              ),
+              FilledButton(
+                onPressed: !canAct
+                    ? null
+                    : !choosing
+                    ? _loadAlternatives
+                    : choice == null
+                    ? null
+                    : _switchPrinter,
+                child: Text(
+                  _switching
+                      ? '正在切换…'
+                      : choosing
+                      ? '确认切换'
+                      : '切换打印机',
+                ),
+              ),
+            ],
+          ],
+        ),
       );
     },
   );

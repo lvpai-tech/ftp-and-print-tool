@@ -18,6 +18,11 @@ class MainFlutterWindow: NSWindow {
     folderAccess = PhotoFolderAccess(messenger: flutterViewController.engine.binaryMessenger)
     desktopUpdater = DesktopUpdater(messenger: flutterViewController.engine.binaryMessenger)
     loginKeychain = LoginKeychainStore(messenger: flutterViewController.engine.binaryMessenger)
+    (NSApp.delegate as? AppDelegate)?.connectLifecycle(
+      messenger: flutterViewController.engine.binaryMessenger
+    ) { [weak updater = desktopUpdater] in
+      updater?.isPrepared == true
+    }
 
     super.awakeFromNib()
   }
@@ -304,6 +309,7 @@ private final class DesktopUpdater: NSObject, SPUUpdaterDelegate {
   private var updater: SPUUpdater?
   private var feed: String?
   private var prepared = false
+  var isPrepared: Bool { prepared }
 
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "ai.lvpai.ftp/desktop-update", binaryMessenger: messenger)

@@ -27,6 +27,7 @@ class PrintCups {
     'offline': 'Offline',
     'shutdown': 'Offline',
     'service-off-line': 'Offline',
+    'printer-unreachable': 'Offline',
     'door-open': 'DoorOpen',
     'cover-open': 'DoorOpen',
     'toner-empty': 'NoToner',
@@ -169,6 +170,7 @@ class PrintCups {
         0x21 ||
         0x23 when value.length == 4 => ByteData.sublistView(value).getInt32(0),
         0x22 when value.length == 1 && value[0] <= 1 => value[0] == 1,
+        0x32 when value.length == 9 => _resolutionLabel(value),
         0x41 || 0x42 || 0x44 => utf8.decode(value),
         _ => null,
       };
@@ -177,6 +179,49 @@ class PrintCups {
       }
     }
     throw StateError('CUPS IPP 响应缺少结束标记');
+  }
+
+  static String? _resolutionLabel(Uint8List value) {
+    final data = ByteData.sublistView(value);
+    final horizontal = data.getInt32(0);
+    final vertical = data.getInt32(4);
+    if (horizontal < 1 || vertical < 1) return null;
+    return switch (value[8]) {
+      3 => '$horizontal x $vertical',
+      4 => '$horizontal x $vertical dpcm',
+      _ => null,
+    };
+  }
+
+  Future<PrintJson> photoCapabilities(String printer) async {
+    final (status, groups) = await _call(
+      0x0b,
+      printer,
+      fields: [
+        'printer-resolution-default',
+        'printer-resolution-supported',
+        'print-quality-supported',
+        'printer-make-and-model',
+        'media-type-supported',
+      ],
+    );
+    final attributes = groups.where((group) => group.$1 == 4).firstOrNull?.$2;
+    if (status >= 0x100 || attributes == null) {
+      throw StateError('无法读取 CUPS 打印能力');
+    }
+    final high = attributes['print-quality-supported']?.contains(5) == true;
+    return {
+      if (attributes['printer-resolution-default']?.firstOrNull
+          case final String resolution)
+        'defaultResolution': resolution,
+      'resolutions': attributes['printer-resolution-supported'] ?? [],
+      'high': high,
+      'epsonPhotoPreset':
+          high &&
+          attributes['printer-make-and-model']?.firstOrNull ==
+              'EPSON L8050 Series' &&
+          attributes['media-type-supported']?.contains('13') == true,
+    };
   }
 
   Set<String> _faults(List<Object> reasons) => {
@@ -207,7 +252,13 @@ class PrintCups {
         printer,
         id: id,
         list: id == null,
-        fields: ['job-id', 'job-state', 'job-state-reasons', 'job-name'],
+        fields: [
+          'job-id',
+          'job-state',
+          'job-state-reasons',
+          'job-name',
+          'printer-resolution',
+        ],
       ),
     ]);
     final (deviceCode, deviceGroups) = replies[0];
@@ -227,8 +278,8 @@ class PrintCups {
       throw StateError('CUPS 未返回完整的打印机状态');
     }
     final flags = _faults(reasons);
-    if (!accept) flags.add('NotAvailable');
     if (state == 5 && flags.isEmpty) flags.add('Paused');
+    if (!accept) flags.add('RejectingJobs');
     if (state == 4) flags.add('Printing');
     if (flags.isEmpty) flags.add('Idle');
     return {
@@ -275,6 +326,8 @@ class PrintCups {
     return {
       'id': id,
       'documentName': attrs['job-name']?.firstOrNull ?? '',
+      if (attrs['printer-resolution']?.firstOrNull case final String resolution)
+        'resolution': resolution,
       'status': flags.isEmpty
           ? (state == 3 ? 'Pending' : 'Processing')
           : flags.join(', '),
@@ -284,11 +337,20 @@ class PrintCups {
   Future<bool> cancel(String printer, int id) async =>
       (await _call(8, printer, id: id)).$1 < 0x100;
 
-  Future<List<String>> list() async {
+  Future<List<String>> list() async => [
+    for (final row in await listDetailed()) row['Name']!,
+  ];
+
+  Future<List<Map<String, String>>> listDetailed() async {
     final (status, groups) = await _call(
       0x4002,
       null,
-      fields: ['printer-name'],
+      fields: [
+        'printer-name',
+        'printer-info',
+        'printer-make-and-model',
+        'printer-location',
+      ],
     );
     // CUPS reports not-found when no local destinations are installed.
     if (status == 0x406) return [];
@@ -297,7 +359,20 @@ class PrintCups {
       for (final (tag, attributes) in groups)
         if (tag == 4)
           if (attributes['printer-name']?.firstOrNull case final String name)
-            name,
+            {
+              'Name': name,
+              if (attributes['printer-info']?.firstOrNull
+                  case final String info)
+                'Description': info,
+              if (attributes['printer-location']?.firstOrNull
+                  case final String location)
+                'Location': location,
+              'DriverName':
+                  switch (attributes['printer-make-and-model']?.firstOrNull) {
+                    final String model => model,
+                    _ => '',
+                  },
+            },
     ];
   }
 
@@ -308,21 +383,16 @@ class PrintCups {
     required String media,
     required String format,
     int? orientation,
-    int? dpi,
+    bool epsonPhotoPreset = false,
   }) async {
-    final resolution = dpi == null
-        ? null
-        : (ByteData(9)
-            ..setInt32(0, dpi)
-            ..setInt32(4, dpi)
-            ..setUint8(8, 3));
     final (status, groups) = await _call(
       2,
       printer,
       operationAttributes: [
         (0x42, 'job-name', [title]),
         (0x49, 'document-format', [format]),
-        if (orientation == null) (0x22, 'ipp-attribute-fidelity', [true]),
+        if (orientation == null || epsonPhotoPreset)
+          (0x22, 'ipp-attribute-fidelity', [true]),
       ],
       jobAttributes: [
         (0x21, 'copies', [1]),
@@ -330,11 +400,19 @@ class PrintCups {
         (0x44, 'sides', ['one-sided']),
         (0x44, 'print-scaling', [orientation == null ? 'none' : 'fit']),
         if (orientation != null) (0x23, 'orientation-requested', [orientation]),
-        if (resolution != null)
-          (0x32, 'printer-resolution', [resolution.buffer.asUint8List()]),
+        if (epsonPhotoPreset) ...[
+          (0x23, 'print-quality', [5]),
+          // Epson L8050 PPD's Premium Glossy photo preset.
+          (0x42, 'MediaType', ['13']),
+          (0x42, 'EPIJ_Medi', ['13']),
+          (0x42, 'EPIJ_Mode', ['3']),
+          (0x42, 'EPIJ_Qual', ['306']),
+          (0x42, 'EPIJ_OPT_Bi_D', ['1']),
+        ],
       ],
       document: file,
     );
+    if (status == 0x506) throw CupsPrintRejected('CUPS 队列拒收作业');
     if (status >= 0x400 && status < 0x500) {
       throw CupsPrintRejected('CUPS 拒绝送打（IPP $status）');
     }
@@ -389,7 +467,7 @@ class PrintCups {
     return match;
   }
 
-  Future<String> pickupMedia(
+  Future<String?> pickupMedia(
     String printer,
     double width,
     double height,
@@ -430,6 +508,6 @@ class PrintCups {
         height <= maximum.$2) {
       return 'Custom.${width}x${height}mm';
     }
-    throw StateError('CUPS 未提供所需的取片卡纸型');
+    return null;
   }
 }

@@ -32,6 +32,10 @@ Future<void> open(WidgetTester tester, String key) async {
 class WorkstationBridge extends ControlledBridge {
   static const printer = '隔离测试打印机';
   static const alternatePrinter = '备用测试打印机';
+  String printerDriver = 'EPSON L8050 Series';
+  bool failPrinterListing = false;
+  String? queueDefaultResolution = '360 x 360';
+  List<Map<String, dynamic>> printerJobs = [];
   int shutdownCount = 0;
 
   WorkstationBridge({bool needsPrinterSelection = false}) {
@@ -54,10 +58,12 @@ class WorkstationBridge extends ControlledBridge {
   Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
     if (method == 'listPrinters') {
       calls.add(method);
+      arguments[method] = args;
+      if (failPrinterListing) throw StateError('无法读取系统打印机');
       if (args.isNotEmpty && args.first == true) {
         return [
-          {'Name': printer, 'DriverName': 'EPSON L8050 Series'},
-          {'Name': alternatePrinter, 'DriverName': 'EPSON L8050 Series'},
+          {'Name': printer, 'DriverName': printerDriver},
+          {'Name': alternatePrinter, 'DriverName': printerDriver},
         ];
       }
       return [printer, alternatePrinter];
@@ -65,7 +71,17 @@ class WorkstationBridge extends ControlledBridge {
     if (method == 'printerStatus') {
       calls.add(method);
       arguments[method] = args;
-      return {'printerStatus': 'Normal', 'jobs': []};
+      return {'printerStatus': 'Normal', 'jobs': printerJobs};
+    }
+    if (method == 'photoPrinterCapabilities') {
+      calls.add(method);
+      arguments[method] = args;
+      return {
+        if (queueDefaultResolution != null)
+          'defaultResolution': queueDefaultResolution,
+        'resolutions': ['360 x 360', '1440 x 1440', '720 x 720', '1200 x 600'],
+        'epsonPhotoPreset': printerDriver == 'EPSON L8050 Series',
+      };
     }
     if (method == 'photoPrinterResolution') {
       calls.add(method);
@@ -468,7 +484,7 @@ void main() {
   }
 
   for (final size in [const Size(375, 800), const Size(1000, 680)]) {
-    testWidgets('打印设置在 ${size.width} 宽可预览并保存', (tester) async {
+    testWidgets('打印设置在 ${size.width} 宽可读取分辨率并保存队列', (tester) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -481,6 +497,13 @@ void main() {
       await open(tester, 'print-settings-button');
       final field = keyed('print-dpi-field');
       final save = find.text('保存打印设置');
+      if (Platform.isMacOS) {
+        expect(field, findsNothing);
+        expect(find.text('使用最高 DPI'), findsNothing);
+        expect(find.textContaining('队列默认分辨率：360 × 360 DPI'), findsOneWidget);
+        expect(find.textContaining('队列支持的分辨率：'), findsOneWidget);
+        expect(find.textContaining('分辨率（IPP 读回）'), findsNothing);
+      }
       if (Platform.isWindows) {
         final highQuality = keyed('print-high-quality');
         await tester.ensureVisible(highQuality);
@@ -495,7 +518,7 @@ void main() {
           true,
         ]);
         expect(find.text('当前驱动分辨率（6 寸照片）：720 × 720 DPI'), findsOneWidget);
-      } else {
+      } else if (!Platform.isMacOS) {
         await tester.ensureVisible(field);
         expect(tester.widget<TextFormField>(field).controller!.text, '300');
         await tester.enterText(field, '300.5');
@@ -508,18 +531,78 @@ void main() {
         await tester.enterText(field, '360');
       }
       await tester.ensureVisible(save);
+      await tester.pumpAndSettle();
       await tester.tap(save);
       await tester.pumpAndSettle();
       expect(bridge.arguments['saveConfig'], [
         {
           'printer': WorkstationBridge.printer,
-          if (!Platform.isWindows) 'printDpi': 360,
+          if (!Platform.isMacOS && !Platform.isWindows) 'printDpi': 360,
           if (Platform.isWindows) 'highPrintQuality': true,
+          if (Platform.isMacOS) 'epsonPhotoPreset': false,
         },
       ]);
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('macOS 只为有 IPP 读数的作业显示分辨率，队列刷新后重新读取', (tester) async {
+    final bridge = WorkstationBridge()
+      ..printerJobs = [
+        {'id': 7, 'resolution': '720 x 360'},
+        {'id': 8},
+      ];
+    await tester.pumpWidget(PhotoFtpApp(session: WorkstationSession(bridge)));
+    await tester.pumpAndSettle();
+    await open(tester, 'open-print');
+    await open(tester, 'print-settings-button');
+    await open(tester, 'print-inspect-printers');
+    expect(
+      find.textContaining('作业 #7 分辨率（IPP 读回）：720 × 360 DPI'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('作业 #8 分辨率'), findsNothing);
+    bridge.queueDefaultResolution = null;
+    final refresh = find.text('刷新打印机');
+    await tester.ensureVisible(refresh);
+    await tester.pumpAndSettle();
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('队列默认分辨率：CUPS 未报告'), findsOneWidget);
+  }, skip: !Platform.isMacOS);
+
+  testWidgets('macOS 打印设置在刷新时区分驱动缺失、查询失败与已发现队列', (tester) async {
+    final bridge = WorkstationBridge()..printerDriver = 'Generic Printer';
+    await tester.pumpWidget(PhotoFtpApp(session: WorkstationSession(bridge)));
+    await tester.pumpAndSettle();
+    await open(tester, 'open-print');
+    await open(tester, 'print-settings-button');
+
+    final guidance = find.text('未检测到 Epson L8050');
+    final refresh = find.text('刷新打印机');
+    expect(bridge.arguments['listPrinters'], [true]);
+    expect(guidance, findsOneWidget);
+    expect(find.text('打开 Epson L8050 官方驱动页'), findsOneWidget);
+
+    bridge.failPrinterListing = true;
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(find.text('无法读取系统打印机', findRichText: true), findsOneWidget);
+    expect(guidance, findsNothing);
+
+    bridge.failPrinterListing = false;
+    bridge.printerDriver = 'Epson L8050 Series - AirPrint';
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(guidance, findsNothing);
+    expect(find.text('无法读取系统打印机', findRichText: true), findsNothing);
+
+    final preferences = find.byTooltip('打开系统打印偏好设置');
+    await tester.ensureVisible(preferences);
+    await tester.tap(preferences);
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['printerPreferences'], [WorkstationBridge.printer]);
+  }, skip: !Platform.isMacOS);
 
   testWidgets('窄窗可搜索并保存唯一打印机，旧配置有多个队列时提示重选', (tester) async {
     tester.view.physicalSize = const Size(420, 780);
@@ -577,6 +660,11 @@ void main() {
       findsOneWidget,
     );
     expect(bridge.calls, isNot(contains('saveConfig')));
+    if (Platform.isMacOS) {
+      expect(bridge.arguments['photoPrinterCapabilities'], [
+        WorkstationBridge.alternatePrinter,
+      ]);
+    }
     await open(tester, 'print-inspect-printers');
     expect(bridge.arguments['printerStatus'], [
       WorkstationBridge.alternatePrinter,
@@ -593,8 +681,9 @@ void main() {
     expect(bridge.arguments['saveConfig'], [
       {
         'printer': WorkstationBridge.alternatePrinter,
-        if (!Platform.isWindows) 'printDpi': 300,
+        if (!Platform.isMacOS && !Platform.isWindows) 'printDpi': 300,
         if (Platform.isWindows) 'highPrintQuality': true,
+        if (Platform.isMacOS) 'epsonPhotoPreset': false,
       },
     ]);
     expect(tester.takeException(), isNull);
@@ -638,6 +727,11 @@ void main() {
       WorkstationBridge.alternatePrinter,
     ]);
     expect(devices.last['location'], '右侧出纸口');
+    expect(
+      devices.last['printDpi'],
+      Platform.isMacOS || Platform.isWindows ? isNull : 300,
+    );
+    if (Platform.isMacOS) expect(devices.last['epsonPhotoPreset'], isFalse);
     expect(devices.last['autoPrint'], isTrue);
     expect(tester.takeException(), isNull);
   });
@@ -692,7 +786,7 @@ void main() {
     expect(session.canExit(), true);
   });
 
-  testWidgets('托盘退出提示关闭打印首选项，窗口关闭后继续退出', (tester) async {
+  testWidgets('Windows 托盘退出提示关闭打印首选项，窗口关闭后继续退出', (tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     const windowChannel = MethodChannel('window_manager');
     const trayChannel = MethodChannel('tray_manager');
@@ -714,7 +808,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final preferences = bridge.openPrinterPreferences(WorkstationBridge.printer);
+    final preferences = bridge.openPrinterPreferences(
+      WorkstationBridge.printer,
+    );
     final exitItem = MenuItem(key: 'exit', label: '退出客户端');
     final exit = lifecycle.onTrayMenuItemClick(exitItem);
     await tester.pump();
@@ -738,13 +834,15 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     session.dispose();
     bridge.dispose();
-  });
+  }, skip: !Platform.isWindows);
 
   testWidgets('托盘退出受阻时唤起窗口，只弹一次，任务完成后可以重试', (tester) async {
     final nativeCalls = <String>[];
     final messenger = tester.binding.defaultBinaryMessenger;
     const windowChannel = MethodChannel('window_manager');
     const trayChannel = MethodChannel('tray_manager');
+    const macLifecycle = MethodChannel('ai.lvpai.ftp/desktop-lifecycle');
+    final nativeReplies = <Future<bool?>>[];
     var minimized = true;
     var trayDestroyFails = true;
     messenger.setMockMethodCallHandler(windowChannel, (call) async {
@@ -763,12 +861,34 @@ void main() {
     addTearDown(() {
       messenger.setMockMethodCallHandler(windowChannel, null);
       messenger.setMockMethodCallHandler(trayChannel, null);
+      messenger.setMockMethodCallHandler(macLifecycle, null);
+      messenger.setMessageHandler(macLifecycle.name, null);
     });
 
     final bridge = WorkstationBridge();
     final session = WorkstationSession(bridge);
     final navigatorKey = GlobalKey<NavigatorState>();
     final lifecycle = DesktopLifecycle(session, navigatorKey);
+    if (Platform.isMacOS) {
+      lifecycle.connectMacQuit();
+      messenger.setMockMethodCallHandler(macLifecycle, (call) async {
+        expect(call.method, 'requestQuit');
+        nativeReplies.add(
+          messenger
+              .handlePlatformMessage(
+                macLifecycle.name,
+                macLifecycle.codec.encodeMethodCall(
+                  const MethodCall('prepareQuit'),
+                ),
+                null,
+              )
+              .then(
+                (reply) => macLifecycle.codec.decodeEnvelope(reply!) as bool,
+              ),
+        );
+        return null;
+      });
+    }
     final exit = MenuItem(key: 'exit', label: '退出客户端');
     await tester.pumpWidget(
       PhotoFtpApp(session: session, navigatorKey: navigatorKey),
@@ -801,9 +921,17 @@ void main() {
     await tester.tap(find.text('知道了'));
     await tester.pumpAndSettle();
     await blocked;
+    if (Platform.isMacOS) expect(await nativeReplies.first, isFalse);
     expect(dialog, findsNothing);
 
+    bridge.setPrinting(true);
     final failed = lifecycle.onTrayMenuItemClick(exit);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('处理完当前任务后退出'), findsOneWidget);
+    expect(bridge.calls, contains('pauseForExit'));
+    expect(bridge.shutdownCount, 0);
+    bridge.setPrinting(false);
     await tester.pumpAndSettle();
     expect(find.text('退出失败'), findsOneWidget);
     expect(find.textContaining('托盘暂时无法关闭'), findsOneWidget);
@@ -812,14 +940,16 @@ void main() {
     await tester.tap(find.text('知道了'));
     await tester.pumpAndSettle();
     await failed;
+    if (Platform.isMacOS) expect(await nativeReplies.last, isFalse);
 
     trayDestroyFails = false;
     await lifecycle.onTrayMenuItemClick(exit);
+    if (Platform.isMacOS) expect(await nativeReplies.last, isTrue);
     expect(bridge.shutdownCount, 2);
-    expect(nativeCalls.sublist(nativeCalls.length - 2), [
-      'tray:destroy',
-      'window:destroy',
-    ]);
+    expect(
+      nativeCalls.last,
+      Platform.isMacOS ? 'tray:destroy' : 'window:destroy',
+    );
   });
 
   testWidgets('Windows 首页更多菜单的卸载入口可打开程序文件夹', (tester) async {

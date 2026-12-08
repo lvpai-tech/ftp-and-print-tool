@@ -316,6 +316,7 @@ void main() {
       final expected = normalizeJpegPrimary(bytes);
       expect(job.digest, sha256.convert(expected).toString());
       await reader.connect();
+      await reader.setTransferType(TransferType.binary);
       expect(await reader.downloadToBytes(job.relative), expected);
       expect(await original.readAsBytes(), bytes);
       await uploader.stop();

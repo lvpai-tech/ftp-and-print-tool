@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:developer' as developer;
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:tray_manager/tray_manager.dart';
@@ -17,10 +18,19 @@ enum _ExitPhase { idle, shuttingDown, showingNotice }
 
 /// 窗口关闭收进托盘，明确退出时等待当前打印结束。
 class DesktopLifecycle with WindowListener, TrayListener {
+  static const _macLifecycle = MethodChannel('ai.lvpai.ftp/desktop-lifecycle');
+
   DesktopLifecycle(this.session, this.navigatorKey);
   final WorkstationSession session;
   final GlobalKey<NavigatorState> navigatorKey;
   _ExitPhase _exitPhase = _ExitPhase.idle;
+
+  void connectMacQuit() {
+    _macLifecycle.setMethodCallHandler((call) {
+      if (call.method != 'prepareQuit') throw MissingPluginException();
+      return _finishExit(nativeQuitPending: true);
+    });
+  }
 
   Future<void> initialize() async {
     await windowManager.ensureInitialized();
@@ -113,20 +123,32 @@ class DesktopLifecycle with WindowListener, TrayListener {
   }
 
   Future<void> exitClient() async {
+    if (Platform.isMacOS) {
+      try {
+        await _macLifecycle.invokeMethod<void>('requestQuit');
+      } catch (error) {
+        session.report('退出失败：${appErrorMessage(error)}');
+      }
+      return;
+    }
+    await _finishExit();
+  }
+
+  Future<bool> _finishExit({bool nativeQuitPending = false}) async {
     if (session.updating) {
       await _showWindow();
-      return;
+      return false;
     }
     if (_exitPhase == _ExitPhase.showingNotice) {
       await _showWindow();
-      return;
+      return false;
     }
-    if (_exitPhase == _ExitPhase.shuttingDown) return;
+    if (_exitPhase == _ExitPhase.shuttingDown) return false;
 
     try {
       if (session.exitBlocked) {
         await _showExitNotice(title: '当前无法退出', message: '请停止收图监听，等当前任务完成后再退出。');
-        return;
+        return false;
       }
       _exitPhase = _ExitPhase.shuttingDown;
       DialogRoute<void>? progress;
@@ -147,7 +169,8 @@ class DesktopLifecycle with WindowListener, TrayListener {
         await session.finishPrintingAndExit();
         await trayManager.destroy();
         session.crashJournal?.close();
-        await windowManager.destroy();
+        if (!nativeQuitPending) await windowManager.destroy();
+        return true;
       } catch (error) {
         if (progress?.isActive == true) {
           progress!.navigator!.removeRoute(progress);
@@ -157,6 +180,7 @@ class DesktopLifecycle with WindowListener, TrayListener {
           title: '退出失败',
           message: '请核对当前任务后重试。\n${appErrorMessage(error)}',
         );
+        return false;
       }
     } finally {
       _exitPhase = _ExitPhase.idle;

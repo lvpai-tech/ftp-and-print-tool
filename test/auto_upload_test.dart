@@ -86,6 +86,7 @@ void main() {
         transferType: TransferType.binary,
       );
       await reader.connect();
+      await reader.setTransferType(TransferType.binary);
       await reader.makeDirectory(rootName);
       final red = await png(const ui.Color(0xffff0000));
       final blue = await png(const ui.Color(0xff0000ff));

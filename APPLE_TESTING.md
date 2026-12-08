@@ -15,16 +15,19 @@
 ```sh
 flutter --version
 flutter doctor -v
-export PUB_HOSTED_URL=https://pub.flutter-io.cn
+export PUB_HOSTED_URL=https://pub.dev
 export FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn
+# 使用本项目独立的 pub 缓存，构建脚本会临时调整 ONNX 插件的 Swift 清单。
+export PUB_CACHE="$PWD/.dart_tool/macos-pub-cache"
 flutter pub get --enforce-lockfile
-flutter analyze
-flutter test
-flutter run -d macos
+flutter analyze --no-pub
+flutter test --no-pub
+python3 tool/build_macos_ci.py --mode debug --channel test
+open build/macos/Build/Products/Debug/lvpai_ftp_client.app
 ```
 
 旧 FTP 传输回归通过 `FTP_TEST_PORT` 单独启用，当前收图验收按下文的机位绑定与 COS 直传步骤执行。
-当前锁文件记录了 pub.flutter-io.cn 源，以上环境变量让Mac保持相同依赖来源；仅影响当前终端。
+当前锁文件记录了 `pub.dev`。构建脚本与 CI 使用相同的固定 ONNX Runtime 提交，SwiftPM 只解析应用实际使用的核心库。签名仍使用 Runner 的本机证书配置。
 首次构建会下载苹果端引擎/依赖，若 doctor 提示缺少 Xcode 组件或 CocoaPods，先按提示补齐。
 不复制 Windows 的 .dart_tool、build、ephemeral 或本机 SDK 到 Mac。
 
@@ -41,7 +44,7 @@ flutter run -d macos
 Debug通过后还须测Release，因为两套沙盒权限分别生效：
 
 ```sh
-flutter build macos --release
+python3 tool/build_macos_ci.py --channel test
 open build/macos/Build/Products/Release
 ```
 
@@ -51,7 +54,7 @@ Mac原生工程入口：macos/Runner.xcworkspace。签名团队与证书由本�
 个人跨机（不申请 Developer ID）可用仓库脚本打临时签名包，含打印内核与「打开旅派客户端.command」：
 
 ```sh
-flutter build macos --release --dart-define=LVPAI_UPDATE_ENV=test
+python3 tool/build_macos_ci.py --channel test
 ./tool/package_macos_personal.sh
 ```
 

@@ -87,6 +87,7 @@ class NativePrintRuntime {
   static const _mutations = {
     'installPrintAuthorization',
     'saveConfig',
+    'switchTrialPrinter',
     'activateScenicProfile',
     'browseScenicProfile',
     'deleteScenicProfile',
@@ -387,6 +388,10 @@ class NativePrintRuntime {
           throw StateError('照片打印分辨率查询参数无效');
         }
         return devices.photoResolution(first, high);
+      case 'openPrinterSettings':
+        if (!Platform.isMacOS) throw StateError('当前平台不支持打开 macOS 打印机设置');
+        await openMacPrinterSettings();
+        return null;
       case 'printPickupCardPdf':
         if (_personnel == null) throw StateError('请先登录工作台');
         final paper = args.length == 2
@@ -444,6 +449,12 @@ class NativePrintRuntime {
         return null;
       case 'printerStatus':
         return devices.probe(_config, first as String, capabilities: true);
+      case 'photoPrinterCapabilities':
+        return devices.photoCapabilities(first as String);
+      case 'listReadyTrialPrinters':
+        return _listReadyTrialPrinters(first as String);
+      case 'switchTrialPrinter':
+        return _switchTrialPrinter(first as String, args[1] as String);
       case 'refreshPrinterStatus':
         return _probe(first as String, manual: true);
       case 'readPrinterDiagnostics':
@@ -606,16 +617,20 @@ class NativePrintRuntime {
             !seen.add(name.toLowerCase()) ||
             location.length > 40 ||
             row['highPrintQuality'] is! bool ||
+            (row['epsonPhotoPreset'] ?? false) is! bool ||
             row['autoPrint'] is! bool) {
           throw StateError('照片打印机设置无效');
         }
         settings.add({
           'printer': name,
           'location': location,
-          'printDpi': _dpi(
-            row['printDpi'] ?? (Platform.isWindows ? 300 : null),
-          ),
+          if (!Platform.isMacOS)
+            'printDpi': _dpi(
+              row['printDpi'] ?? (Platform.isWindows ? 300 : null),
+            ),
           'highPrintQuality': row['highPrintQuality'],
+          if (row.containsKey('epsonPhotoPreset'))
+            'epsonPhotoPreset': row['epsonPhotoPreset'] ?? false,
           'autoPrint': row['autoPrint'],
         });
       }
@@ -627,6 +642,8 @@ class NativePrintRuntime {
     final (systemPrint, systemStatus) = _systemCommands(raw);
     final quality = raw['highPrintQuality'] ?? false;
     if (quality is! bool) throw StateError('高画质设置无效');
+    final epsonPhotoPreset = raw['epsonPhotoPreset'] ?? false;
+    if (epsonPhotoPreset is! bool) throw StateError('Epson 相纸预设无效');
     int positive(String key, int defaultValue) {
       final value = raw[key] ?? defaultValue;
       if (value is! int || value < 1) throw StateError('$key 必须是正整数');
@@ -641,8 +658,12 @@ class NativePrintRuntime {
           printer.isEmpty &&
           (names.length > 1 || raw['printerSelectionRequired'] == true),
       if (list != null) 'photoPrinters': settings,
-      'printDpi': primary?['printDpi'] ?? _dpi(raw['printDpi'] ?? 300),
+      if (!Platform.isMacOS)
+        'printDpi': primary?['printDpi'] ?? _dpi(raw['printDpi'] ?? 300),
       'highPrintQuality': primary?['highPrintQuality'] ?? quality,
+      'epsonPhotoPreset': primary == null
+          ? epsonPhotoPreset
+          : primary['epsonPhotoPreset'] == true,
       'autoPrintMs': positive('autoPrintMs', 300000),
       'listRefreshMs': positive('listRefreshMs', 30000),
       'resultRetries': positive('resultRetries', 5),
@@ -868,8 +889,9 @@ class NativePrintRuntime {
     final changes = {
       for (final key in [
         'printer',
-        'printDpi',
+        if (!Platform.isMacOS) 'printDpi',
         'highPrintQuality',
+        'epsonPhotoPreset',
         'photoPrinters',
       ])
         if (patch.containsKey(key)) key: patch[key],

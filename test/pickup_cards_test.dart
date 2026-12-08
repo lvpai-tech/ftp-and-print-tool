@@ -132,6 +132,7 @@ class _PickupBridge extends PrintBridge {
   bool paperAvailable = true;
   String paperRegistration = 'registered';
   String? preferencesPrinter;
+  int systemSettingsOpens = 0;
   List<dynamic>? paperArguments;
   final registrations = <List<dynamic>>[];
   Map<String, String> queues = {
@@ -154,6 +155,10 @@ class _PickupBridge extends PrintBridge {
     }
     if (method == 'printerPreferences') {
       preferencesPrinter = args.single as String;
+      return null;
+    }
+    if (method == 'openPrinterSettings') {
+      systemSettingsOpens++;
       return null;
     }
     expect(method, 'listPrinters');
@@ -552,9 +557,24 @@ void main() {
       await tester.tap(find.text('请选择系统打印队列'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
+      bridge.paperAvailable = false;
       await tester.tap(find.text('卡纸打印机 B'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
+      expect(bridge.paperArguments, ['卡纸打印机 B', 91.5, 120]);
+      expect(find.textContaining('打印机未接受 91.5 × 120 mm'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '送打此卷'))
+            .onPressed,
+        isNull,
+      );
+      if (Platform.isMacOS) {
+        await tapInDialog('打开系统打印设置');
+        expect(bridge.systemSettingsOpens, 1);
+      }
+      bridge.paperAvailable = true;
+      await tapInDialog('刷新检测');
       expect(
         tester
             .widget<FilledButton>(find.widgetWithText(FilledButton, '送打此卷'))
@@ -562,9 +582,6 @@ void main() {
         isNotNull,
       );
       expect(find.text('卡纸打印机 B'), findsOneWidget);
-      if (Platform.isWindows) {
-        expect(bridge.paperArguments, ['卡纸打印机 B', 91.5, 120]);
-      }
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
     }

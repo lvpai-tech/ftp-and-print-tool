@@ -37,7 +37,7 @@ def core_manifest(manifest):
     return manifest
 
 
-def build(channel):
+def build(channel, mode="release"):
     package_config = Path(".dart_tool/package_config.json").resolve()
     packages = json.loads(package_config.read_text(encoding="utf-8"))["packages"]
     plugin_uri = next(pkg["rootUri"] for pkg in packages if pkg["name"] == "flutter_onnxruntime")
@@ -71,7 +71,7 @@ def build(channel):
             )
             subprocess.run(
                 [
-                    "flutter", "build", "macos", "--release", "--no-pub",
+                    "flutter", "build", "macos", f"--{mode}", "--no-pub",
                     f"--dart-define=LVPAI_UPDATE_ENV={channel}",
                 ],
                 check=True,
@@ -83,4 +83,6 @@ def build(channel):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--channel", choices=("local", "test", "prd"), default="test")
-    build(parser.parse_args().channel)
+    parser.add_argument("--mode", choices=("debug", "release"), default="release")
+    args = parser.parse_args()
+    build(args.channel, args.mode)

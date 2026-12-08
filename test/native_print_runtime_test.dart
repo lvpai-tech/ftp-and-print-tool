@@ -41,11 +41,25 @@ class _CosTestClient implements HttpClient {
 
 class TestPrinter extends NativePrintDevices {
   final submitted = <String>[];
+  final submittedKinds = <String>[];
   final jobs = <String, PrintJson>{};
   final blocking = <String, Completer<void>>{};
   final states = <String, String>{};
+  final queues = ['A', 'B'];
   Future<void> Function()? firstObservation;
   int? stopAtSubmission;
+
+  @override
+  Future<List<dynamic>> list(bool drivers) async => drivers
+      ? [
+          for (final queue in queues) {'Name': queue, 'DriverName': '测试驱动'},
+        ]
+      : queues;
+
+  @override
+  Future<bool> photoQueueReady(PrintJson config, String printer) async =>
+      NativePrintDevices.describe(await probe(config, printer))['status'] ==
+      'ready';
 
   @override
   Future<PrintJson> probe(
@@ -76,6 +90,7 @@ class TestPrinter extends NativePrintDevices {
   ) async {
     expect(await file.exists(), isTrue);
     submitted.add(printer);
+    submittedKinds.add(sheet['kind'] as String);
     final id = submitted.length;
     final interrupted = id == stopAtSubmission;
     jobs[printer] = {
@@ -103,6 +118,7 @@ class TestPrintServer {
   final reported = <PrintJson>[];
   final selections = <PrintJson>[];
   bool distinctPhotos = false;
+  bool includeCover = false;
   bool useCosDownloads = false;
   int cosStatus = HttpStatus.ok;
   void Function()? onSecondDownload;
@@ -117,10 +133,16 @@ class TestPrintServer {
     'attempt': attempts[id],
     'status': status[id],
     'completedSheets': 0,
-    'totalSheets': id == '1' ? 2 : 1,
+    'totalSheets': id == '1' ? (includeCover ? 3 : 2) : 1,
     'createdAt': '2026-11-27T02:00:00Z',
     'cardTail': 'ABC001',
     'items': [
+      if (id == '1' && includeCover)
+        {
+          'kind': 'COVER',
+          'fileUrl':
+              '/print-agents/jobs/$id/${preview ? 'preview-files' : 'files'}/COVER/1',
+        },
       {
         'kind': 'ORIGINAL',
         'copies': id == '1' && !distinctPhotos ? 2 : 1,
@@ -411,6 +433,67 @@ void main() {
     await runtime.call('downloadJobZip', ['1', zip.path]);
     expect(await zip.length(), greaterThan(20));
   });
+
+  test('仅列出就绪的备用照片队列，确认时复检，试印仍需手动发起', () async {
+    device.queues.add('C');
+    device.states['C'] = 'Paused';
+    await start();
+    final preview = await runtime.call('previewJob', ['1']) as PrintJson;
+    final item = (preview['items'] as List).single;
+    for (final status in ['Offline', 'Paused', 'RejectingJobs']) {
+      device.states['A'] = status;
+      final blocked = await runtime.call('trialPrintItem', [item]) as PrintJson;
+      expect(blocked['unreadyPrinter'], 'A');
+    }
+    expect(await runtime.call('listReadyTrialPrinters', ['A']), [
+      {'Name': 'B', 'DriverName': '测试驱动'},
+    ]);
+    device.states['B'] = 'RejectingJobs';
+    await expectLater(
+      runtime.call('switchTrialPrinter', ['A', 'B']),
+      throwsStateError,
+    );
+    device.states.remove('C');
+    final result =
+        await runtime.call('switchTrialPrinter', ['A', 'C']) as PrintJson;
+    final settings = result['config'] as PrintJson;
+    expect(settings['printer'], 'C');
+    final queues = (settings['photoPrinters'] as List).cast<PrintJson>();
+    expect(queues.map((row) => row['printer']), ['A', 'B', 'C']);
+    expect(queues.last['autoPrint'], isFalse);
+    expect(device.submitted, isEmpty);
+    expect(backend.reported, isEmpty);
+    await runtime.call('trialPrintItem', [item]);
+    expect(device.submitted, ['C']);
+    expect(backend.reported, isEmpty);
+  });
+
+  test('macOS 读取旧 DPI 档案，保存无 DPI 队列后试印与整单均可送开头片', () async {
+    backend.includeCover = true;
+    await start();
+    final old = (await runtime.call('snapshot', []))['config'] as PrintJson;
+    final devices = (old['photoPrinters'] as List).cast<PrintJson>();
+    expect(devices.first['printer'], 'A');
+    expect(devices.first, isNot(contains('printDpi')));
+    final updated = await runtime.call('saveConfig', [
+      {'photoPrinters': devices},
+    ]);
+    expect(updated['config']['printer'], 'A');
+    expect(await config.readAsString(), isNot(contains('printDpi')));
+
+    final preview = await runtime.call('previewJob', ['1']) as PrintJson;
+    await runtime.call('trialPrintItem', [(preview['items'] as List).first]);
+    expect(device.submittedKinds, ['COVER']);
+    expect(backend.calls, isNot(contains('/jobs/1/begin')));
+    expect(backend.reported, isEmpty);
+    await runtime.call('printJobs', [
+      ['1'],
+    ]);
+    await waitFor(() => backend.reported.isNotEmpty);
+    expect(device.submittedKinds, ['COVER', 'COVER', 'ORIGINAL', 'ORIGINAL']);
+    expect(backend.reported.single['status'], 'PRINTED');
+    expect(backend.reported.single['completedSheets'], 3);
+  }, skip: !Platform.isMacOS);
 
   test('预览提前读取当前试印原图，点击后复用下载中的请求', () async {
     await start();

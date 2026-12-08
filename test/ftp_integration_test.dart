@@ -93,6 +93,7 @@ void main() {
       );
       try {
         expect(await reader.connect(), isTrue);
+        await reader.setTransferType(TransferType.binary);
         final downloaded = await reader.downloadToBytes(
           file.uri.pathSegments.last,
         );

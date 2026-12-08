@@ -41,6 +41,8 @@ void main() {
     expect(session.closingWorkspace, isTrue);
     expect(bridge.stopped, isFalse);
     await expectLater(session.finishPrintingAndExit(), throwsStateError);
+    await expectLater(session.prepareForUpdate(), throwsStateError);
+    expect(session.updating, isFalse);
     bridge.finishPrinting();
     await closing;
     expect(bridge.stopped, isTrue);

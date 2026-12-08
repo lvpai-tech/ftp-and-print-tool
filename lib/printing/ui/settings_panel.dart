@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +10,20 @@ import '../../workstation_session.dart';
 import '../print_bridge.dart';
 import 'design.dart';
 import 'print_enrollment_panel.dart';
+
+/// Detects Epson L8050 from a queue name and CUPS/Windows driver label.
+bool isEpsonL8050Printer({
+  required String name,
+  required String driverName,
+  required bool isWindows,
+}) {
+  final driver = driverName.toLowerCase();
+  if (isWindows) return driver == 'epson l8050 series';
+  return name.toLowerCase().contains('l8050') || driver.contains('l8050');
+}
+
+const _epsonL8050DriverPage =
+    'https://www.epson.com.cn/drive/6994de01ecb54572bf7b3e37dabe5e5f.html';
 
 class SettingsPanel extends StatefulWidget {
   const SettingsPanel({
@@ -29,13 +44,15 @@ class SettingsPanel extends StatefulWidget {
 
 class _SettingsPanelState extends State<SettingsPanel> {
   final printForm = GlobalKey<FormState>();
-  TextEditingController? dpi;
+  late final TextEditingController? dpi;
   late final TextEditingController pickupLocation;
   late bool highPrintQuality;
+  bool epsonPhotoPreset = false;
   bool addingPrinter = false;
   bool dispatchEnabled = true;
   List<String> printers = [];
   Set<String> epsonL8050Printers = {};
+  Set<String> macEpsonPhotoQueues = {};
   String? printer;
   String? printerError;
   bool loadingPrinters = false;
@@ -67,13 +84,18 @@ class _SettingsPanelState extends State<SettingsPanel> {
     return (x, y);
   }
 
+  String? dpiError;
+  Json? macPhotoCapabilities;
+  bool readingDpi = false;
+  int dpiRequest = 0;
+
+  bool get showMacPhotoPreset =>
+      Platform.isMacOS && macEpsonPhotoQueues.contains(printer);
+
   Future<void> openEpsonDriverDownload() async {
     try {
       final opened = await launchUrl(
-        Uri.https(
-          'www.epson.com.hk',
-          '/Support/Printers/Inkjet-Printer/EcoTank-Series/L8050/s/SPT_C11CK37506',
-        ),
+        Uri.parse(_epsonL8050DriverPage),
         mode: LaunchMode.externalApplication,
       );
       if (!opened) throw StateError('无法打开爱普生 L8050 驱动下载页。');
@@ -102,10 +124,18 @@ class _SettingsPanelState extends State<SettingsPanel> {
       if (status is! String || status.trim().isEmpty || jobs is! List) {
         throw StateError('无法读取「$name」的状态，请检查连接。');
       }
-      if (mounted) {
+      if (mounted && printer == name) {
         final capabilities = result['capabilities'];
         var details = '$name：${_printerState(status)}（${jobs.length} 项任务）';
-        if (capabilities is Map) {
+        if (Platform.isMacOS) {
+          for (final job in jobs.whereType<Map>()) {
+            if (job['resolution'] case final String resolution) {
+              details +=
+                  '\n作业 #${job['id']} 分辨率（IPP 读回）：'
+                  '${_formatResolution(resolution)}';
+            }
+          }
+        } else if (capabilities is Map) {
           final resolutions = List<String>.from(capabilities['resolutions']);
           final resolutionText = resolutions.isEmpty
               ? '驱动未公开数值分辨率'
@@ -117,10 +147,14 @@ class _SettingsPanelState extends State<SettingsPanel> {
         }
         setState(() {
           printerStatus = details;
+          if (Platform.isMacOS && capabilities is Map) {
+            macPhotoCapabilities = Json.from(capabilities);
+            dpiError = null;
+          }
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && printer == name) {
         setState(() => printerStatus = null);
         await showAppMessage(
           context,
@@ -147,22 +181,28 @@ class _SettingsPanelState extends State<SettingsPanel> {
               'Printing': '打印中',
               'Busy': '忙碌',
               'Paused': '已暂停',
+              'RejectingJobs': '拒收作业',
               'Unknown': '状态未知',
             }[flag] ??
             flag;
       })
       .join('、');
 
+  String _formatResolution(String value) {
+    final formatted = value.replaceAll(' x ', ' × ');
+    return formatted.endsWith(' dpcm') ? formatted : '$formatted DPI';
+  }
+
   @override
   void initState() {
     super.initState();
     final savedPrinter = widget.bridge.config['printer'] as String?;
     printer = savedPrinter?.isNotEmpty == true ? savedPrinter : null;
-    if (!Platform.isWindows) {
-      dpi = TextEditingController(
-        text: '${widget.bridge.config['printDpi'] ?? 300}',
-      );
-    }
+    dpi = Platform.isWindows || Platform.isMacOS
+        ? null
+        : TextEditingController(
+            text: '${widget.bridge.config['printDpi'] ?? 300}',
+          );
     pickupLocation = TextEditingController();
     highPrintQuality = widget.bridge.config['highPrintQuality'] == true;
     if (printer case final name?) selectPrinter(name);
@@ -194,8 +234,9 @@ class _SettingsPanelState extends State<SettingsPanel> {
       final device = {
         'printer': name,
         'location': pickupLocation.text.trim(),
-        'printDpi': ?(resolution ?? savedResolution),
+        if (!Platform.isMacOS) 'printDpi': ?(resolution ?? savedResolution),
         'highPrintQuality': highPrintQuality,
+        if (Platform.isMacOS) 'epsonPhotoPreset': epsonPhotoPreset,
         'autoPrint': dispatchEnabled,
       };
       if (index < 0) {
@@ -212,6 +253,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
           'printer': name,
           'printDpi': ?resolution,
           if (Platform.isWindows) 'highPrintQuality': highPrintQuality,
+          if (Platform.isMacOS) 'epsonPhotoPreset': epsonPhotoPreset,
         },
     ]);
     if (saved && mounted) {
@@ -233,14 +275,24 @@ class _SettingsPanelState extends State<SettingsPanel> {
         {
           'printer': saved,
           'location': '',
-          'printDpi': config['printDpi'] ?? 300,
+          if (!Platform.isMacOS) 'printDpi': config['printDpi'] ?? 300,
           'highPrintQuality': config['highPrintQuality'] == true,
+          if (Platform.isMacOS)
+            'epsonPhotoPreset': config['epsonPhotoPreset'] == true,
           'autoPrint': true,
         },
     ];
   }
 
+  void resetResolution() {
+    dpiRequest++;
+    readingDpi = false;
+    dpiError = null;
+    macPhotoCapabilities = null;
+  }
+
   void selectPrinter(String value) {
+    resetResolution();
     printer = value;
     printerStatus = null;
     final device = managedPrinters
@@ -251,10 +303,38 @@ class _SettingsPanelState extends State<SettingsPanel> {
       pickupLocation.text = '${device['location']}';
       dispatchEnabled = device['autoPrint'] == true;
       highPrintQuality = device['highPrintQuality'] == true;
-    } else if (addingPrinter ||
-        widget.bridge.config['printer'] == null ||
-        widget.bridge.config['printer'] == '') {
-      highPrintQuality = epsonL8050Printers.contains(value);
+      epsonPhotoPreset = device['epsonPhotoPreset'] == true;
+    } else {
+      highPrintQuality =
+          Platform.isWindows && epsonL8050Printers.contains(value);
+      epsonPhotoPreset = false;
+      dpi?.text = '300';
+    }
+    if (Platform.isMacOS) unawaited(readPhotoCapabilities(value));
+    refreshPhotoResolution();
+  }
+
+  Future<void> readPhotoCapabilities(String name) async {
+    final request = ++dpiRequest;
+    setState(() {
+      readingDpi = true;
+      dpiError = null;
+    });
+    try {
+      final result = await widget.bridge.call('photoPrinterCapabilities', [
+        name,
+      ]);
+      if (!mounted || request != dpiRequest) return;
+      setState(() => macPhotoCapabilities = Json.from(result as Map));
+    } catch (error) {
+      if (mounted && request == dpiRequest) {
+        setState(() {
+          macPhotoCapabilities = null;
+          dpiError = appErrorMessage(error);
+        });
+      }
+    } finally {
+      if (mounted && request == dpiRequest) setState(() => readingDpi = false);
     }
     refreshPhotoResolution();
   }
@@ -286,6 +366,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
       printer = null;
       printerStatus = null;
       photoResolution = null;
+      resetResolution();
       if (devices.isNotEmpty) selectPrinter(devices.first['printer'] as String);
     });
   }
@@ -309,23 +390,30 @@ class _SettingsPanelState extends State<SettingsPanel> {
   String get activeScenicId =>
       '${widget.bridge.config['activeScenicProfileId'] ?? ''}';
 
-  Future<void> loadPrinters() async {
+  Future<void> loadPrinters({bool refreshResolution = false}) async {
     setState(() {
       loadingPrinters = true;
       printerError = null;
     });
     try {
+      final includeDrivers = Platform.isWindows || Platform.isMacOS;
       final result = await widget.bridge.call('listPrinters', [
-        if (Platform.isWindows) true,
+        if (includeDrivers) true,
       ]) as List;
       final names = <String>[];
       final epson = <String>{};
-      if (Platform.isWindows) {
+      final macEpson = <String>{};
+      if (includeDrivers) {
         for (final entry in result.cast<Map>()) {
           final name = entry['Name'] as String;
+          final driver = entry['DriverName'] as String;
           names.add(name);
-          if ((entry['DriverName'] as String).toLowerCase() ==
-              'epson l8050 series') {
+          if (driver == 'EPSON L8050 Series') macEpson.add(name);
+          if (isEpsonL8050Printer(
+            name: name,
+            driverName: driver,
+            isWindows: Platform.isWindows,
+          )) {
             epson.add(name);
           }
         }
@@ -336,7 +424,11 @@ class _SettingsPanelState extends State<SettingsPanel> {
         setState(() {
           printers = names;
           epsonL8050Printers = epson;
+          macEpsonPhotoQueues = macEpson;
         });
+        if (refreshResolution && Platform.isMacOS && printer != null) {
+          await readPhotoCapabilities(printer!);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -345,6 +437,42 @@ class _SettingsPanelState extends State<SettingsPanel> {
     } finally {
       if (mounted) setState(() => loadingPrinters = false);
     }
+  }
+
+  bool get showEpsonDriverGuidance =>
+      Platform.isMacOS &&
+      !loadingPrinters &&
+      printerError == null &&
+      epsonL8050Printers.isEmpty;
+
+  Widget _epsonDriverGuidance() {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 16),
+      color: const Color(0xfffff7e6),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '未检测到 Epson L8050',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              '请先安装爱普生官方驱动，再在「系统设置 → 打印机与扫描仪」添加打印机，然后点「刷新打印机」。工作台不会在安装应用时自动装驱动。',
+              style: TextStyle(color: muted, height: 1.4),
+            ),
+            const SizedBox(height: 8),
+            TextButton.icon(
+              onPressed: openEpsonDriverDownload,
+              icon: const Icon(Icons.open_in_new, size: 18),
+              label: const Text('打开 Epson L8050 官方驱动页'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _profileList() {
@@ -469,15 +597,6 @@ class _SettingsPanelState extends State<SettingsPanel> {
                         session: widget.session,
                       ),
                     ],
-                    if (Platform.isMacOS)
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          onPressed: openEpsonDriverDownload,
-                          icon: const Icon(Icons.open_in_new, size: 18),
-                          label: const Text('下载 Epson L8050 官方驱动'),
-                        ),
-                      ),
                     if (widget.bridge.configured) ...[
                       if (!widget.embedded) const SizedBox(height: 28),
                       Row(
@@ -492,7 +611,9 @@ class _SettingsPanelState extends State<SettingsPanel> {
                             ),
                           ),
                           TextButton.icon(
-                            onPressed: loadingPrinters ? null : loadPrinters,
+                            onPressed: loadingPrinters
+                                ? null
+                                : () => loadPrinters(refreshResolution: true),
                             icon: const Icon(Icons.refresh, size: 18),
                             label: Text(loadingPrinters ? '读取中…' : '刷新打印机'),
                           ),
@@ -502,6 +623,10 @@ class _SettingsPanelState extends State<SettingsPanel> {
                         '启用自动派单的设备可并行打印，每份工单使用同一台 6 寸打印机。',
                         style: TextStyle(color: muted),
                       ),
+                      if (showEpsonDriverGuidance) ...[
+                        const SizedBox(height: 12),
+                        _epsonDriverGuidance(),
+                      ],
                       if (printerError != null)
                         Padding(
                           padding: const EdgeInsets.only(top: 12),
@@ -512,7 +637,8 @@ class _SettingsPanelState extends State<SettingsPanel> {
                         ),
                       if (!loadingPrinters &&
                           printers.isEmpty &&
-                          printerError == null)
+                          printerError == null &&
+                          !showEpsonDriverGuidance)
                         const Padding(
                           padding: EdgeInsets.only(top: 12),
                           child: Text('系统没有已安装打印机，请先安装驱动。'),
@@ -588,10 +714,12 @@ class _SettingsPanelState extends State<SettingsPanel> {
                               : () => setState(() {
                                   addingPrinter = true;
                                   printer = null;
+                                  epsonPhotoPreset = false;
                                   printerStatus = null;
                                   pickupLocation.clear();
                                   dpi?.text = '300';
                                   photoResolution = null;
+                                  resetResolution();
                                   dispatchEnabled = true;
                                 }),
                           icon: const Icon(Icons.add),
@@ -621,6 +749,8 @@ class _SettingsPanelState extends State<SettingsPanel> {
                             ? null
                             : () => openPrinterPreferences(printer!),
                       ),
+                      if (Platform.isMacOS && printer != null)
+                        _macResolutionReadout(),
                       const SizedBox(height: 24),
                       Align(
                         alignment: Alignment.centerLeft,
@@ -667,7 +797,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                                   ? '请输入取片位置'
                                   : null,
                             ),
-                            if (!Platform.isWindows)
+                            if (dpi != null)
                               TextFormField(
                                 key: const ValueKey('print-dpi-field'),
                                 controller: dpi,
@@ -718,7 +848,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                           ),
                         ),
                       const SizedBox(height: 8),
-                      if (!Platform.isWindows)
+                      if (dpi != null)
                         const Text(
                           '默认 300 DPI。驱动决定实际输出分辨率。',
                           style: TextStyle(color: muted),
@@ -743,19 +873,31 @@ class _SettingsPanelState extends State<SettingsPanel> {
                               );
                             },
                           ),
+                      ],
+                      if (Platform.isWindows || showMacPhotoPreset) ...[
                         SwitchListTile(
                           key: const ValueKey('print-high-quality'),
                           contentPadding: EdgeInsets.zero,
-                          title: const Text('高画质'),
-                          subtitle: const Text(
-                            '送打时请求驱动的高画质档。相纸类型和双向打印在打印机旁的系统打印偏好中设置。',
+                          title: Text(
+                            Platform.isMacOS ? 'Epson 高光泽相纸预设' : '高画质',
                           ),
-                          value: highPrintQuality,
+                          subtitle: Text(
+                            Platform.isMacOS
+                                ? '装入 Epson Premium Glossy 后使用。作业请求高画质并开启双向打印。'
+                                : '送打时请求驱动的高画质档。相纸和双向打印在系统首选项设置。',
+                          ),
+                          value: Platform.isMacOS
+                              ? epsonPhotoPreset
+                              : highPrintQuality,
                           onChanged: widget.bridge.busy || printer == null
                               ? null
                               : (value) => setState(() {
-                                  highPrintQuality = value;
-                                  refreshPhotoResolution();
+                                  if (Platform.isMacOS) {
+                                    epsonPhotoPreset = value;
+                                  } else {
+                                    highPrintQuality = value;
+                                    refreshPhotoResolution();
+                                  }
                                 }),
                         ),
                       ],
@@ -781,6 +923,30 @@ class _SettingsPanelState extends State<SettingsPanel> {
             ),
           ],
         );
+
+  Widget _macResolutionReadout() {
+    final defaultResolution = macPhotoCapabilities?['defaultResolution'];
+    final supported =
+        (macPhotoCapabilities?['resolutions'] as List?)?.whereType<String>() ??
+        const <String>[];
+    final status = switch ((readingDpi, dpiError, defaultResolution)) {
+      (true, _, _) => '读取中…',
+      (_, final String error, _) => '读取失败（$error）',
+      (_, _, final String value) => _formatResolution(value),
+      _ => 'CUPS 未报告',
+    };
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: SelectableText(
+        [
+          '队列默认分辨率：$status',
+          if (!readingDpi && supported.isNotEmpty)
+            '队列支持的分辨率：${supported.map(_formatResolution).join('、')}',
+        ].join('\n'),
+        style: const TextStyle(color: muted),
+      ),
+    );
+  }
 
   Widget _checks() {
     final bridge = widget.bridge;

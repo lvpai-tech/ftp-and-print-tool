@@ -182,6 +182,7 @@ class WorkstationSession extends ChangeNotifier {
 
   Future<void> prepareForUpdate() async {
     if (updating) throw StateError('正在准备更新');
+    if (closingWorkspace) throw StateError('工作台正在退出，请稍后重试更新');
     final pause = updateUploads;
     if (pause == null) throw StateError('工作台尚未初始化，请稍后重试');
     updating = true;

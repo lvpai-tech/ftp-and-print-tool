@@ -99,9 +99,7 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
   }
 
   Future<({bool available, String? error})>? _checkPaper(String? printer) =>
-      Platform.isWindows && widget.fileName != null && printer != null
-      ? _readPaper(printer)
-      : null;
+      widget.fileName != null && printer != null ? _readPaper(printer) : null;
 
   Future<({bool available, String? error})> _readPaper(String printer) async {
     try {
@@ -165,8 +163,9 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
     final paperResult = checkingPaper ? null : paper.data;
     final canConfirm =
         !_loading &&
+        _readError == null &&
         choice != null &&
-        (file == null || !Platform.isWindows || paperResult?.available == true);
+        (file == null || paperResult?.available == true);
     return WorkstationFormDialog(
       title: file == null
           ? '配置取片卡打印机'
@@ -203,7 +202,7 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
                       _paperCheck = _checkPaper(name);
                     }),
             ),
-          if (!_loading && choice != null && Platform.isWindows)
+          if (!_loading && file != null && choice != null)
             if (checkingPaper)
               Text('正在检查 $size 纸型…')
             else if (paperResult case final result?)
@@ -211,6 +210,8 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
                 result.error ??
                     (result.available
                         ? '可按 $size 打印。'
+                        : Platform.isMacOS
+                        ? '打印机未接受 $size。请在系统打印设置中核对后刷新。'
                         : '打印机未接受 $size。请核对打印首选项后刷新。'),
               ),
           if (file != null || _zenpertQueues.isEmpty)
@@ -223,14 +224,22 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog> {
                     onPressed: () => _open(_driverPage, '无法打开 Zenpert 官方驱动页。'),
                     child: const Text('下载 Zenpert 驱动'),
                   ),
-                if (Platform.isWindows &&
+                if (Platform.isMacOS)
+                  TextButton(
+                    onPressed: () => _launch(() async {
+                      await widget.bridge.call('openPrinterSettings');
+                    }),
+                    child: const Text('打开系统打印设置'),
+                  )
+                else if (Platform.isWindows &&
                     (_queues.isEmpty || _zenpertQueues.isEmpty))
                   TextButton(
                     onPressed: () =>
                         _open(_printerSettings, '请在 Windows 设置中打开「打印机和扫描仪」。'),
                     child: const Text('打开系统打印设置'),
                   ),
-                if (!_loading &&
+                if (Platform.isWindows &&
+                    !_loading &&
                     choice != null &&
                     paperResult?.available == false)
                   TextButton(

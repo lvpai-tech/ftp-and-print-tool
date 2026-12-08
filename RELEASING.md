@@ -91,7 +91,7 @@ workflow 文件进入默认分支后，在 GitHub Actions 选择对应构建任�
 首次从旧版 `lvpai_ftp_client.app` 安装新版「帧集快拍」时，先等待上传、打印完成并退出工作台，再将「应用程序」里的旧 `.app` 移至其他目录备份，最后把 DMG 里的 `帧集快拍.app` 拖到「应用程序」。保留钥匙串、收图目录及工作台数据，首次启动复核原会话、机位和队列。若 Dock 仍固定着旧应用，从 Dock 移除旧图标后重新固定新版。
 
 先按 [APPLE_TESTING.md](APPLE_TESTING.md) 配置 Xcode、依赖及应用标识，完成目录授权与 FTP 实测。
-在对应架构 Mac 上执行 `flutter build macos --release --dart-define=LVPAI_UPDATE_ENV=test`。
+在对应架构 Mac 上执行 `python3 tool/build_macos_ci.py --channel test`。
 直接签名构建完成的 .app。用 Xcode 配置所属 Team、唯一 Bundle ID、Developer ID Application、Hardened Runtime 和必要 entitlements。先签署嵌套 Framework 和插件，再签署外层 .app，并保留网络客户端、用户选择目录只读及书签权限。Xcode 重新构建时保留相同 Flutter 通道配置。签名后执行：
 
 ```sh

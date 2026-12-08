@@ -63,6 +63,7 @@ Future<void> main(List<String> args) async {
   final navigatorKey = GlobalKey<NavigatorState>();
   final lifecycle = DesktopLifecycle(session, navigatorKey);
   session.exitClient = lifecycle.exitClient;
+  if (Platform.isMacOS) lifecycle.connectMacQuit();
   runApp(PhotoFtpApp(session: session, navigatorKey: navigatorKey));
   try {
     await lifecycle.initialize();
