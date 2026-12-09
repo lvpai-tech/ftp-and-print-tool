@@ -10,6 +10,8 @@ import '../../ui/dropdown_field.dart';
 import '../../ui/workstation_form_dialog.dart';
 import '../../workstation_account.dart';
 import '../../workstation_session.dart';
+import 'a4_layout.dart';
+import 'a4_preview.dart';
 import 'api.dart';
 import 'layout.dart';
 import 'layout_dialog.dart';
@@ -31,6 +33,7 @@ class PickupCardsPage extends StatefulWidget {
 
 class _PickupCardsPageState extends State<PickupCardsPage> {
   String? _selectedScenicId;
+  bool _preferA4 = false;
 
   @override
   Widget build(BuildContext context) {
@@ -48,6 +51,8 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
       visible: widget.visible,
       scenic: scenic,
       scenics: scenics,
+      preferA4: _preferA4,
+      onChangeMode: (a4) => _preferA4 = a4,
       onChangeScenic: (target) {
         if (target.id != scenic.id) {
           setState(() => _selectedScenicId = target.id);
@@ -65,6 +70,8 @@ class _ScenicPickupCardsPage extends StatefulWidget {
     required this.scenic,
     required this.scenics,
     required this.onChangeScenic,
+    required this.preferA4,
+    required this.onChangeMode,
   });
 
   final WorkstationSession session;
@@ -72,6 +79,8 @@ class _ScenicPickupCardsPage extends StatefulWidget {
   final WorkstationScenic scenic;
   final List<WorkstationScenic> scenics;
   final ValueChanged<WorkstationScenic> onChangeScenic;
+  final bool preferA4;
+  final ValueChanged<bool> onChangeMode;
 
   @override
   State<_ScenicPickupCardsPage> createState() => _ScenicPickupCardsPageState();
@@ -84,13 +93,22 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     widget.scenic.id,
   );
   final _quantity = TextEditingController(text: '2');
+  final _columns = TextEditingController(text: '2');
+  final _rows = TextEditingController(text: '2');
+  final _cardWidth = TextEditingController(text: '60');
+  final _cardHeight = TextEditingController(text: '88');
+  late bool _a4 = widget.preferA4;
+  bool _compact = false;
+  int _previewPage = 1;
   List<PickupExport> _exports = [];
   PickupExportRequest? _pending;
   PickupLayout _layout = PickupLayout.standard;
   Timer? _poll;
-  String? _error, _listError, _message, _printer;
+  String? _error, _listError, _message, _printer, _a4Printer;
   late Future<String?> _preferredPrinter = widget.session.account!
       .preferredPickupPrinter();
+  late Future<String?> _preferredA4Printer = widget.session.account!
+      .preferredPickupA4Printer();
   bool _restored = false;
   bool _layoutReady = false;
   bool _layoutLoading = true;
@@ -114,6 +132,10 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   void dispose() {
     _poll?.cancel();
     _quantity.dispose();
+    _columns.dispose();
+    _rows.dispose();
+    _cardWidth.dispose();
+    _cardHeight.dispose();
     super.dispose();
   }
 
@@ -221,8 +243,8 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   }
 
   Future<String?> _testPrint(PickupLayout layout) => _sendPdf(
-    '取片卡试打样张.pdf',
-    layout.paper,
+    layout.grid == null ? '取片卡试打样张.pdf' : 'A4取片码试打样张.pdf',
+    layout.outputPaper,
     sample: true,
     write: (file) async =>
         file.writeAsBytes(await _api.sample(layout), flush: true),
@@ -237,6 +259,15 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
         _restored = true;
         if (pending != null) {
           _quantity.text = '${pending.quantity}';
+          final layout = pending.layout;
+          _a4 = layout?.grid != null;
+          if (layout?.grid case final grid?) {
+            _columns.text = '${grid.columns}';
+            _rows.text = '${grid.rows}';
+            _cardWidth.text = pickupMeasurement(layout!.paper.width);
+            _cardHeight.text = pickupMeasurement(layout.paper.height);
+            _compact = layout[PickupElement.sun].width <= 24;
+          }
         }
       });
     } catch (error) {
@@ -288,15 +319,31 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     });
   }
 
-  Future<void> _submit(PickupFormat format) async {
+  int? get _validCount {
     final count = int.tryParse(_quantity.text.trim());
-    if (count == null || count < 1 || count > 5000) {
-      setState(() => _error = '请输入 1–5,000 张');
+    return count != null && count >= 1 && count <= 5000 ? count : null;
+  }
+
+  PickupA4Draft get _a4Draft => PickupA4Draft(
+    _columns.text,
+    _rows.text,
+    _cardWidth.text,
+    _cardHeight.text,
+    compact: _compact,
+  );
+
+  Future<void> _submit(PickupFormat format) async {
+    final pending = _pending;
+    final count = pending?.quantity ?? _validCount;
+    if (count == null) {
+      setState(() => _error = _a4 ? '请输入 1–5,000 个' : '请输入 1–5,000 张');
       return;
     }
+    final layout = pending?.layout ?? (_a4 ? _a4Draft.layout : _layout);
+    if (pending == null && layout == null) return;
     await _perform(() async {
       final request =
-          _pending ?? PickupExportRequest(count, true, format, layout: _layout);
+          pending ?? PickupExportRequest(count, true, format, layout: layout);
       await _api.remember(request);
       if (!mounted) return;
       setState(() => _pending = request);
@@ -415,8 +462,9 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   }) async {
     if (!await _connectPrinter() || !mounted) return null;
     final session = widget.session;
-    final preferred =
-        _printer ?? await session.account!.preferredPickupPrinter();
+    final preferred = paper.isA4
+        ? _a4Printer ?? await session.account!.preferredPickupA4Printer()
+        : _printer ?? await session.account!.preferredPickupPrinter();
     if (!mounted || !widget.visible) return null;
     return showDialog<String>(
       context: context,
@@ -448,6 +496,28 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
         if (Platform.isWindows) await _registerPaper(printer, _layout.paper);
       });
 
+  Future<void> _configureA4Printer() => _perform(() async {
+    final paper = const PickupPaper(
+      PickupPaper.a4Width,
+      PickupPaper.a4Height,
+      grid: (columns: 2, rows: 2),
+    );
+    final printer = await _choosePrinter(paper: paper);
+    if (printer == null || !mounted) return;
+    await widget.session.account!.rememberPickupA4Printer(printer);
+    if (!mounted) return;
+    setState(() {
+      _a4Printer = printer;
+      _preferredA4Printer = Future.value(printer);
+      _message = '已保存 A4 打印机「$printer」。';
+    });
+  });
+
+  Future<void> _testA4(PickupLayout layout) => _perform(() async {
+    final message = await _testPrint(layout);
+    if (message != null && mounted) setState(() => _message = message);
+  });
+
   Future<void> _print(PickupExport batch, PickupFile file) async {
     final session = widget.session;
     final message = await _sendPdf(
@@ -477,7 +547,11 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
       sample: sample,
     );
     if (printer == null || !mounted) return null;
-    _printer = printer;
+    if (paper.isA4) {
+      _a4Printer = printer;
+    } else {
+      _printer = printer;
+    }
     final temporary = await Directory.systemTemp.createTemp('lvpai-pickup-');
     try {
       final pdf = File(path.join(temporary.path, filename));
@@ -498,11 +572,270 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
         throw StateError('未收到送打确认，请核对系统队列和已出卡片后再决定是否补打');
       }
       final jobId = result['jobId'];
-      return '${sample ? '样卡' : '取片卡'}已提交到「$printer」${jobId == null ? '' : ' · $jobId'}，请核对出纸。';
+      final name = sample ? (paper.isA4 ? 'A4 样张' : '样卡') : '取片卡';
+      return '$name已提交到「$printer」${jobId == null ? '' : ' · $jobId'}，请核对出纸。';
     } finally {
       await temporary.delete(recursive: true);
     }
   }
+
+  Widget _toolbar(BuildContext context) => Card.outlined(
+    margin: EdgeInsets.zero,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Wrap(
+        spacing: 18,
+        runSpacing: 10,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.end,
+        children: [
+          Wrap(
+            spacing: 18,
+            runSpacing: 10,
+            crossAxisAlignment: WrapCrossAlignment.end,
+            children: [
+              SizedBox(
+                width: 224,
+                child: DropdownField<WorkstationScenic>(
+                  label: '取片卡景区',
+                  placeholder: widget.scenic.name,
+                  searchHint: '搜索景区名称',
+                  options: widget.scenics,
+                  labelFor: (scenic) => scenic.name,
+                  value: widget.scenic,
+                  onChanged: _busy ? null : widget.onChangeScenic,
+                ),
+              ),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 4,
+                children: [
+                  Text('打印方式', style: Theme.of(context).textTheme.labelMedium),
+                  SegmentedButton<bool>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('单张取片卡')),
+                      ButtonSegment(value: true, label: Text('A4 批量打印')),
+                    ],
+                    selected: {_a4},
+                    onSelectionChanged: _busy || !_restored || _pending != null
+                        ? null
+                        : (selection) {
+                            setState(() => _a4 = selection.single);
+                            widget.onChangeMode(_a4);
+                          },
+                  ),
+                ],
+              ),
+            ],
+          ),
+          OutlinedButton(
+            onPressed: _busy || _layoutLoading || !_restored
+                ? null
+                : _configureLayout,
+            child: const Text('单张排版设置'),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  List<Widget> _pendingActions(
+    BuildContext context,
+    PickupExportRequest pending,
+  ) => [
+    _notice(
+      context,
+      '上一笔提交待确认。重试将沿用本次提交的 '
+      '${(pending.layout?.outputPaper ?? PickupPaper.legacy).label} 排版。',
+      icon: Icons.info_outline,
+    ),
+    Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        FilledButton(
+          onPressed: !_restored || _busy || _refreshing
+              ? null
+              : () => _submit(pending.format),
+          child: Text('核对并重试生成 ${pending.format.code}'),
+        ),
+        TextButton(
+          onPressed: _busy ? null : _discardPending,
+          child: const Text('放弃此次提交'),
+        ),
+      ],
+    ),
+  ];
+
+  Widget _a4Field(
+    TextEditingController controller,
+    String label, {
+    bool editable = true,
+    bool decimal = false,
+    bool exceeded = false,
+    String? suffix,
+  }) => SizedBox(
+    width: 132,
+    child: TextField(
+      controller: controller,
+      enabled: editable,
+      keyboardType: TextInputType.numberWithOptions(decimal: decimal),
+      inputFormatters: decimal
+          ? null
+          : [FilteringTextInputFormatter.digitsOnly],
+      decoration: InputDecoration(
+        labelText: label,
+        suffixText: suffix,
+        border: const OutlineInputBorder(),
+        errorText: exceeded ? '超出 A4 可打印范围' : null,
+      ),
+      onChanged: (_) => setState(() => _previewPage = 1),
+    ),
+  );
+
+  Widget _a4GeneratePanel(
+    BuildContext context,
+    PickupA4Draft draft,
+    PickupLayout? layout,
+  ) {
+    final theme = Theme.of(context);
+    final pending = _pending;
+    final editable = !_busy && _restored && pending == null;
+    final quantity = _validCount;
+    final recommended = draft.recommended;
+    final capacity = layout == null ? 0 : draft.columns * draft.rows;
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 12,
+          children: [
+            Text('生成 A4 取片码', style: theme.textTheme.headlineSmall),
+            _a4Field(_quantity, '生成数量', editable: editable, suffix: '个'),
+            Text('每页排布', style: theme.textTheme.titleSmall),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                _a4Field(_columns, '列数', editable: editable),
+                _a4Field(_rows, '行数', editable: editable),
+              ],
+            ),
+            Text('裁切后单卡尺寸', style: theme.textTheme.titleSmall),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.start,
+              children: [
+                _a4Field(
+                  _cardWidth,
+                  '单卡宽度',
+                  editable: editable,
+                  decimal: true,
+                  exceeded: draft.widthExceeded,
+                  suffix: 'mm',
+                ),
+                _a4Field(
+                  _cardHeight,
+                  '单卡高度',
+                  editable: editable,
+                  decimal: true,
+                  exceeded: draft.heightExceeded,
+                  suffix: 'mm',
+                ),
+                TextButton(
+                  onPressed: !editable || recommended == null
+                      ? null
+                      : () => setState(() {
+                          _cardWidth.text = pickupMeasurement(
+                            recommended.width,
+                          );
+                          _cardHeight.text = pickupMeasurement(
+                            recommended.height,
+                          );
+                          _compact = recommended.compact;
+                          _previewPage = 1;
+                        }),
+                  child: const Text('用推荐尺寸'),
+                ),
+              ],
+            ),
+            if (draft.error case final message?)
+              _notice(context, message, icon: Icons.error_outline, error: true)
+            else
+              Text(draft.paperHint, style: theme.textTheme.bodySmall),
+            if (quantity != null && capacity > 0)
+              Text(
+                '预计 ${(quantity + capacity - 1) ~/ capacity} 页 · '
+                '末页 ${(quantity - 1) % capacity + 1} 个 · A4',
+              ),
+            if (quantity == null && pending == null)
+              const Text('请输入 1–5,000 个取片码。'),
+            if (pending != null)
+              ..._pendingActions(context, pending)
+            else
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (!_restored)
+                    OutlinedButton(
+                      onPressed: _busy ? null : _restore,
+                      child: const Text('读取生成设置'),
+                    )
+                  else
+                    FilledButton.icon(
+                      onPressed:
+                          editable &&
+                              !_refreshing &&
+                              layout != null &&
+                              quantity != null
+                          ? () => _submit(PickupFormat.pdf)
+                          : null,
+                      icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                      label: const Text('生成 PDF'),
+                    ),
+                  if (_supportsPrinting)
+                    OutlinedButton.icon(
+                      onPressed: editable && layout != null
+                          ? () => _testA4(layout)
+                          : null,
+                      icon: const Icon(Icons.print_outlined, size: 18),
+                      label: const Text('试打一页样张'),
+                    ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _a4SettingsPanel(BuildContext context) => Card.outlined(
+    margin: EdgeInsets.zero,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      child: FutureBuilder<String?>(
+        future: _preferredA4Printer,
+        builder: (context, snapshot) => _setting(
+          context,
+          icon: Icons.print_outlined,
+          title: 'A4 打印机',
+          value: snapshot.connectionState == ConnectionState.waiting
+              ? '正在读取…'
+              : snapshot.hasError
+              ? '读取配置失败'
+              : snapshot.data ?? '未配置',
+          action: '配置打印机',
+          onPressed: _busy ? null : _configureA4Printer,
+        ),
+      ),
+    ),
+  );
 
   Widget _generatePanel(BuildContext context) {
     final theme = Theme.of(context);
@@ -520,30 +853,11 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: 14,
           children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 4,
-              children: [
-                SizedBox(
-                  width: 224,
-                  child: DropdownField<WorkstationScenic>(
-                    label: '取片卡景区',
-                    showLabel: false,
-                    placeholder: widget.scenic.name,
-                    searchHint: '搜索景区名称',
-                    options: widget.scenics,
-                    labelFor: (scenic) => scenic.name,
-                    value: widget.scenic,
-                    onChanged: _busy ? null : widget.onChangeScenic,
-                  ),
-                ),
-                Text(
-                  '生成取片卡',
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
+            Text(
+              '生成取片卡',
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
             ),
             Wrap(
               spacing: 10,
@@ -586,30 +900,8 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               )
-            else ...[
-              _notice(
-                context,
-                '上一笔提交待确认。重试将沿用本次提交的 '
-                '${(pending.layout?.paper ?? PickupPaper.legacy).label} 排版。',
-                icon: Icons.info_outline,
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton(
-                    onPressed: canGenerate
-                        ? () => _submit(pending.format)
-                        : null,
-                    child: Text('核对并重试生成 ${pending.format.code}'),
-                  ),
-                  TextButton(
-                    onPressed: _busy ? null : _discardPending,
-                    child: const Text('放弃此次提交'),
-                  ),
-                ],
-              ),
-            ],
+            else
+              ..._pendingActions(context, pending),
           ],
         ),
       ),
@@ -769,10 +1061,16 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final grid = batch.format == PickupFormat.pdf ? batch.paper.grid : null;
     final metadata = [
       batch.format.code,
-      '${batch.quantity} 张',
-      if (batch.format == PickupFormat.pdf) batch.paper.label,
+      if (grid != null) ...[
+        'A4 · ${grid.columns} × ${grid.rows}',
+        '${batch.quantity} 个 / ${_pagesForBatch(batch, grid)} 页',
+      ] else
+        '${batch.quantity} 张',
+      if (batch.format == PickupFormat.pdf && !batch.paper.isA4)
+        batch.paper.label,
     ].join(' · ');
     final details = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -874,6 +1172,11 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     );
   }
 
+  int _pagesForBatch(PickupExport batch, PickupGrid grid) {
+    final capacity = grid.columns * grid.rows;
+    return (batch.quantity + capacity - 1) ~/ capacity;
+  }
+
   Widget _recentExports(BuildContext context, {required bool wide}) {
     final theme = Theme.of(context);
     final heading = theme.textTheme.titleMedium?.copyWith(
@@ -960,23 +1263,45 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final wide = constraints.maxWidth >= 768;
-              final generate = _generatePanel(context);
-              final settings = _settingsPanel(context);
+              final draft = _a4Draft;
+              final layout = _a4 ? draft.layout : null;
+              final generate = _a4
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: 12,
+                      children: [
+                        _a4GeneratePanel(context, draft, layout),
+                        if (_supportsPrinting) _a4SettingsPanel(context),
+                      ],
+                    )
+                  : _generatePanel(context);
+              final settings = _a4
+                  ? PickupA4Preview(
+                      draft: draft,
+                      layout: layout,
+                      quantity: _validCount,
+                      page: _previewPage,
+                      onPage: (page) => setState(() => _previewPage = page),
+                      scenicCode: widget.scenic.code,
+                    )
+                  : _settingsPanel(context);
+              final panels = Row(
+                spacing: 16,
+                crossAxisAlignment: _a4
+                    ? CrossAxisAlignment.start
+                    : CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(flex: _a4 ? 5 : 6, child: generate),
+                  Expanded(flex: _a4 ? 5 : 4, child: settings),
+                ],
+              );
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: 16,
                 children: [
+                  _toolbar(context),
                   if (wide)
-                    IntrinsicHeight(
-                      child: Row(
-                        spacing: 16,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(flex: 6, child: generate),
-                          Expanded(flex: 4, child: settings),
-                        ],
-                      ),
-                    )
+                    _a4 ? panels : IntrinsicHeight(child: panels)
                   else ...[
                     generate,
                     settings,

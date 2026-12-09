@@ -157,6 +157,41 @@ class _ScenicPickupAccount extends _PickupAccount {
   }
 }
 
+class _A4PickupAccount extends _PickupAccount {
+  String? a4Printer = 'A4 办公打印机';
+  final previews = <Map<String, Object>>[];
+
+  @override
+  Future<String?> preferredPickupA4Printer() async => a4Printer;
+
+  @override
+  Future<void> rememberPickupA4Printer(String printer) async =>
+      a4Printer = printer;
+
+  @override
+  Future<Map<String, dynamic>> requestPickupCards(
+    String scenicId,
+    String suffix, {
+    Map<String, Object>? body,
+    bool post = false,
+  }) async {
+    if (!post) return super.requestPickupCards(scenicId, suffix);
+    expect(scenicId, '42');
+    final layout = body!['layout'] as Map<String, Object>;
+    paper = {'widthMm': 210, 'heightMm': 297, 'grid': layout['grid']!};
+    if (suffix == '/a4/preview') {
+      previews.add(body);
+      return {
+        'paper': paper!,
+        'pdf': base64.encode(utf8.encode('%PDF-fixture')),
+      };
+    }
+    expect(suffix, '/a4');
+    requests.add(body);
+    return {...response, 'quantity': (body['export'] as Map)['quantity']};
+  }
+}
+
 class _PickupSavePicker extends FileSelectorPlatform {
   final requests = <(String?, String)>[];
 
@@ -221,6 +256,20 @@ class _PickupBridge extends PrintBridge {
   }
 }
 
+class _A4PickupBridge extends _PickupBridge {
+  final printed = <List<dynamic>>[];
+
+  @override
+  Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
+    if (method == 'printPickupCardPdf') {
+      printed.add(args);
+      expect(File(args[1] as String).readAsStringSync(), '%PDF-fixture');
+      return {'submitted': true, 'jobId': '123'};
+    }
+    return super.call(method, args);
+  }
+}
+
 class _ControlledDriverInstaller implements PickupDriverInstaller {
   _ControlledDriverInstaller(this.afterInstall);
 
@@ -258,6 +307,116 @@ class _ControlledDriverInstaller implements PickupDriverInstaller {
 }
 
 void main() {
+  testWidgets('A4 自定义拼版实时变化，超限后禁止生成和试打，单张选项独立', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1050, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final account = _A4PickupAccount()..printer = '卡纸队列';
+    final bridge = _A4PickupBridge()..queues = {'A4 办公打印机': 'Epson A4'};
+    const scenic = (id: '42', name: '测试景区', code: 'TEST');
+    final session = WorkstationSession(bridge, account: account)
+      ..identity = const WorkstationIdentity('7', '测试人员', 'operator', [scenic])
+      ..scenic = scenic;
+    addTearDown(session.dispose);
+    addTearDown(bridge.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: PickupCardsPage(session: session, visible: true)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('A4 批量打印'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 列 × 2 行 · 4 个/页'), findsOneWidget);
+    expect(find.text('A4 办公打印机'), findsOneWidget);
+    await tester.enterText(find.widgetWithText(TextField, '生成数量'), '25');
+    await tester.pump();
+    expect(find.text('预计 7 页 · 末页 1 个 · A4'), findsOneWidget);
+    await tester.tap(find.text('查看末页'));
+    await tester.pump();
+    expect(find.text('7 / 7'), findsOneWidget);
+    expect(find.text('TEST-000025'), findsOneWidget);
+
+    final width = find.widgetWithText(TextField, '单卡宽度');
+    final height = find.widgetWithText(TextField, '单卡高度');
+    await tester.enterText(width, '95.1');
+    await tester.enterText(height, '138.5');
+    await tester.pump();
+    expect(find.textContaining('排布占用 190.2 × 277 mm'), findsOneWidget);
+    expect(tester.widget<TextField>(width).decoration!.errorText, isNotNull);
+    expect(tester.widget<TextField>(height).decoration!.errorText, isNull);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '生成 PDF'))
+          .onPressed,
+      isNull,
+    );
+    if (Platform.isWindows || Platform.isMacOS) {
+      expect(
+        tester
+            .widget<OutlinedButton>(
+              find.widgetWithText(OutlinedButton, '试打一页样张'),
+            )
+            .onPressed,
+        isNull,
+      );
+    }
+    expect(account.requests, isEmpty);
+    expect(account.previews, isEmpty);
+
+    await tester.enterText(width, '54');
+    await tester.enterText(height, '65');
+    await tester.enterText(find.widgetWithText(TextField, '列数'), '3');
+    await tester.enterText(find.widgetWithText(TextField, '行数'), '4');
+    await tester.pumpAndSettle();
+    expect(find.text('3 列 × 4 行 · 12 个/页'), findsOneWidget);
+    if (Platform.isWindows || Platform.isMacOS) {
+      await tester.tap(find.text('试打一页样张'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+      expect(find.text('确认试打 A4 样张'), findsOneWidget);
+      expect(bridge.paperArguments, ['A4 办公打印机', 210, 297]);
+      await tester.tap(find.text('送打一页样张'));
+      final submitted = find.textContaining('A4 样张已提交到');
+      for (
+        var attempt = 0;
+        attempt < 50 && submitted.evaluate().isEmpty;
+        attempt++
+      ) {
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+      }
+      expect(submitted, findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(bridge.printed.single.skip(2), [210, 297]);
+      expect((account.previews.single['layout'] as Map)['grid'], {
+        'columns': 3,
+        'rows': 4,
+      });
+    }
+    await tester.tap(find.text('生成 PDF'));
+    await tester.pumpAndSettle();
+    expect((account.requests.single['layout'] as Map)['grid'], {
+      'columns': 3,
+      'rows': 4,
+    });
+    expect(find.text('PDF · A4 · 3 × 4 · 25 个 / 3 页'), findsOneWidget);
+    await tester.tap(find.text('单张取片卡'));
+    await tester.pumpAndSettle();
+    expect(find.text('80 × 120 mm'), findsOneWidget);
+    expect(find.text('卡纸队列'), findsOneWidget);
+    expect(find.text('排版设置'), findsOneWidget);
+    await tester.binding.setSurfaceSize(const Size(420, 900));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('A4 批量打印'));
+    await tester.pumpAndSettle();
+    expect(find.text('生成 A4 取片码'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
   late _PickupSavePicker savePicker;
   setUp(() {
     final original = FileSelectorPlatform.instance;

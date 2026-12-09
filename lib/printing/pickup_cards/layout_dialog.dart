@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../ui/workstation_form_dialog.dart';
 import 'layout.dart';
+import 'preview_marks.dart';
 
 class PickupLayoutDialog extends StatefulWidget {
   const PickupLayoutDialog({
@@ -508,12 +509,12 @@ class _PickupCardCanvas extends StatelessWidget {
     final color = Theme.of(context).colorScheme.primary;
     final selected = element == selection;
     final mark = switch (element) {
-      PickupElement.sun => Image.asset(
-        'assets/printing/wechat-mini-program-demo-code.png',
+      PickupElement.sun => const Image(
+        image: pickupSunSample,
         fit: BoxFit.contain,
       ),
       PickupElement.barcode => const SizedBox.expand(
-        child: CustomPaint(painter: _BarcodeSample()),
+        child: CustomPaint(painter: PickupBarcodeSample()),
       ),
       PickupElement.number => FittedBox(
         fit: BoxFit.scaleDown,
@@ -590,26 +591,4 @@ class _PickupCardCanvas extends StatelessWidget {
       ),
     );
   }
-}
-
-class _BarcodeSample extends CustomPainter {
-  const _BarcodeSample();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()..color = Colors.black;
-    final unit = size.width / 122;
-    final bars = math.Random(204);
-    for (var i = 10; i < 110;) {
-      final width = bars.nextInt(3) + 1;
-      canvas.drawRect(
-        Rect.fromLTWH(i * unit, 0, width * unit, size.height),
-        paint,
-      );
-      i += width + bars.nextInt(2) + 1;
-    }
-  }
-
-  @override
-  bool shouldRepaint(_BarcodeSample oldDelegate) => false;
 }

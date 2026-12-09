@@ -220,6 +220,13 @@ class WorkstationAccount {
     () => _storage.write(key: '$_key:pickup-printer', value: printer),
   );
 
+  Future<String?> preferredPickupA4Printer() =>
+      _withStorage(() => _storage.read(key: '$_key:pickup-a4-printer'));
+
+  Future<void> rememberPickupA4Printer(String printer) => _withStorage(
+    () => _storage.write(key: '$_key:pickup-a4-printer', value: printer),
+  );
+
   Future<void> rememberPickupExport(
     String userId,
     String scenicId,

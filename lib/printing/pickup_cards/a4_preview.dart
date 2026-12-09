@@ -1,0 +1,267 @@
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
+
+import 'a4_layout.dart';
+import 'layout.dart';
+import 'preview_marks.dart';
+
+class PickupA4Preview extends StatelessWidget {
+  const PickupA4Preview({
+    super.key,
+    required this.draft,
+    required this.layout,
+    required this.quantity,
+    required this.page,
+    required this.onPage,
+    required this.scenicCode,
+  });
+
+  final PickupA4Draft draft;
+  final PickupLayout? layout;
+  final int? quantity;
+  final int page;
+  final ValueChanged<int> onPage;
+  final String scenicCode;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final capacity = layout == null ? 0 : draft.columns * draft.rows;
+    final count = quantity ?? 0;
+    final pages = count == 0 || capacity == 0
+        ? 0
+        : (count + capacity - 1) ~/ capacity;
+    final current = pages == 0 ? 0 : page.clamp(1, pages);
+    final error = draft.error;
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('A4 纸面预览', style: theme.textTheme.titleMedium),
+                    if (capacity > 0)
+                      Text(
+                        '${draft.columns} 列 × ${draft.rows} 行 · $capacity 个/页',
+                      ),
+                  ],
+                ),
+                TextButton(
+                  onPressed: current < pages ? () => onPage(pages) : null,
+                  child: const Text('查看末页'),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          ColoredBox(
+            color: colors.surfaceContainerLow,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 242),
+                  child: AspectRatio(
+                    aspectRatio: PickupPaper.a4Width / PickupPaper.a4Height,
+                    child: error != null
+                        ? ColoredBox(
+                            color: colors.errorContainer,
+                            child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Center(
+                                child: Text(
+                                  draft.exceedsPaper &&
+                                          draft.width != null &&
+                                          draft.height != null
+                                      ? '超出 A4 可打印范围\n排布占用 ${draft.occupiedLabel}\n可用 190 × 277 mm'
+                                      : error,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: colors.onErrorContainer,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          )
+                        : _A4Sheet(
+                            layout: layout!,
+                            first: current == 0 ? 0 : (current - 1) * capacity,
+                            used: current == 0
+                                ? 0
+                                : math.min(
+                                    capacity,
+                                    count - (current - 1) * capacity,
+                                  ),
+                            scenicCode: scenicCode,
+                          ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Wrap(
+              spacing: 4,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('虚线为裁切线 · 示意码', style: theme.textTheme.bodySmall),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: '上一页',
+                      onPressed: current > 1 ? () => onPage(current - 1) : null,
+                      icon: const Icon(Icons.chevron_left),
+                    ),
+                    Text('$current / $pages'),
+                    IconButton(
+                      tooltip: '下一页',
+                      onPressed: current < pages
+                          ? () => onPage(current + 1)
+                          : null,
+                      icon: const Icon(Icons.chevron_right),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _A4Sheet extends StatelessWidget {
+  const _A4Sheet({
+    required this.layout,
+    required this.first,
+    required this.used,
+    required this.scenicCode,
+  });
+
+  final PickupLayout layout;
+  final int first, used;
+  final String scenicCode;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final grid = layout.grid!;
+      final scale = constraints.maxWidth / PickupPaper.a4Width;
+      final width = layout.paper.width * scale;
+      final height = layout.paper.height * scale;
+      final left = (constraints.maxWidth - grid.columns * width) / 2;
+      final top = (constraints.maxHeight - grid.rows * height) / 2;
+      return ColoredBox(
+        color: Colors.white,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            CustomPaint(
+              painter: _CutLines(grid, Rect.fromLTWH(left, top, width, height)),
+            ),
+            for (var index = 0; index < used; index++)
+              for (final element in PickupElement.values)
+                _mark(
+                  element,
+                  Offset(
+                    left + (index % grid.columns) * width,
+                    top + (index ~/ grid.columns) * height,
+                  ),
+                  scale,
+                  first + index + 1,
+                ),
+          ],
+        ),
+      );
+    },
+  );
+
+  Widget _mark(
+    PickupElement element,
+    Offset origin,
+    double scale,
+    int sampleNumber,
+  ) {
+    final position = layout[element];
+    final bounds = PickupLayout.extent(element, position);
+    return Positioned(
+      left: origin.dx + position.x * scale,
+      top: origin.dy + position.y * scale,
+      width: bounds.width * scale,
+      height: bounds.height * scale,
+      child: switch (element) {
+        PickupElement.sun => const Image(
+          image: pickupSunSample,
+          fit: BoxFit.contain,
+        ),
+        PickupElement.barcode => const CustomPaint(
+          painter: PickupBarcodeSample(),
+        ),
+        PickupElement.number => FittedBox(
+          alignment: Alignment.centerLeft,
+          fit: BoxFit.scaleDown,
+          child: Text(
+            '${scenicCode.toUpperCase()}-${sampleNumber.toString().padLeft(6, '0')}',
+            style: TextStyle(
+              color: Colors.black,
+              fontSize: position.width * .3528 * scale,
+            ),
+          ),
+        ),
+      },
+    );
+  }
+}
+
+class _CutLines extends CustomPainter {
+  const _CutLines(this.grid, this.cell);
+  final PickupGrid grid;
+  final Rect cell;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.black45
+      ..strokeWidth = .65;
+    final right = cell.left + grid.columns * cell.width;
+    final bottom = cell.top + grid.rows * cell.height;
+    for (var column = 0; column <= grid.columns; column++) {
+      final x = cell.left + column * cell.width;
+      for (var y = cell.top; y < bottom; y += 4) {
+        canvas.drawLine(
+          Offset(x, y),
+          Offset(x, math.min(y + 2, bottom)),
+          paint,
+        );
+      }
+    }
+    for (var row = 0; row <= grid.rows; row++) {
+      final y = cell.top + row * cell.height;
+      for (var x = cell.left; x < right; x += 4) {
+        canvas.drawLine(Offset(x, y), Offset(math.min(x + 2, right), y), paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CutLines oldDelegate) =>
+      grid != oldDelegate.grid || cell != oldDelegate.cell;
+}

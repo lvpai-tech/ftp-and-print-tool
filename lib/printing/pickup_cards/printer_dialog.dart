@@ -105,7 +105,7 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
           zenpertQueues.add(name);
         }
       }
-      if (Platform.isWindows) {
+      if (Platform.isWindows && !widget.paper.isA4) {
         installed =
             zenpertQueues.isNotEmpty ||
             (await widget.bridge.call('listPrinterDrivers') as List)
@@ -188,7 +188,9 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
   }
 
   Future<({bool available, String? error})>? _checkPaper(String? printer) =>
-      widget.fileName != null && printer != null ? _readPaper(printer) : null;
+      (widget.fileName != null || widget.paper.isA4) && printer != null
+      ? _readPaper(printer)
+      : null;
 
   Future<({bool available, String? error})> _readPaper(String printer) async {
     try {
@@ -237,6 +239,11 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
 
   String? get _status {
     if (_loading || _installing) return null;
+    if (widget.paper.isA4) {
+      return _queues.isEmpty && _readError == null
+          ? '请先在系统打印设置中添加 A4 打印机。'
+          : null;
+    }
     if (_zenpertQueues.isNotEmpty) return null;
     if (_driverInstalled == true) {
       return 'Zenpert 4T530 驱动已安装。请连接打印机，在 Windows 添加队列后刷新。';
@@ -263,6 +270,7 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
   ) {
     final file = widget.fileName;
     final size = widget.paper.label;
+    final a4 = widget.paper.isA4;
     final choice = _queues.contains(_choice) ? _choice : null;
     final error = _launchError ?? _readError;
     final checkingPaper = paper.connectionState == ConnectionState.waiting;
@@ -272,12 +280,18 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
         !busy &&
         _readError == null &&
         choice != null &&
-        (file == null || paperResult?.available == true);
+        (file == null && !a4 || paperResult?.available == true);
     return PopScope(
       canPop: !_installing,
       child: WorkstationFormDialog(
         canClose: !_installing,
-        title: file == null
+        title: a4
+            ? file == null
+                  ? '配置 A4 打印机'
+                  : widget.sample
+                  ? '确认试打 A4 样张'
+                  : '确认打印 A4 取片码'
+            : file == null
             ? '配置取片卡打印机'
             : widget.sample
             ? '确认试打取片卡'
@@ -287,8 +301,15 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
           spacing: 12,
           children: [
             if (file != null) Text(file),
-            if (file != null) Text('请装入 $size 卡纸，每页打印一张。'),
-            if (widget.sample) const Text('只打印一张排版样卡，不分配正式取片码。'),
+            if (file != null && a4)
+              Text(
+                '请装入 A4 纸，纵向、单面、原尺寸打印。每页最多 '
+                '${widget.paper.grid!.columns * widget.paper.grid!.rows} 个取片码。',
+              )
+            else if (file != null)
+              Text('请装入 $size 卡纸，每页打印一张。'),
+            if (widget.sample)
+              Text(a4 ? '只试打一页样张，不分配正式取片码。' : '只打印一张排版样卡，不分配正式取片码。'),
             if (busy) LinearProgressIndicator(value: _downloadProgress),
             if (_installing) Text(_installStatus!),
             if (_status case final status?) Text(status),
@@ -299,7 +320,7 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
               ),
             if (_queues.isNotEmpty)
               DropdownField<String>(
-                label: '取片卡打印机',
+                label: a4 ? 'A4 打印机' : '取片卡打印机',
                 placeholder: '请选择系统打印队列',
                 options: _queues,
                 value: choice,
@@ -334,7 +355,8 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
                 spacing: 6,
                 runSpacing: 4,
                 children: [
-                  if (Platform.isWindows &&
+                  if (!a4 &&
+                      Platform.isWindows &&
                       _driverInstalled != true &&
                       !_loading)
                     TextButton(
@@ -349,7 +371,7 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
                       onPressed: _openPrinterSettings,
                       child: const Text('打开系统打印设置'),
                     ),
-                  if (Platform.isMacOS && _zenpertQueues.isEmpty)
+                  if (!a4 && Platform.isMacOS && _zenpertQueues.isEmpty)
                     TextButton(
                       onPressed: _installDriver,
                       child: const Text('配置打印机驱动'),
@@ -389,7 +411,9 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
               file == null
                   ? '保存打印机'
                   : widget.sample
-                  ? '送打一张样卡'
+                  ? a4
+                        ? '送打一页样张'
+                        : '送打一张样卡'
                   : '送打此卷',
             ),
           ),

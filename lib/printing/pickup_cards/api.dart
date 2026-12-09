@@ -159,14 +159,18 @@ class PickupCardsApi {
     final batch = PickupExport.fromJson(
       await account.requestPickupCards(
         scenicId,
-        layout == null ? '' : '/layout',
+        layout == null
+            ? ''
+            : layout.grid == null
+            ? '/layout'
+            : '/a4',
         body: layout == null
             ? export
             : {'export': export, 'layout': layout.fields},
         post: true,
       ),
     );
-    if (layout != null && !batch.paper.matches(layout.paper)) {
+    if (layout != null && !batch.paper.matches(layout.outputPaper)) {
       throw const FormatException('后台返回的批次纸型与提交的排版不符');
     }
     return batch;
@@ -175,14 +179,14 @@ class PickupCardsApi {
   Future<Uint8List> sample(PickupLayout layout) async {
     final response = await account.requestPickupCards(
       scenicId,
-      '/layout/preview',
+      layout.grid == null ? '/layout/preview' : '/a4/preview',
       body: {'layout': layout.fields, 'codesOnly': true},
       post: true,
     );
     final paper = PickupPaper.fromJson(
       response['paper'] as Map<String, dynamic>,
     );
-    if (!paper.matches(layout.paper)) {
+    if (!paper.matches(layout.outputPaper)) {
       throw const FormatException('试打样张纸型与当前排版不符');
     }
     final bytes = base64Decode(response['pdf'] as String);
