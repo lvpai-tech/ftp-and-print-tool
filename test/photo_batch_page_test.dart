@@ -169,6 +169,90 @@ void main() {
   });
 
   for (final inline in [false, true]) {
+    testWidgets('${inline ? '上传照片' : '打印查看批次'}按取片码尾号和状态筛选', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(530, 740));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final ranges = <Map<String, dynamic>>[];
+      Future<dynamic> call(String method, List<dynamic> args) async {
+        if (method == 'listBatchStations') {
+          return [
+            {'id': '17', 'code': 'A17', 'name': '测试机位'},
+          ];
+        }
+        expect(method, 'listPhotoBatches');
+        ranges.add(args.single as Map<String, dynamic>);
+        return {
+          'canWrite': true,
+          'batches': [
+            for (final (id, cardTail, directory) in [
+              ('1', '004577', 'aggregated'),
+              ('2', '457720', 'pending_claim'),
+              ('3', null, 'incoming'),
+            ])
+              {
+                'id': id,
+                'cardTail': cardTail,
+                'receivedAt': '2026-11-24T08:33:5${id}Z',
+                'directory': directory,
+                'status': cardTail == null ? 'MISSING_END' : 'CARD',
+                'photos': [
+                  {
+                    'id': id,
+                    'ending': false,
+                    'receivedAt': '2026-11-24T08:33:5${id}Z',
+                  },
+                ],
+              },
+          ],
+        };
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: inline
+              ? Scaffold(
+                  body: CustomScrollView(
+                    slivers: [
+                      PhotoBatchTimeline.inline(
+                        call: call,
+                        scenicName: '测试景区',
+                        stationId: '17',
+                      ),
+                    ],
+                  ),
+                )
+              : _printBatchView(call: call, scenicName: '测试景区'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final search = find.widgetWithText(TextField, '搜索取片码尾号');
+      expect(search.hitTestable(), findsOneWidget);
+      await tester.enterText(search, ' 0045 ');
+      await tester.pumpAndSettle();
+      expect(find.text('取片卡 004577'), findsOneWidget);
+      expect(find.text('取片卡 457720'), findsNothing);
+      expect(find.text('未归批'), findsNothing);
+
+      await tester.tap(find.text('全部状态'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('待认领'));
+      await tester.pumpAndSettle();
+      expect(find.text('所选日期和状态下没有匹配的取片码'), findsOneWidget);
+      expect(ranges, hasLength(1));
+      await tester.tap(find.byTooltip('刷新批次'));
+      await tester.pumpAndSettle();
+      expect(ranges, hasLength(2));
+      expect(ranges.first, ranges.last);
+      expect(find.text('所选日期和状态下没有匹配的取片码'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('清除取片码搜索'));
+      await tester.pumpAndSettle();
+      expect(find.text('取片卡 457720'), findsOneWidget);
+      expect(find.text('取片卡 004577'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('${inline ? '上传任务列表' : '打印查看批次'}中拖动和批量归集各自确认，取消时不写入', (
       tester,
     ) async {

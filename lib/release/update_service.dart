@@ -14,6 +14,32 @@ const updateChannel = String.fromEnvironment(
 const releaseOrigin = 'https://cdn.hilvpai.com';
 const maxReleaseBytes = 512 * 1024 * 1024;
 
+Future<http.StreamedResponse> requestReleaseAsset(
+  http.Client client,
+  Uri uri,
+) => client
+    .send(
+      http.Request('GET', uri)
+        ..followRedirects = false
+        ..headers['Cache-Control'] = 'no-cache',
+    )
+    .timeout(const Duration(seconds: 15));
+
+Future<Map<String, dynamic>> readReleaseManifest(
+  http.StreamedResponse response,
+) async {
+  final bytes = BytesBuilder();
+  await for (final chunk in response.stream.timeout(
+    const Duration(seconds: 30),
+  )) {
+    if (bytes.length + chunk.length > 16384) throw StateError('版本清单过大，已拒绝');
+    bytes.add(chunk);
+  }
+  final data = jsonDecode(utf8.decode(bytes.takeBytes()));
+  if (data is! Map<String, dynamic>) throw StateError('版本清单格式错误');
+  return data;
+}
+
 /// 清单必须匹配构建通道、当前平台和正式 CDN；链接不允许跳转到任意域名。
 class ReleaseManifest {
   final int code;
@@ -155,34 +181,18 @@ class UpdateService {
     };
   }
 
-  Future<http.StreamedResponse> _get(Uri uri) => client
-      .send(
-        http.Request('GET', uri)
-          ..followRedirects = false
-          ..headers['Cache-Control'] = 'no-cache',
-      )
-      .timeout(const Duration(seconds: 15));
-
   Future<ReleaseManifest> check() async {
     ReleaseManifest.validateChannel(channel);
-    final response = await _get(
+    final response = await requestReleaseAsset(
+      client,
       Uri.parse(
         '${_releaseDirectory(platform, channel, windowsInstaller)}/latest.json',
       ),
     );
     if (response.statusCode == 404) throw StateError('当前平台尚未发布版本');
     if (response.statusCode != 200) throw StateError('版本清单读取失败，请稍后重试');
-    final bytes = BytesBuilder();
-    await for (final chunk in response.stream.timeout(
-      const Duration(seconds: 30),
-    )) {
-      if (bytes.length + chunk.length > 16384) throw StateError('版本清单过大，已拒绝');
-      bytes.add(chunk);
-    }
-    final data = jsonDecode(utf8.decode(bytes.takeBytes()));
-    if (data is! Map<String, dynamic>) throw StateError('版本清单格式错误');
     return ReleaseManifest.parse(
-      data,
+      await readReleaseManifest(response),
       platform,
       channel,
       windowsInstaller: windowsInstaller,
@@ -202,44 +212,62 @@ class UpdateService {
             release.url.path.endsWith('-setup.exe') != windowsInstaller)) {
       throw StateError('安装包与当前平台或环境不匹配');
     }
-    await cache.create(recursive: true);
-    final directory = await cache.createTemp('ftp-update-');
-    try {
-      final response = await _get(release.url);
-      if (response.statusCode != 200) throw StateError('下载失败，请稍后重试');
-      if (response.contentLength != null &&
-          response.contentLength != release.size) {
-        throw StateError('下载文件大小与清单不一致');
-      }
-      final part = File(p.join(directory.path, 'package.part'));
-      final writer = await part.open(mode: FileMode.write);
-      var received = 0;
-      try {
-        await for (final chunk in response.stream.timeout(
-          const Duration(seconds: 30),
-        )) {
-          received += chunk.length;
-          if (received > release.size) throw StateError('下载文件超出清单大小，已停止');
-          await writer.writeFrom(chunk);
-          progress(received / release.size);
-        }
-        await writer.flush();
-      } finally {
-        await writer.close();
-      }
-      if (received != release.size ||
-          (await sha256.bind(part.openRead()).first).toString() !=
-              release.sha256Hex) {
-        throw StateError('安装包完整性校验失败，已删除下载文件');
-      }
-      return await part.rename(
-        p.join(directory.path, p.posix.basename(release.url.path)),
-      );
-    } catch (_) {
-      await directory.delete(recursive: true);
-      rethrow;
-    }
+    return downloadVerifiedReleaseFile(
+      client: client,
+      url: release.url,
+      size: release.size,
+      sha256Hex: release.sha256Hex,
+      cache: cache,
+      progress: progress,
+      directoryPrefix: 'ftp-update-',
+    );
   }
 
   void close() => client.close();
+}
+
+Future<File> downloadVerifiedReleaseFile({
+  required http.Client client,
+  required Uri url,
+  required int size,
+  required String sha256Hex,
+  required Directory cache,
+  required void Function(double) progress,
+  required String directoryPrefix,
+}) async {
+  await cache.create(recursive: true);
+  final directory = await cache.createTemp(directoryPrefix);
+  try {
+    final response = await requestReleaseAsset(client, url);
+    if (response.statusCode != 200) throw StateError('下载失败，请稍后重试');
+    if (response.contentLength != null && response.contentLength != size) {
+      throw StateError('下载文件大小与清单不一致');
+    }
+    final part = File(p.join(directory.path, 'package.part'));
+    final writer = await part.open(mode: FileMode.write);
+    var received = 0;
+    try {
+      await for (final chunk in response.stream.timeout(
+        const Duration(seconds: 30),
+      )) {
+        received += chunk.length;
+        if (received > size) throw StateError('下载文件超出清单大小，已停止');
+        await writer.writeFrom(chunk);
+        progress(received / size);
+      }
+      await writer.flush();
+    } finally {
+      await writer.close();
+    }
+    if (received != size ||
+        (await sha256.bind(part.openRead()).first).toString() != sha256Hex) {
+      throw StateError('安装包完整性校验失败，已删除下载文件');
+    }
+    return await part.rename(
+      p.join(directory.path, p.posix.basename(url.path)),
+    );
+  } catch (_) {
+    await directory.delete(recursive: true);
+    rethrow;
+  }
 }

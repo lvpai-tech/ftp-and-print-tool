@@ -37,6 +37,7 @@ class WorkstationBridge extends ControlledBridge {
   String printerDriver = 'EPSON L8050 Series';
   bool failPrinterListing = false;
   bool failWindowsSave = false;
+  Completer<void>? pendingWindowsSave;
   String? queueDefaultResolution = '360 x 360';
   List<Map<String, dynamic>> printerJobs = [];
   int shutdownCount = 0;
@@ -72,7 +73,10 @@ class WorkstationBridge extends ControlledBridge {
         'defaultResolution': '720 x 720 DPI',
         'photoOptions': {
           'media': [
+            {'id': '1', 'label': '普通纸'},
             {'id': '325', 'label': 'Epson Premium Glossy'},
+            {'id': '396', 'label': '光泽照片纸'},
+            {'id': '353', 'label': '信封'},
           ],
           'quality': [
             {'id': 'HighQuality', 'label': 'HighQuality'},
@@ -89,6 +93,7 @@ class WorkstationBridge extends ControlledBridge {
     if (method == 'saveConfig' && Platform.isWindows) {
       calls.add(method);
       arguments[method] = args;
+      await pendingWindowsSave?.future;
       if (failWindowsSave) throw StateError('保存打印机参数失败');
       snapshot['config'] = {...config, ...args.single as Map};
       notifyListeners();
@@ -645,7 +650,7 @@ void main() {
   }
 
   for (final size in [const Size(375, 800), const Size(1000, 680)]) {
-    testWidgets('打印设置在 ${size.width} 宽可读取分辨率并保存队列', (tester) async {
+    testWidgets('打印设置在 ${size.width} 宽显示对应平台的选项', (tester) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -675,8 +680,20 @@ void main() {
         await tester.ensureVisible(parameters);
         await tester.tap(parameters);
         await tester.pumpAndSettle();
+        expect(find.text('照片尺寸：4 × 6 英寸'), findsOneWidget);
+        expect(find.text('相纸：有涂层，适合打印正式照片。'), findsOneWidget);
+        expect(find.text('普通纸：日常复印纸，适合试打。'), findsOneWidget);
         expect(find.text('当前作业画布：720 × 720 DPI'), findsOneWidget);
-        expect(find.text('送打位图按作业画布生成。'), findsOneWidget);
+        expect(find.text('双向打印在系统打印首选项中设置。'), findsOneWidget);
+        final paper = tester.widget<DropdownField<Object>>(
+          keyed('windows-photo-paper'),
+        );
+        expect(paper.options, hasLength(2));
+        expect(keyed('windows-photo-media'), findsNothing);
+        expect(keyed('windows-photo-quality'), findsOneWidget);
+        expect(keyed('windows-photo-resolution'), findsOneWidget);
+        expect(find.text('更多设置'), findsNothing);
+        expect(find.text('打开系统打印首选项'), findsOneWidget);
         expect(bridge.arguments['windowsPhotoSettings'], [
           WorkstationBridge.printer,
           false,
@@ -945,8 +962,8 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('窄窗添加第二台打印机并独立保存打印机位置备注', (tester) async {
-    tester.view.physicalSize = const Size(420, 780);
+  testWidgets('窄窗添加打印机弹窗保留抽屉选择并在确认后独立保存', (tester) async {
+    tester.view.physicalSize = const Size(375, 520);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -955,30 +972,112 @@ void main() {
     await tester.pumpAndSettle();
     await open(tester, 'open-print');
     await open(tester, 'print-settings-button');
-    await tester.tap(find.text('添加打印机'));
-    await tester.pumpAndSettle();
+    final add = find.widgetWithText(TextButton, '添加打印机');
+    final dialog = find.byType(Dialog);
+    Finder inDialog(Finder finder) =>
+        find.descendant(of: dialog, matching: finder);
     final arrow = find.descendant(
-      of: find.byType(DropdownField<String>),
+      of: inDialog(find.byType(DropdownField<String>)),
       matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
     );
-    await tester.ensureVisible(arrow);
-    await tester.tap(arrow);
-    await tester.pumpAndSettle();
-    expect(find.text(WorkstationBridge.printer).hitTestable(), findsNothing);
-    await tester.tap(
-      find.text(WorkstationBridge.alternatePrinter).hitTestable(),
+    final location = inDialog(find.widgetWithText(TextFormField, '打印机位置备注'));
+    final save = inDialog(find.widgetWithText(FilledButton, '添加此打印机'));
+    final cancel = inDialog(find.widgetWithText(OutlinedButton, '取消'));
+    final alternate = find
+        .text(WorkstationBridge.alternatePrinter)
+        .hitTestable();
+    Future<void> tap(Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(add);
+    expect(inDialog(find.text('添加打印机')), findsOneWidget);
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    final dialogBounds = tester.getRect(dialog);
+    final saveBounds = tester.getRect(save);
+    final trigger = inDialog(find.widgetWithText(OutlinedButton, '选择打印机'));
+    final triggerBounds = tester.getRect(trigger);
+    await tap(arrow);
+    expect(
+      find.widgetWithText(ListTile, WorkstationBridge.printer),
+      findsNothing,
     );
+    expect(alternate, findsOneWidget);
+    expect(tester.getRect(dialog), dialogBounds);
+    expect(tester.getRect(save), saveBounds);
+    expect(tester.getTopLeft(alternate).dy, greaterThan(triggerBounds.bottom));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
-    final location = find.widgetWithText(TextFormField, '打印机位置备注');
-    await tester.ensureVisible(location);
+    expect(alternate, findsNothing);
+    expect(dialog, findsOneWidget);
+
+    await tap(arrow);
+    await tap(alternate);
+    await tester.enterText(location, '取消的备注');
+    await tap(cancel);
+    expect(dialog, findsNothing);
+    expect(
+      tester
+          .widget<DropdownField<String>>(find.byType(DropdownField<String>))
+          .value,
+      WorkstationBridge.printer,
+    );
+    expect(bridge.calls, isNot(contains('saveConfig')));
+
+    await tap(add);
+    await tap(arrow);
+    await tap(alternate);
+    expect(tester.widget<TextFormField>(location).controller!.text, isEmpty);
+    await tap(save);
+    expect(inDialog(find.text('请输入打印机位置备注')), findsOneWidget);
+    expect(bridge.calls, isNot(contains('saveConfig')));
     await tester.enterText(location, '右侧出纸口');
-    final save = find.widgetWithText(
-      FilledButton,
-      Platform.isMacOS || Platform.isWindows ? '添加此打印机' : '保存打印设置',
+
+    if (Platform.isWindows) {
+      await tap(inDialog(find.byTooltip('打印机参数')));
+      final media = find.descendant(
+        of: keyed('windows-photo-paper'),
+        matching: find.byType(OutlinedButton),
+      );
+      await tap(media);
+      await tap(find.text('相纸').hitTestable());
+      await tap(find.text('应用到打印设置'));
+      expect(bridge.calls, isNot(contains('saveConfig')));
+
+      final pending = bridge.pendingWindowsSave = Completer<void>();
+      bridge.failWindowsSave = true;
+      await tap(save);
+      expect(tester.widget<OutlinedButton>(cancel).onPressed, isNull);
+      expect(
+        tester
+            .widget<IconButton>(
+              inDialog(
+                find.byWidgetPredicate(
+                  (widget) => widget is IconButton && widget.tooltip == '关闭弹窗',
+                ),
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(bridge.calls.where((call) => call == 'saveConfig'), hasLength(1));
+      pending.complete();
+      await tester.pumpAndSettle();
+      await tap(find.text('知道了'));
+      expect(tester.widget<TextFormField>(location).controller!.text, '右侧出纸口');
+      bridge.failWindowsSave = false;
+    }
+
+    await tap(save);
+    expect(dialog, findsNothing);
+    expect(
+      tester
+          .widget<DropdownField<String>>(find.byType(DropdownField<String>))
+          .value,
+      WorkstationBridge.alternatePrinter,
     );
-    await tester.ensureVisible(save);
-    await tester.tap(save);
-    await tester.pumpAndSettle();
     final patch = bridge.arguments['saveConfig']!.single as Map;
     final devices = (patch['photoPrinters'] as List).cast<Map>();
     expect(devices.map((device) => device['printer']), [
@@ -986,13 +1085,50 @@ void main() {
       WorkstationBridge.alternatePrinter,
     ]);
     expect(devices.last['location'], '右侧出纸口');
+    expect(patch.containsKey('printer'), isFalse);
     expect(
       devices.last['printDpi'],
       Platform.isMacOS || Platform.isWindows ? isNull : 300,
     );
     if (Platform.isMacOS) expect(devices.last['epsonPhotoPreset'], isFalse);
+    if (Platform.isWindows) {
+      expect(devices.last['windowsPhotoOptions'], {'media': '325'});
+    }
     expect(devices.last['autoPrint'], isTrue);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('默认窗口的添加弹窗提示所有系统队列均已加入时无法添加', (tester) async {
+    final bridge = WorkstationBridge()
+      ..snapshot['config']['photoPrinters'] = [
+        for (final name in [
+          WorkstationBridge.printer,
+          WorkstationBridge.alternatePrinter,
+        ])
+          {'printer': name, 'location': '', 'printDpi': 300, 'autoPrint': true},
+      ];
+    await tester.pumpWidget(PhotoFtpApp(session: WorkstationSession(bridge)));
+    await tester.pumpAndSettle();
+    await open(tester, 'open-print');
+    await open(tester, 'print-settings-button');
+    final add = find.widgetWithText(TextButton, '添加打印机');
+    await tester.ensureVisible(add);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    final dialog = find.byType(Dialog);
+    expect(dialog, findsOneWidget);
+    expect(tester.getCenter(dialog), tester.getCenter(find.byType(Navigator)));
+    expect(find.textContaining('没有可添加的打印机'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '添加此打印机'))
+          .onPressed,
+      isNull,
+    );
+    await tester.tap(find.byTooltip('关闭弹窗'));
+    await tester.pumpAndSettle();
+    expect(dialog, findsNothing);
+    expect(bridge.calls, isNot(contains('saveConfig')));
   });
 
   testWidgets('Windows 和 Mac 完成位置备注后自动保存', (tester) async {
@@ -1018,11 +1154,16 @@ void main() {
     expect(find.text('保存打印设置'), findsNothing);
   }, skip: !Platform.isMacOS && !Platform.isWindows);
 
-  testWidgets('Windows 窄窗逐项保存、失败回退并隔离队列参数', (tester) async {
+  testWidgets('Windows 窄窗保存纸张、失败回退并保留队列参数', (tester) async {
     tester.view.physicalSize = const Size(375, 650);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    const originalOptions = {
+      'media': '396',
+      'quality': 'HighQuality',
+      'resolution': 'BestQuality',
+    };
     final bridge = WorkstationBridge()
       ..snapshot['config']['photoPrinters'] = [
         for (final printer in [
@@ -1034,6 +1175,8 @@ void main() {
             'location': '',
             'highPrintQuality': false,
             'autoPrint': true,
+            if (printer == WorkstationBridge.printer)
+              'windowsPhotoOptions': originalOptions,
           },
       ];
     await tester.pumpWidget(PhotoFtpApp(session: WorkstationSession(bridge)));
@@ -1058,42 +1201,55 @@ void main() {
       await tap(find.text(label).hitTestable().last);
     }
 
-    String? value(String field) => tester
-        .widget<DropdownField<String>>(keyed('windows-photo-$field'))
-        .value;
     Map row(int index) =>
         (bridge.config['photoPrinters'] as List)[index] as Map;
 
+    Finder paperLabel(String label) => find.descendant(
+      of: keyed('windows-photo-paper'),
+      matching: find.text(label),
+    );
+
     await parameter(WorkstationBridge.printer);
-    await select('media', 'Epson Premium Glossy');
-    expect(row(0)['windowsPhotoOptions'], {'media': '325'});
+    expect(paperLabel('相纸'), findsOneWidget);
+    expect(row(0)['windowsPhotoOptions'], originalOptions);
+    await select('paper', '相纸');
+    expect(row(0)['windowsPhotoOptions'], {...originalOptions, 'media': '325'});
+    await select('paper', '普通纸');
+    expect(paperLabel('普通纸'), findsOneWidget);
+    expect(row(0)['windowsPhotoOptions'], {...originalOptions, 'media': '1'});
     expect(row(1)['windowsPhotoOptions'], isNull);
-    expect(value('media'), '325');
+
     bridge.failWindowsSave = true;
-    await select('quality', '高画质');
+    await select('paper', '相纸');
     expect(find.text('保存打印机参数失败', findRichText: true), findsOneWidget);
     await tap(find.text('知道了'));
-    expect(value('media'), '325');
-    expect(value('quality'), '');
-    expect(row(0)['windowsPhotoOptions'], {'media': '325'});
+    expect(paperLabel('普通纸'), findsOneWidget);
+    expect(row(0)['windowsPhotoOptions'], {...originalOptions, 'media': '1'});
     bridge.failWindowsSave = false;
-    await select('quality', '高画质');
+    await select('paper', '相纸');
+    expect(paperLabel('相纸'), findsOneWidget);
+    expect(row(0)['windowsPhotoOptions'], {...originalOptions, 'media': '325'});
+    await select('quality', '跟随驱动（标准）');
     expect(row(0)['windowsPhotoOptions'], {
       'media': '325',
-      'quality': 'HighQuality',
+      'resolution': 'BestQuality',
     });
     await tap(find.text('完成'));
 
     await parameter(WorkstationBridge.alternatePrinter);
-    expect(value('media'), '');
+    expect(paperLabel('普通纸'), findsOneWidget);
+    await select('paper', '相纸');
+    expect(paperLabel('相纸'), findsOneWidget);
+    expect(row(1)['windowsPhotoOptions'], {'media': '325'});
     await select('resolution', '360 × 360 DPI (Normal)');
-    expect(row(1)['windowsPhotoOptions'], {'resolution': 'Normal'});
+    expect(row(1)['windowsPhotoOptions'], {
+      'media': '325',
+      'resolution': 'Normal',
+    });
     expect(row(0)['windowsPhotoOptions'], {
       'media': '325',
-      'quality': 'HighQuality',
+      'resolution': 'BestQuality',
     });
-    await select('resolution', '跟随驱动（720 × 720 DPI）');
-    expect(row(1)['windowsPhotoOptions'], isEmpty);
     await tap(find.text('打开系统打印首选项'));
     expect(bridge.arguments['printerPreferences'], [
       WorkstationBridge.alternatePrinter,

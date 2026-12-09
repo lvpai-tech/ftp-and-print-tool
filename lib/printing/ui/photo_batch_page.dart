@@ -72,8 +72,10 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
   final _selected = <String>{};
   final _requests = <String, String>{};
   final _selectionOverlay = OverlayPortalController();
+  final _cardTailController = TextEditingController();
   List<Json>? _stations;
   List<Json> _batches = [];
+  String _cardTailQuery = '';
   String _directory = 'all';
   int? _intervalThreshold;
   String? _draggingPhotoId;
@@ -93,9 +95,22 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
 
   bool get _canWrite => !widget.inline || _uploadCanWrite;
 
-  List<Json> get _visibleBatches => _directory == 'all'
+  List<Json> get _statusBatches => _directory == 'all'
       ? _batches
       : _batches.where((batch) => batch['directory'] == _directory).toList();
+
+  List<Json> get _visibleBatches {
+    final batches = _statusBatches;
+    return _cardTailQuery.isEmpty
+        ? batches
+        : batches
+              .where(
+                (batch) =>
+                    (batch['cardTail'] as String?)?.contains(_cardTailQuery) ??
+                    false,
+              )
+              .toList();
+  }
 
   Json get _range => {
     'stationId': _station!,
@@ -117,6 +132,12 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         DateUtils.isSameDay(_day, _shanghaiToday())) {
       _refreshFromUploads = true;
     }
+  }
+
+  @override
+  void dispose() {
+    _cardTailController.dispose();
+    super.dispose();
   }
 
   bool get _canRefreshFromUploads =>
@@ -191,7 +212,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
       photo.batch['id'] != target['id'];
 
   Future<void> _move(_Dragged item, [Json? initialTarget]) async {
-    final targets = _visibleBatches
+    final targets = _statusBatches
         .where((target) => _canDrop(item, target))
         .toList();
     if (targets.isEmpty) return;
@@ -680,6 +701,36 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     final selectedStation = stations
         .where((row) => row['id'] == _station)
         .firstOrNull;
+    final searchEnabled = !_working && !_selecting && _draggingPhotoId == null;
+    final cardTailSearch = SizedBox(
+      width: 204,
+      child: TextField(
+        controller: _cardTailController,
+        enabled: searchEnabled,
+        keyboardType: TextInputType.number,
+        onChanged: (value) => setState(() => _cardTailQuery = value.trim()),
+        decoration: InputDecoration(
+          labelText: '搜索取片码尾号',
+          isDense: true,
+          constraints: const BoxConstraints(minHeight: 44),
+          prefixIcon: const Icon(Icons.search, size: 18),
+          prefixIconConstraints: const BoxConstraints(minWidth: 36),
+          suffixIcon: _cardTailController.text.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: '清除取片码搜索',
+                  icon: const Icon(Icons.clear, size: 18),
+                  onPressed: searchEnabled
+                      ? () {
+                          _cardTailController.clear();
+                          setState(() => _cardTailQuery = '');
+                        }
+                      : null,
+                ),
+          border: const OutlineInputBorder(),
+        ),
+      ),
+    );
     final dateFilter = _BatchDayMenu(
       day: _day,
       width: 176,
@@ -786,10 +837,12 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                     ),
                   ),
                 ),
+              if (widget.inline) cardTailSearch,
               dateFilter,
               statusFilter,
               refresh,
               if (_canWrite) selection,
+              if (!widget.inline) cardTailSearch,
               if (widget.inline &&
                   !_uploadCanWrite &&
                   !_loading &&
@@ -948,6 +1001,8 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
           ? '正在读取照片批次…'
           : _station == null
           ? '当前景区暂无机位'
+          : _cardTailQuery.isNotEmpty
+          ? '所选日期和状态下没有匹配的取片码'
           : _directory == 'all'
           ? '当天暂无收图'
           : '当天没有符合所选状态的批次';
@@ -1080,7 +1135,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     final status = batch['status'];
     final pending = _unassigned(batch);
     final canSelectGroup = _selecting && photos.any(_canSelect);
-    final hasDestination = _visibleBatches.length > 1;
+    final hasDestination = _statusBatches.length > 1;
     final count = photos.where(_isVisitorPhoto).length;
     final cardCount = photos.where(_isCardPhoto).length;
     final label = switch (status) {

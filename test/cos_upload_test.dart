@@ -104,6 +104,61 @@ void main() {
     });
   });
 
+  test('JPEG 尾部不匹配或 TIFF 转换失败后，原始字节仍发送到 COS', () async {
+    final fixture = await _QueueFixture.open();
+    final uploader = fixture.uploader();
+    final jpeg = img.encodeJpg(img.Image(width: 32, height: 24));
+    final withTrailer = [
+      ...jpeg,
+      0x35,
+      0x3d,
+      0xd9,
+      0x0b,
+      0,
+      0,
+      0,
+      0,
+      ...md5.convert(jpeg).bytes,
+    ];
+    final invalidTiff = List<int>.filled(24, 0);
+    await fixture.run(() async {
+      await uploader.start(fixture.inbox, null, cosProfile: fixture.profile);
+      for (final (name, bytes) in [
+        ('with-trailer.jpg', withTrailer),
+        ('unreadable.tiff', invalidTiff),
+      ]) {
+        final file = await File(p.join(fixture.inbox.path, name))
+            .writeAsBytes(bytes);
+        await _until(
+          () =>
+              uploader.jobs.firstOrNull?.state == 'accepted' &&
+              uploader.jobs.first.source == file.path,
+          '$name 完成实际请求传输',
+          describe: () => uploader.issues.toString(),
+        );
+        final job = uploader.jobs.first;
+        expect(await file.readAsBytes(), bytes);
+        expect(job.normalized, isFalse);
+        expect(
+          fixture.uploadedDigests[job.id],
+          sha256.convert(bytes).toString(),
+        );
+        expect(fixture.lastPrepare?['sha256'], fixture.uploadedDigests[job.id]);
+        expect(fixture.lastPrepare?['byteLength'], bytes.length);
+        expect(await job.readPhotoForReview(), bytes);
+        if (name.endsWith('.jpg')) {
+          fixture.ingested.add(job.id);
+          await _until(() => job.state == 'ingested', '服务端确认入库');
+        } else {
+          fixture.invalidImages.add(job.id);
+          await _until(() => job.state == 'failed', '服务端报告无法入库');
+          expect(job.error, '照片内容不合法或校验失败');
+          expect(job.ingestedAt, isNull);
+        }
+      }
+    });
+  });
+
   test('重复结束照在正式上传前和重启后都复用原上报与上传', () async {
     final fixture = await _QueueFixture.open();
     final uploader = fixture.uploader();
@@ -151,12 +206,7 @@ void main() {
   test('原片删除后续传，换监听目录改名重放复用服务器会话', () async {
     final fixture = await _QueueFixture.open();
     final original = File(p.join(fixture.inbox.path, 'camera.png'));
-    final uploader = fixture.uploader(
-      validateImage: (snapshot) async {
-        if (await original.exists()) await original.delete();
-        return img.decodePng(await snapshot.readAsBytes()) != null;
-      },
-    );
+    final uploader = fixture.uploader();
     await fixture.run(() async {
       await uploader.start(fixture.inbox, null, cosProfile: fixture.profile);
       final image = img.Image(width: 12, height: 12, numChannels: 3);
@@ -173,7 +223,7 @@ void main() {
         '原片等待重试',
       );
       final id = uploader.jobs.single.id;
-      expect(await original.exists(), isFalse);
+      await original.delete();
       await uploader.stop();
       await uploader.start(fixture.inbox, null, cosProfile: fixture.profile);
       await _until(() => fixture.uploaded.contains(id), '从待传副本续传');
@@ -1200,8 +1250,10 @@ class _QueueFixture {
   final notices = <String, String>{};
   final preparedExif = <String, Object?>{};
   final uploaded = <String>{};
+  final uploadedDigests = <String, String>{};
   final uploadedContentTypes = <String, String?>{};
   final ingested = <String>{};
+  final invalidImages = <String>{};
   final statusQueries = <String>{};
   final CosUploadProfile profile;
   final stations = <String, _QueueFixture>{};
@@ -1257,14 +1309,12 @@ class _QueueFixture {
 
   FolderUploader uploader({
     Duration stableFor = const Duration(milliseconds: 80),
-    Future<bool> Function(File)? validateImage,
   }) {
     final uploader = FolderUploader(
       storage: Directory(p.join(scratch.path, 'state')),
       stableFor: stableFor,
       scanInterval: const Duration(milliseconds: 30),
       retryDelay: const Duration(milliseconds: 300),
-      validateImage: validateImage,
     );
     addTearDown(() async {
       await uploader.stop();
@@ -1284,14 +1334,17 @@ class _QueueFixture {
   Future<void> _handleStation(HttpRequest request) async {
     final response = request.response;
     if (request.method == 'PUT') {
-      await request.drain<void>();
+      final digest = (await sha256.bind(request).first).toString();
       if (failNextUpload) {
         failNextUpload = false;
         response.statusCode = 503;
       } else {
-        uploaded.add(request.uri.pathSegments.last);
-        uploadedContentTypes[request.uri.pathSegments.last] = request.headers
-            .value(HttpHeaders.contentTypeHeader);
+        final id = request.uri.pathSegments.last;
+        uploaded.add(id);
+        uploadedDigests[id] = digest;
+        uploadedContentTypes[id] = request.headers.value(
+          HttpHeaders.contentTypeHeader,
+        );
       }
       await response.close();
       return;
@@ -1343,7 +1396,9 @@ class _QueueFixture {
         await response.close();
         return;
       }
-      data = {'status': ingested.contains(id) ? 'INGESTED' : 'PROCESSING'};
+      data = invalidImages.contains(id)
+          ? {'status': 'FAILED', 'errorCode': 'INVALID_IMAGE_OR_DIGEST'}
+          : {'status': ingested.contains(id) ? 'INGESTED' : 'PROCESSING'};
     } else {
       final id = request.uri.pathSegments[request.uri.pathSegments.length - 2];
       data = {'status': uploaded.contains(id) ? 'QUEUED' : 'AWAITING_UPLOAD'};

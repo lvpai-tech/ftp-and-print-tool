@@ -9,8 +9,15 @@ import 'package:zxing_lib/common.dart';
 Future<String?> decodeCard(File file) async =>
     compute(decodeCardBytes, await file.readAsBytes());
 
-Future<String?> decodeEndingBarcode(File file) async =>
-    compute(_decodeEndingBarcode, await file.readAsBytes());
+Future<String?> decodeEndingBarcode(File file) async {
+  final bytes = await file.readAsBytes();
+  try {
+    return await compute(_decodeEndingBarcode, bytes);
+  } catch (_) {
+    // 结束照识别是上传提示，交给服务端按收到的照片归集。
+    return null;
+  }
+}
 
 String? _decodeEndingBarcode(Uint8List bytes) =>
     decodeCardBytes(bytes, barcodeOnly: true);

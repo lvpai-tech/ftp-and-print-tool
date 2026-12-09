@@ -85,7 +85,7 @@ void main() {
       isTrue,
     );
   });
-  test('方向为 0 的手机 JPEG 保留原字节并通过预检和取片码预览', () async {
+  test('方向为 0 的手机 JPEG 保留原字节并能生成取片码预览', () async {
     final exif = img.ExifData()..imageIfd[0x0112] = img.IfdValueLong(0);
     final jpeg = img.injectJpgExif(primary(), exif)!;
     expect(img.decodeJpgExif(jpeg)?.imageIfd.orientation, 0);
@@ -95,15 +95,13 @@ void main() {
     );
     addTearDown(() => root.delete(recursive: true));
     final snapshot = await File('${root.path}/phone.JPG').writeAsBytes(jpeg);
-    final uploader = FolderUploader(storage: root);
     expect(await normalizePhotoSnapshot(snapshot), isFalse);
     expect(await snapshot.readAsBytes(), jpeg);
-    expect(await uploader.validateImage(snapshot), isTrue);
 
     final (_, size) = cardTailPreview(jpeg, sourcePath: snapshot.path);
     expect((size.width, size.height), (32, 24));
   });
-  test('带有效 MD5 尾部的手机 JPEG 通过上传预检，源文件保留', () async {
+  test('仅从待传副本移除已知前缀且 MD5 有效的 JPEG 尾部', () async {
     final jpeg = primary();
     final bytes = Uint8List.fromList([
       ...jpeg,
@@ -121,14 +119,12 @@ void main() {
     addTearDown(() => root.delete(recursive: true));
     final source = await File('${root.path}/phone.JPG').writeAsBytes(bytes);
     final snapshot = await source.copy('${root.path}/pending.jpg');
-    final uploader = FolderUploader(storage: root);
 
     expect(
       await normalizePhotoSnapshot(snapshot, sourcePath: source.path),
       isTrue,
     );
     expect(await snapshot.readAsBytes(), jpeg);
-    expect(await uploader.validateImage(snapshot), isTrue);
     expect(await source.readAsBytes(), bytes);
 
     final mismatched = Uint8List.fromList(bytes);

@@ -88,6 +88,7 @@ class AutoJob {
         final bytes = await File(path).readAsBytes();
         final expected = digest;
         if (path == source && needsPhotoTranscode(path)) {
+          if (sha256.convert(bytes).toString() == expected) return bytes;
           final jpeg = await normalizedCameraPhoto(bytes, path);
           if (sha256.convert(jpeg).toString() == expected) return jpeg;
           break;
@@ -158,7 +159,6 @@ class FolderUploader extends ChangeNotifier {
   static const listeningMessage = '正在监听 · 文件稳定后自动上传';
   final Directory storage;
   final Duration scanInterval, stableFor, retryDelay;
-  final Future<bool> Function(File) validateImage;
   final UploadSlots? transferSlots;
   final UploadSlots? preparationSlots;
   final Map<String, AutoJob> _jobs = {};
@@ -275,10 +275,9 @@ class FolderUploader extends ChangeNotifier {
     this.scanInterval = const Duration(seconds: 2),
     this.stableFor = const Duration(seconds: 3),
     this.retryDelay = const Duration(seconds: 5),
-    Future<bool> Function(File)? validateImage,
-  }) : validateImage = validateImage ?? _decodeImage;
+  });
 
-  static Future<bool> _decodeImage(File file) async {
+  static Future<bool> _validateLegacyFtpImage(File file) async {
     final input = await file.open();
     try {
       final length = await input.length();
@@ -1070,7 +1069,7 @@ class FolderUploader extends ChangeNotifier {
         if (!running) return;
         if (!copied || _signature(await file.stat()) != signature) continue;
       } catch (_) {
-        // 解码失败的照片仍交原上传准备流程统一校验。
+        // 结束照预识别失败时，正式上传队列仍处理该文件。
         if (_signature(await file.stat()) != signature) continue;
       } finally {
         if (await snapshot.exists()) await snapshot.delete();
@@ -1157,10 +1156,18 @@ class FolderUploader extends ChangeNotifier {
       var captureMetadata = _cos != null && transcodes
           ? await readCameraMetadata(snapshot, file.path, raw: raw)
           : null;
-      final normalized = await normalizePhotoSnapshot(
-        snapshot,
-        sourcePath: file.path,
-      );
+      var normalized = false;
+      try {
+        normalized = await normalizePhotoSnapshot(
+          snapshot,
+          sourcePath: file.path,
+        );
+      } on FileSystemException {
+        rethrow;
+      } catch (_) {
+        if (_cos == null) rethrow;
+        // 转换完成后才会写入副本。COS 解析失败时交服务端校验原始字节。
+      }
       // JPEG/MPO normalization selects a frame without rewriting its EXIF.
       if (_cos != null && !transcodes) {
         captureMetadata = await readCameraMetadata(
@@ -1169,10 +1176,14 @@ class FolderUploader extends ChangeNotifier {
           raw: false,
         );
       }
-      try {
-        if (!await validateImage(snapshot)) throw StateError('照片无法解码');
-      } catch (_) {
-        throw StateError('照片无法解码');
+      if (_cos == null) {
+        try {
+          if (!await _validateLegacyFtpImage(snapshot)) {
+            throw StateError('照片无法解码');
+          }
+        } catch (_) {
+          throw StateError('照片无法解码');
+        }
       }
       final digest = (await sha256.bind(snapshot.openRead()).first).toString();
       final relative = _uploadRelative(file.path);

@@ -5,10 +5,14 @@ import 'dart:convert';
 // ignore: depend_on_referenced_packages
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lvpai_ftp_client/printing/pickup_cards/api.dart';
+import 'package:lvpai_ftp_client/printing/pickup_cards/driver_installer.dart';
 import 'package:lvpai_ftp_client/printing/pickup_cards/layout.dart';
 import 'package:lvpai_ftp_client/printing/pickup_cards/layout_dialog.dart';
 import 'package:lvpai_ftp_client/printing/pickup_cards/page.dart';
+import 'package:lvpai_ftp_client/printing/pickup_cards/printer_dialog.dart';
 import 'package:lvpai_ftp_client/printing/print_bridge.dart';
+import 'package:lvpai_ftp_client/release/update_service.dart';
 import 'package:lvpai_ftp_client/ui/workstation_shell.dart';
 import 'package:lvpai_ftp_client/workstation_account.dart';
 import 'package:lvpai_ftp_client/workstation_session.dart';
@@ -107,6 +111,52 @@ class _PickupAccount extends WorkstationAccount {
   }
 }
 
+class _ScenicPickupAccount extends _PickupAccount {
+  final recentScenics = <String>[];
+  final exports = <(String, Map<String, Object>)>[];
+  final pendingByScenic = <String, String?>{
+    '42': jsonEncode(PickupExportRequest(9, true, PickupFormat.pdf).fields),
+  };
+  final alternatePaper = const {'widthMm': 90, 'heightMm': 140};
+
+  @override
+  Future<String?> pickupCardLayout(String userId, String scenicId) async =>
+      scenicId == '43'
+      ? jsonEncode({...PickupLayout.standard.fields, ...alternatePaper})
+      : null;
+
+  @override
+  Future<String?> pendingPickupExport(String userId, String scenicId) async =>
+      pendingByScenic[scenicId];
+
+  @override
+  Future<void> rememberPickupExport(
+    String userId,
+    String scenicId,
+    String? request,
+  ) async => pendingByScenic[scenicId] = request;
+
+  @override
+  Future<Map<String, dynamic>> requestPickupCards(
+    String scenicId,
+    String suffix, {
+    Map<String, Object>? body,
+    bool post = false,
+  }) async {
+    final batch = {..._PickupAccount.batch, 'batchNo': 'QR-TEST-$scenicId'};
+    if (post) {
+      expect(suffix, '/layout');
+      exports.add((scenicId, body!));
+      return {...batch, 'paper': alternatePaper};
+    }
+    expect(suffix, isEmpty);
+    recentScenics.add(scenicId);
+    return {
+      'exports': [batch],
+    };
+  }
+}
+
 class _PickupSavePicker extends FileSelectorPlatform {
   final requests = <(String?, String)>[];
 
@@ -162,13 +212,49 @@ class _PickupBridge extends PrintBridge {
       return null;
     }
     expect(method, 'listPrinters');
-    if (!Platform.isWindows) return queues.keys.toList();
+    if (args.isEmpty) return queues.keys.toList();
     expect(args, [true]);
     return [
       for (final entry in queues.entries)
         {'Name': entry.key, 'DriverName': entry.value},
     ];
   }
+}
+
+class _ControlledDriverInstaller implements PickupDriverInstaller {
+  _ControlledDriverInstaller(this.afterInstall);
+
+  final void Function() afterInstall;
+  int calls = 0;
+
+  @override
+  Future<PickupDriverPackage?> find() async => PickupDriverPackage.parse(
+    {
+      'model': 'Zenpert 4T530',
+      'platform': 'windows-x64',
+      'channel': updateChannel,
+      'version': '1',
+      'sizeBytes': 10,
+      'sha256': 'a' * 64,
+      'signer': 'A' * 40,
+    },
+    'windows-x64',
+    updateChannel,
+  );
+
+  @override
+  Future<void> install(
+    PickupDriverPackage package,
+    void Function(PickupDriverStage, [double?]) report,
+  ) async {
+    calls++;
+    report(PickupDriverStage.downloading, 1);
+    report(PickupDriverStage.installing);
+    afterInstall();
+  }
+
+  @override
+  void close() {}
 }
 
 void main() {
@@ -179,6 +265,35 @@ void main() {
     FileSelectorPlatform.instance = savePicker;
     addTearDown(() => FileSelectorPlatform.instance = original);
   });
+
+  testWidgets('安装后重新检测原批次纸型并等待确认送打', (tester) async {
+    final bridge = _PickupBridge()..queues = {};
+    addTearDown(bridge.dispose);
+    final installer = _ControlledDriverInstaller(() {
+      bridge.drivers = ['Zenpert 4T530'];
+      bridge.queues = {'柜台取片卡': 'Zenpert 4T530'};
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PickupPrinterDialog(
+            bridge: bridge,
+            fileName: 'QR-TEST-001.pdf',
+            paper: PickupPaper.legacy,
+            createInstaller: () => installer,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(installer.calls, 0);
+    await tester.tap(find.text('配置打印机驱动'));
+    await tester.pumpAndSettle();
+    expect(installer.calls, 1);
+    expect(bridge.paperArguments, ['柜台取片卡', 54, 90]);
+    expect(find.text('可按 54 × 90 mm 打印。'), findsOneWidget);
+    expect(find.text('送打此卷'), findsOneWidget);
+  }, skip: !Platform.isWindows);
 
   for (final width in [375.0, 1280.0]) {
     testWidgets('排版画布在 ${width.toInt()} px 居中、试打和保存草稿', (tester) async {
@@ -304,6 +419,85 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byType(PickupCardsPage), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('打印取片码在 ${width.toInt()} px 按所选景区查询和制卡', (tester) async {
+      setMockWorkstationCredentials({});
+      await tester.binding.setSurfaceSize(Size(width, 850));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final account = _ScenicPickupAccount();
+      final bridge = _PickupBridge();
+      const current = (id: '42', name: '张家界·武陵源', code: 'TEST-A');
+      const alternate = (id: '43', name: '测试景区乙', code: 'TEST-B');
+      final session = WorkstationSession(bridge, account: account)
+        ..scenic = current
+        ..identity = const WorkstationIdentity('7', '测试人员', 'operator', [
+          current,
+          alternate,
+        ]);
+      addTearDown(session.dispose);
+      addTearDown(bridge.dispose);
+      await tester.pumpWidget(
+        MaterialApp(home: WorkstationShell(session: session)),
+      );
+      await tester.tap(find.text('更多'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('打印取片码'));
+      await tester.pumpAndSettle();
+      final trigger = find.widgetWithText(OutlinedButton, current.name);
+      final batchA = find.text('QR-TEST-42');
+      final batchB = find.text('QR-TEST-43');
+      final retry = find.text('核对并重试生成 PDF');
+      final generate = find.text('生成 PDF');
+      expect(batchA, findsOneWidget);
+      expect(retry, findsOneWidget);
+
+      final triggerRect = tester.getRect(trigger);
+      final titlePosition = tester.getTopLeft(find.text('生成取片卡'));
+      await tester.tap(trigger);
+      await tester.pumpAndSettle();
+      final option = find.widgetWithText(ListTile, alternate.name);
+      final search = find.widgetWithText(TextField, '搜索景区名称');
+      final menu = find
+          .ancestor(of: search, matching: find.byType(ListView))
+          .first;
+      final menuRect = tester.getRect(menu);
+      expect(menuRect.top, greaterThan(triggerRect.bottom));
+      expect(menuRect.left, triggerRect.left);
+      expect(menuRect.width, triggerRect.width);
+      expect(tester.getTopLeft(find.text('生成取片卡')), titlePosition);
+      await tester.enterText(search, '景区乙');
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ListTile, current.name), findsNothing);
+      await tester.tap(option);
+      await tester.pumpAndSettle();
+      expect(search, findsNothing);
+      expect(session.scenic, current);
+      expect(batchA, findsNothing);
+      expect(batchB, findsOneWidget);
+      expect(retry, findsNothing);
+      expect(find.text('90 × 140 mm'), findsOneWidget);
+
+      await tester.tap(generate);
+      await tester.pumpAndSettle();
+      final (scenicId, body) = account.exports.single;
+      expect(scenicId, alternate.id);
+      expect(body['export'], containsPair('scenicId', alternate.id));
+      expect(body['export'], containsPair('quantity', 2));
+      expect(body['layout'], containsPair('widthMm', 90));
+      expect(account.pendingByScenic[alternate.id], isNull);
+
+      await tester.tap(find.widgetWithText(OutlinedButton, alternate.name));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, current.name));
+      await tester.pumpAndSettle();
+      expect(account.recentScenics, [current.id, alternate.id, current.id]);
+      expect(batchA, findsOneWidget);
+      expect(batchB, findsNothing);
+      expect(retry, findsOneWidget);
+      expect(find.text('9'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });

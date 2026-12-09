@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as path;
 
+import '../../ui/dropdown_field.dart';
 import '../../ui/workstation_form_dialog.dart';
+import '../../workstation_account.dart';
 import '../../workstation_session.dart';
 import 'api.dart';
 import 'layout.dart';
@@ -28,11 +30,58 @@ class PickupCardsPage extends StatefulWidget {
 }
 
 class _PickupCardsPageState extends State<PickupCardsPage> {
-  late final _scenic = widget.session.scenic!;
+  String? _selectedScenicId;
+
+  @override
+  Widget build(BuildContext context) {
+    final session = widget.session;
+    final identity = session.identity!;
+    final scenics = identity.scenics;
+    final current = session.scenic!;
+    final selectedId = _selectedScenicId ?? current.id;
+    final scenic =
+        scenics.where((scenic) => scenic.id == selectedId).firstOrNull ??
+        current;
+    return _ScenicPickupCardsPage(
+      key: ValueKey((identity.id, scenic.id)),
+      session: session,
+      visible: widget.visible,
+      scenic: scenic,
+      scenics: scenics,
+      onChangeScenic: (target) {
+        if (target.id != scenic.id) {
+          setState(() => _selectedScenicId = target.id);
+        }
+      },
+    );
+  }
+}
+
+class _ScenicPickupCardsPage extends StatefulWidget {
+  const _ScenicPickupCardsPage({
+    super.key,
+    required this.session,
+    required this.visible,
+    required this.scenic,
+    required this.scenics,
+    required this.onChangeScenic,
+  });
+
+  final WorkstationSession session;
+  final bool visible;
+  final WorkstationScenic scenic;
+  final List<WorkstationScenic> scenics;
+  final ValueChanged<WorkstationScenic> onChangeScenic;
+
+  @override
+  State<_ScenicPickupCardsPage> createState() => _ScenicPickupCardsPageState();
+}
+
+class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   late final _api = PickupCardsApi(
     widget.session.account!,
     widget.session.identity!.id,
-    _scenic.id,
+    widget.scenic.id,
   );
   final _quantity = TextEditingController(text: '2');
   List<PickupExport> _exports = [];
@@ -99,7 +148,7 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
       barrierDismissible: false,
       builder: (_) => PickupLayoutDialog(
         initial: _layout,
-        scenicCode: _scenic.code,
+        scenicCode: widget.scenic.code,
         onSave: _api.rememberLayout,
         onTest: _testPrint,
       ),
@@ -362,6 +411,7 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
     required PickupPaper paper,
     String? fileName,
     bool sample = false,
+    bool autoInstall = false,
   }) async {
     if (!await _connectPrinter() || !mounted) return null;
     final session = widget.session;
@@ -376,22 +426,27 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
         fileName: fileName,
         paper: paper,
         sample: sample,
+        autoInstall: autoInstall,
       ),
     );
   }
 
-  Future<void> _configurePrinter() => _perform(() async {
-    final printer = await _choosePrinter(paper: _layout.paper);
-    if (printer == null || !mounted) return;
-    await widget.session.account!.rememberPickupPrinter(printer);
-    if (!mounted) return;
-    setState(() {
-      _printer = printer;
-      _preferredPrinter = Future.value(printer);
-      _message = '已保存取片卡打印机「$printer」。';
-    });
-    if (Platform.isWindows) await _registerPaper(printer, _layout.paper);
-  });
+  Future<void> _configurePrinter({bool autoInstall = false}) =>
+      _perform(() async {
+        final printer = await _choosePrinter(
+          paper: _layout.paper,
+          autoInstall: autoInstall,
+        );
+        if (printer == null || !mounted) return;
+        await widget.session.account!.rememberPickupPrinter(printer);
+        if (!mounted) return;
+        setState(() {
+          _printer = printer;
+          _preferredPrinter = Future.value(printer);
+          _message = '已保存取片卡打印机「$printer」。';
+        });
+        if (Platform.isWindows) await _registerPaper(printer, _layout.paper);
+      });
 
   Future<void> _print(PickupExport batch, PickupFile file) async {
     final session = widget.session;
@@ -469,10 +524,17 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               spacing: 4,
               children: [
-                Text(
-                  _scenic.name,
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                SizedBox(
+                  width: 224,
+                  child: DropdownField<WorkstationScenic>(
+                    label: '取片卡景区',
+                    showLabel: false,
+                    placeholder: widget.scenic.name,
+                    searchHint: '搜索景区名称',
+                    options: widget.scenics,
+                    labelFor: (scenic) => scenic.name,
+                    value: widget.scenic,
+                    onChanged: _busy ? null : widget.onChangeScenic,
                   ),
                 ),
                 Text(
@@ -583,17 +645,32 @@ class _PickupCardsPageState extends State<PickupCardsPage> {
               const Divider(height: 1),
               FutureBuilder<String?>(
                 future: _preferredPrinter,
-                builder: (context, snapshot) => _setting(
-                  context,
-                  icon: Icons.print_outlined,
-                  title: '取片卡打印机',
-                  value: snapshot.connectionState == ConnectionState.waiting
-                      ? '正在读取…'
-                      : snapshot.hasError
-                      ? '读取配置失败'
-                      : snapshot.data ?? '未配置',
-                  action: '配置打印机',
-                  onPressed: _busy ? null : _configurePrinter,
+                builder: (context, snapshot) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    _setting(
+                      context,
+                      icon: Icons.print_outlined,
+                      title: '取片卡打印机',
+                      value: snapshot.connectionState == ConnectionState.waiting
+                          ? '正在读取…'
+                          : snapshot.hasError
+                          ? '读取配置失败'
+                          : snapshot.data ?? '未配置',
+                      action: '配置打印机',
+                      onPressed: _busy ? null : _configurePrinter,
+                    ),
+                    if (Platform.isWindows &&
+                        snapshot.connectionState == ConnectionState.done &&
+                        !snapshot.hasError &&
+                        snapshot.data == null)
+                      FilledButton(
+                        onPressed: _busy
+                            ? null
+                            : () => _configurePrinter(autoInstall: true),
+                        child: const Text('配置打印机驱动'),
+                      ),
+                  ],
                 ),
               ),
             ],
