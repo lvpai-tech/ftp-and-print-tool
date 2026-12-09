@@ -132,11 +132,14 @@ class _PickupLayoutDialogState extends State<PickupLayoutDialog> {
     double value,
     ValueChanged<double> change, {
     String unit = 'mm',
+    int stepTenths = 1,
   }) => _MeasurementField(
     key: ValueKey((label, _fieldRevision)),
     label: label,
     value: value,
     unit: unit,
+    stepTenths: stepTenths,
+    enabled: !_busy,
     onCommit: change,
   );
 
@@ -154,11 +157,13 @@ class _PickupLayoutDialogState extends State<PickupLayoutDialog> {
         '纸张宽度',
         _draft.paper.width,
         (value) => _update(_draft.resizePaper(width: value)),
+        stepTenths: 10,
       ),
       _field(
         '纸张长度',
         _draft.paper.height,
         (value) => _update(_draft.resizePaper(height: value)),
+        stepTenths: 10,
       ),
     ),
     const Divider(),
@@ -217,6 +222,7 @@ class _PickupLayoutDialogState extends State<PickupLayoutDialog> {
             position.width,
             (value) => _update(_draft.adjust(element, width: value)),
             unit: 'pt',
+            stepTenths: 10,
           ),
         },
         if (element == PickupElement.sun) const Text('保持正方形'),
@@ -352,11 +358,15 @@ class _MeasurementField extends StatefulWidget {
     required this.label,
     required this.value,
     required this.unit,
+    required this.stepTenths,
+    required this.enabled,
     required this.onCommit,
   });
 
   final String label, unit;
   final double value;
+  final int stepTenths;
+  final bool enabled;
   final ValueChanged<double> onCommit;
 
   @override
@@ -374,26 +384,34 @@ class _MeasurementFieldState extends State<_MeasurementField> {
     if (!_focus.hasFocus) _commit();
   }
 
-  void _commit() {
-    if (!_edited) return;
+  void _commit({int deltaTenths = 0}) {
+    if (!_edited && deltaTenths == 0) return;
+    final entered = _edited ? double.tryParse(_controller.text) : widget.value;
     _edited = false;
-    final number = double.tryParse(_controller.text);
-    if (number != null && number.isFinite) {
-      widget.onCommit((number * 10).roundToDouble() / 10);
+    if (entered != null || deltaTenths != 0) {
+      final value = entered ?? widget.value;
+      if (value.isFinite) {
+        widget.onCommit(((value * 10).round() + deltaTenths) / 10);
+      }
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_edited) {
-        _controller.text = pickupMeasurement(widget.value);
-      }
+      if (mounted) _syncText();
     });
+  }
+
+  void _syncText() {
+    final text = pickupMeasurement(widget.value);
+    if (_edited || _controller.text == text) return;
+    _controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
   }
 
   @override
   void didUpdateWidget(covariant _MeasurementField oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_edited && widget.value != oldWidget.value) {
-      _controller.text = pickupMeasurement(widget.value);
-    }
+    if (widget.value != oldWidget.value) _syncText();
   }
 
   @override
@@ -403,31 +421,91 @@ class _MeasurementFieldState extends State<_MeasurementField> {
     super.dispose();
   }
 
+  Widget _stepButton(String tooltip, IconData icon, int deltaTenths) =>
+      IconButton(
+        tooltip: '$tooltip${widget.label}',
+        icon: Icon(icon, size: 16),
+        style: IconButton.styleFrom(
+          minimumSize: Size.zero,
+          padding: EdgeInsets.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+        ),
+        onPressed: widget.enabled
+            ? () => _commit(deltaTenths: deltaTenths)
+            : null,
+      );
+
   @override
-  Widget build(BuildContext context) => TextField(
-    controller: _controller,
-    focusNode: _focus,
-    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-    inputFormatters: [
-      TextInputFormatter.withFunction(
-        (oldValue, newValue) => RegExp(r'^\d*(\.\d*)?$').hasMatch(newValue.text)
-            ? newValue
-            : oldValue,
-      ),
-      LengthLimitingTextInputFormatter(7),
-    ],
-    decoration: InputDecoration(
-      labelText: widget.label,
-      suffixText: widget.unit,
-      isDense: true,
-      border: const OutlineInputBorder(),
-    ),
-    onChanged: (_) => _edited = true,
-    onSubmitted: (_) => _commit(),
-    onTapOutside: (_) {
-      _commit();
-      _focus.unfocus();
+  Widget build(BuildContext context) => CallbackShortcuts(
+    bindings: {
+      const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+          _commit(deltaTenths: widget.stepTenths),
+      const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+          _commit(deltaTenths: -widget.stepTenths),
     },
+    child: TextField(
+      controller: _controller,
+      focusNode: _focus,
+      groupId: _focus,
+      enabled: widget.enabled,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+      inputFormatters: [
+        TextInputFormatter.withFunction(
+          (oldValue, newValue) =>
+              RegExp(r'^\d*(\.\d*)?$').hasMatch(newValue.text)
+              ? newValue
+              : oldValue,
+        ),
+        LengthLimitingTextInputFormatter(7),
+      ],
+      decoration: InputDecoration(
+        labelText: widget.label,
+        isDense: true,
+        contentPadding: const EdgeInsets.fromLTRB(9, 12, 0, 12),
+        border: const OutlineInputBorder(),
+        suffixIconConstraints: const BoxConstraints(minHeight: 44),
+        suffixIcon: TextFieldTapRegion(
+          groupId: _focus,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(widget.unit, style: Theme.of(context).textTheme.labelSmall),
+              SizedBox(
+                width: 30,
+                height: 44,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: _stepButton(
+                        '增加',
+                        Icons.keyboard_arrow_up_rounded,
+                        widget.stepTenths,
+                      ),
+                    ),
+                    Expanded(
+                      child: _stepButton(
+                        '减少',
+                        Icons.keyboard_arrow_down_rounded,
+                        -widget.stepTenths,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      onChanged: (_) => _edited = true,
+      onSubmitted: (_) => _commit(),
+      onTapOutside: (_) {
+        _commit();
+        _focus.unfocus();
+      },
+    ),
   );
 }
 

@@ -944,105 +944,56 @@ void main() {
     ]);
   });
 
-  test('Node 和 Dart 双向锁定并读回逐张恢复记录', () async {
-    final workingDirectory = Directory.current.path;
+  test('读取旧版 Node 的未确认作业、待回写结果和取片位置', () async {
     final root = Directory(p.join(directory.path, '.runtime'));
-    final script = p.join(
-      workingDirectory,
-      'print-runtime',
-      'src',
-      'print-recovery.js',
+    const base = 'http://127.0.0.1:9000/api/operation';
+    // SHA-256 of the old Node JSON.stringify([base, profile]) scope.
+    const scope =
+        '7d61ec57b79a189cd1beb1e98e6d6caa42dc12b711f452612b9a86382c31c707';
+    final recoveryPath = p.join(root.path, 'print-recovery', scope);
+    final pickupLocations = Directory(p.join(recoveryPath, 'pickup-locations'));
+    await pickupLocations.create(recursive: true);
+    await File(p.join(recoveryPath, '1.json')).writeAsString('''
+{"version":1,"id":"1","attempt":1,"assignedPrinter":"A","sheets":[
+  {"kind":"ORIGINAL","fileUrl":"/print-agents/jobs/1/files/PHOTO/1",
+   "state":"UNCERTAIN","printer":"A","location":"A 取片",
+   "documentName":"lvpai-one","spoolId":12}
+]}
+''');
+    await File(p.join(recoveryPath, '2.json')).writeAsString('''
+{"version":1,"id":"2","attempt":2,"assignedPrinter":"A","sheets":[
+  {"kind":"ORIGINAL","fileUrl":"/print-agents/jobs/2/files/PHOTO/1",
+   "state":"DONE","printer":"A","location":"A 取片",
+   "documentName":"lvpai-two","spoolId":13}
+],"result":{"attempt":2,"status":"PRINTED","completedSheets":1}}
+''');
+    await File(p.join(pickupLocations.path, '2.json')).writeAsString(
+      '{"attempt":2,"locations":[{"printer":"A","location":"A 取片","sheets":1}]}',
     );
-    final nodeLock = p.join(
-      workingDirectory,
-      'print-runtime',
-      'src',
-      'single-instance.js',
-    );
-    final dartStore = NativePrintStore(root, backend.base, profile);
-    await dartStore.load();
-    await dartStore.save({
-      'id': '1',
-      'attempt': 1,
-      'version': 1,
-      'sheets': [
-        {
-          'kind': 'ORIGINAL',
-          'fileUrl': '/print-agents/jobs/1/files/PHOTO/1',
-          'state': 'UNCERTAIN',
-          'printer': 'A',
-          'location': 'A 取片',
-          'documentName': 'lvpai-one',
-          'spoolId': 12,
-        },
-      ],
-    });
-    final lock = NativePrintLock(root);
-    await lock.acquire();
-    try {
-      final result = await Process.run('node', [
-        '-e',
-        r"""
-        const {acquireLock} = require(process.argv[1]);
-        try { acquireLock(process.argv[2]); process.exit(2); }
-        catch (error) { console.log(error.code); }
-      """,
-        nodeLock,
-        root.path,
-      ]);
-      expect(result.exitCode, 0, reason: result.stderr as String);
-      expect((result.stdout as String).trim(), 'ELOCKED');
-    } finally {
-      await lock.release();
-    }
-    final process = await Process.start('node', [
-      '-e',
-      r"""
-      const {acquireLock} = require(process.argv[1]);
-      const {createPrintRecovery} = require(process.argv[2]);
-      const [, , , lockDir, base, activeScenicProfileId] = process.argv;
-      acquireLock(lockDir);
-      const store = createPrintRecovery({lockDir,base,activeScenicProfileId});
-      let record = store.jobs.get('1');
-      if (store.error || record.sheets[0].spoolId !== 12) process.exit(2);
-      record = store.mark(record, 0, { state: 'DONE' });
-      store.seal(record, { attempt:1, status:'PRINTED', completedSheets:1 });
-      console.log('ready');
-      process.stdin.resume();
-      process.stdin.on('end', () => process.exit(0));
-    """,
-      nodeLock,
-      script,
-      root.path,
-      backend.base,
-      profile,
+    final store = NativePrintStore(root, base, profile);
+    await store.load();
+    expect(store.error, isNull);
+    expect(store.records['1']?['sheets'], [
+      {
+        'kind': 'ORIGINAL',
+        'fileUrl': '/print-agents/jobs/1/files/PHOTO/1',
+        'state': 'UNCERTAIN',
+        'printer': 'A',
+        'location': 'A 取片',
+        'documentName': 'lvpai-one',
+        'spoolId': 12,
+      },
     ]);
-    try {
-      final stderr = process.stderr.transform(utf8.decoder).join();
-      final first = await process.stdout
-          .transform(utf8.decoder)
-          .transform(const LineSplitter())
-          .first
-          .timeout(const Duration(seconds: 10));
-      expect(first, 'ready');
-      await expectLater(lock.acquire(), throwsA(isA<StateError>()));
-      final loaded = NativePrintStore(root, backend.base, profile);
-      await loaded.load();
-      expect(loaded.records['1']?['result']['status'], 'PRINTED');
-      expect(await loaded.locations('1', 1), [
-        {'printer': 'A', 'location': 'A 取片', 'sheets': 1},
-      ]);
-      await process.stdin.close();
-      expect(
-        await process.exitCode.timeout(const Duration(seconds: 10)),
-        0,
-        reason: await stderr,
-      );
-    } finally {
-      process.kill();
-      await process.exitCode;
-    }
-  }, skip: !const bool.fromEnvironment('VALIDATE_NODE_INTEROP'));
+    expect(store.records['2']?['result'], {
+      'attempt': 2,
+      'status': 'PRINTED',
+      'completedSheets': 1,
+    });
+    expect(await store.locations('2', 2), [
+      {'printer': 'A', 'location': 'A 取片', 'sheets': 1},
+    ]);
+    expect(await store.locations('2', 1), isNull);
+  });
 
   test('Dart 首次开通授权保存系统打印配置且不落盘凭据', () async {
     await config.delete();
@@ -1060,6 +1011,58 @@ void main() {
     expect(saved.containsKey('statusCommand'), isFalse);
     expect(saved['autoPrint'], isFalse);
   });
+
+  test('升级时识别旧版内置送打和状态命令', () async {
+    final raw = jsonDecode(await config.readAsString()) as PrintJson;
+    await savePrintJson(config, {
+      ...raw,
+      'command': [
+        if (Platform.isWindows) ...[
+          'powershell.exe',
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          '{scriptDir}/print-image.ps1',
+        ] else ...[
+          '/bin/bash',
+          '{scriptDir}/print-image-mac.sh',
+        ],
+        '-File',
+        '{file}',
+        '-Printer',
+        '{printer}',
+        '-Copies',
+        '{copies}',
+        '-Kind',
+        '{kind}',
+      ],
+      'statusCommand': Platform.isWindows
+          ? [
+              'powershell.exe',
+              '-NoProfile',
+              '-ExecutionPolicy',
+              'Bypass',
+              '-File',
+              '{scriptDir}/printer-status.ps1',
+              '-Printer',
+              '{printer}',
+            ]
+          : [
+              '{node}',
+              '{scriptDir}/../src/mac-printer.js',
+              '{printer}',
+              '{jobId}',
+            ],
+    });
+    await start();
+    expect(snapshot['config']['legacyExternalCommands'], isFalse);
+    expect(snapshot['config']['printer'], 'A');
+    await runtime.call('saveConfig', [<String, dynamic>{}]);
+    final updated = jsonDecode(await config.readAsString()) as PrintJson;
+    expect(updated.containsKey('command'), isFalse);
+    expect(updated.containsKey('statusCommand'), isFalse);
+  }, skip: !(Platform.isWindows || Platform.isMacOS));
 
   test('旧版自定义命令报错并可切换到系统队列，保留门店配置', () async {
     final raw = jsonDecode(await config.readAsString()) as PrintJson;
@@ -1083,7 +1086,7 @@ void main() {
     expect(updated.containsKey('statusCommand'), isFalse);
   });
 
-  test('持有系统租约时拒绝并发，同 PID 留下的 Dart 标记可接管', () async {
+  test('允许接管同 PID 的 Dart 残留锁，保留仍在使用的旧版锁', () async {
     final root = Directory(p.join(directory.path, '.runtime'));
     await root.create();
     final marker = File(p.join(root.path, 'print-desktop.lock'));

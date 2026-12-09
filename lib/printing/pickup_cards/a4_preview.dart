@@ -11,15 +11,13 @@ class PickupA4Preview extends StatelessWidget {
     super.key,
     required this.draft,
     required this.layout,
-    required this.quantity,
     required this.page,
     required this.onPage,
     required this.scenicCode,
   });
 
-  final PickupA4Draft draft;
+  final PickupA4Draft? draft;
   final PickupLayout? layout;
-  final int? quantity;
   final int page;
   final ValueChanged<int> onPage;
   final String scenicCode;
@@ -28,13 +26,13 @@ class PickupA4Preview extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final capacity = layout == null ? 0 : draft.columns * draft.rows;
-    final count = quantity ?? 0;
-    final pages = count == 0 || capacity == 0
-        ? 0
-        : (count + capacity - 1) ~/ capacity;
+    final draft = this.draft;
+    final layout = this.layout;
+    final capacity = layout == null ? 0 : draft!.capacity;
+    final count = layout == null ? 0 : draft!.quantity;
+    final pages = capacity == 0 ? 0 : (count + capacity - 1) ~/ capacity;
     final current = pages == 0 ? 0 : page.clamp(1, pages);
-    final error = draft.error;
+    final error = draft?.error;
     return Card.outlined(
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
@@ -53,16 +51,17 @@ class PickupA4Preview extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text('A4 纸面预览', style: theme.textTheme.titleMedium),
-                    if (capacity > 0)
+                    if (layout != null)
                       Text(
-                        '${draft.columns} 列 × ${draft.rows} 行 · $capacity 个/页',
+                        '${draft!.columns} 列 × ${draft.rows} 行 · $capacity 个/页',
                       ),
                   ],
                 ),
-                TextButton(
-                  onPressed: current < pages ? () => onPage(pages) : null,
-                  child: const Text('查看末页'),
-                ),
+                if (pages > 1)
+                  TextButton(
+                    onPressed: current < pages ? () => onPage(pages) : null,
+                    child: const Text('查看末页'),
+                  ),
               ],
             ),
           ),
@@ -76,28 +75,30 @@ class PickupA4Preview extends StatelessWidget {
                   constraints: const BoxConstraints(maxWidth: 242),
                   child: AspectRatio(
                     aspectRatio: PickupPaper.a4Width / PickupPaper.a4Height,
-                    child: error != null
+                    child: layout == null
                         ? ColoredBox(
-                            color: colors.errorContainer,
+                            color: error == null
+                                ? colors.surfaceContainer
+                                : colors.errorContainer,
                             child: Padding(
                               padding: const EdgeInsets.all(12),
                               child: Center(
                                 child: Text(
-                                  draft.exceedsPaper &&
-                                          draft.width != null &&
-                                          draft.height != null
+                                  draft != null && draft.exceedsPaper
                                       ? '超出 A4 可打印范围\n排布占用 ${draft.occupiedLabel}\n可用 190 × 277 mm'
-                                      : error,
+                                      : error ?? '等待单张排版',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(
-                                    color: colors.onErrorContainer,
+                                    color: error == null
+                                        ? colors.onSurfaceVariant
+                                        : colors.onErrorContainer,
                                   ),
                                 ),
                               ),
                             ),
                           )
                         : _A4Sheet(
-                            layout: layout!,
+                            layout: layout,
                             first: current == 0 ? 0 : (current - 1) * capacity,
                             used: current == 0
                                 ? 0
@@ -121,24 +122,27 @@ class PickupA4Preview extends StatelessWidget {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text('虚线为裁切线 · 示意码', style: theme.textTheme.bodySmall),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: '上一页',
-                      onPressed: current > 1 ? () => onPage(current - 1) : null,
-                      icon: const Icon(Icons.chevron_left),
-                    ),
-                    Text('$current / $pages'),
-                    IconButton(
-                      tooltip: '下一页',
-                      onPressed: current < pages
-                          ? () => onPage(current + 1)
-                          : null,
-                      icon: const Icon(Icons.chevron_right),
-                    ),
-                  ],
-                ),
+                if (pages > 1)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: '上一页',
+                        onPressed: current > 1
+                            ? () => onPage(current - 1)
+                            : null,
+                        icon: const Icon(Icons.chevron_left),
+                      ),
+                      Text('$current / $pages'),
+                      IconButton(
+                        tooltip: '下一页',
+                        onPressed: current < pages
+                            ? () => onPage(current + 1)
+                            : null,
+                        icon: const Icon(Icons.chevron_right),
+                      ),
+                    ],
+                  ),
               ],
             ),
           ),
