@@ -362,7 +362,10 @@ class NativePrintRuntime {
         }
         return snapshot();
       case 'listPrinters':
-        return devices.list(first == true);
+        return devices.list(
+          first == true,
+          pickupUsb: args.elementAtOrNull(1) == true,
+        );
       case 'listPrinterDrivers':
         return devices.listDrivers();
       case 'checkPickupCardPaper':

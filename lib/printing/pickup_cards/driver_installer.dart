@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../release/update_service.dart';
+import '../native/macos_driver_install.dart';
 
 enum PickupDriverStage { downloading, installing }
 
@@ -114,7 +115,7 @@ class PickupDriverInstaller {
       if (Platform.isWindows) {
         await _installWindows(file, package);
       } else {
-        await _openMacInstaller(file, package);
+        await openVerifiedMacInstaller(file.path, package.signer);
       }
     } finally {
       await file.parent.delete(recursive: true);
@@ -171,29 +172,6 @@ class PickupDriverInstaller {
       default:
         throw StateError('Windows 未能登记 Zenpert 4T530 驱动（${result.exitCode}）');
     }
-  }
-
-  Future<void> _openMacInstaller(File file, PickupDriverPackage package) async {
-    final assessment = await Process.run(
-      '/usr/sbin/spctl',
-      ['--assess', '--type', 'install', '--verbose=4', file.path],
-      environment: {'LC_ALL': 'C'},
-    );
-    final signature = '${assessment.stdout}\n${assessment.stderr}';
-    if (assessment.exitCode != 0 ||
-        !const LineSplitter()
-            .convert(signature)
-            .contains('origin=${package.signer}')) {
-      throw StateError('macOS 未接受安装包签名，或签名发布者与清单不一致');
-    }
-    final result = await Process.run('/usr/bin/open', [
-      '-n',
-      '-W',
-      '-b',
-      'com.apple.installer',
-      file.path,
-    ]);
-    if (result.exitCode != 0) throw StateError('无法打开 macOS 系统安装器');
   }
 
   void close() => _client.close();

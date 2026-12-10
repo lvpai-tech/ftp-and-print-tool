@@ -250,7 +250,10 @@ class _PickupBridge extends PrintBridge {
     }
     expect(method, 'listPrinters');
     if (args.isEmpty) return queues.keys.toList();
-    expect(args, [true]);
+    expect(
+      args,
+      Platform.isMacOS ? anyOf(equals([true]), equals([true, true])) : [true],
+    );
     return [
       for (final entry in queues.entries)
         {'Name': entry.key, 'DriverName': entry.value},

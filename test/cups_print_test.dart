@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lvpai_ftp_client/printing/native/cups.dart';
 import 'package:lvpai_ftp_client/printing/native/macos_pdf.dart';
+import 'package:lvpai_ftp_client/printing/native/macos_zenpert.dart';
 import 'package:lvpai_ftp_client/printing/pickup_cards/layout.dart';
 
 void main() {
@@ -246,14 +247,39 @@ void main() {
     );
     expect(macPickupPdfMatches(path, PickupPaper.standard), isTrue);
   }, skip: !Platform.isMacOS);
+
+  test('Zenpert 位图按纸面坐标渲染，白底黑字', () async {
+    final scratch = await Directory.systemTemp.createTemp(
+      'lvpai-zenpert-test-',
+    );
+    addTearDown(() => scratch.delete(recursive: true));
+    final pdf = File('${scratch.path}/card.pdf');
+    final job = File('${scratch.path}/card.tspl');
+    const page = '/MediaBox [0 0 226.772 340.157] /Contents 4 0 R';
+    await pdf.writeAsString(_pdf([page], drawing: '0 g 28 280 18 18 re f'));
+    writeMacZenpertJob(pdf.path, job.path, PickupPaper.standard);
+    final bytes = await job.readAsBytes();
+    final header = ascii.encode(
+      'SIZE 80.0 mm,120.0 mm\r\nDIRECTION 1,0\r\n'
+      'CLS\r\nBITMAP 0,0,120,1440,0,',
+    );
+    expect(bytes.take(header.length), orderedEquals(header));
+    // PDF lower-left coordinates become 118–194 dots from the left
+    // and 178–254 dots from the top.
+    expect(bytes[header.length + 200 * 120 + 144 ~/ 8], 0);
+    expect(bytes[header.length + 100 * 120 + 144 ~/ 8], 255);
+    expect(bytes[header.length + 200 * 120 + 24 ~/ 8], 255);
+  }, skip: !Platform.isMacOS);
 }
 
-String _pdf(List<String> pageAttributes) {
+String _pdf(List<String> pageAttributes, {String? drawing}) {
   final pages = pageAttributes.indexed.map((entry) => '${entry.$1 + 3} 0 R');
   final objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Count ${pageAttributes.length} /Kids [${pages.join(' ')}] >>',
     for (final attr in pageAttributes) '<< /Type /Page /Parent 2 0 R $attr >>',
+    if (drawing != null)
+      '<< /Length ${drawing.length} >>\nstream\n$drawing\nendstream',
   ];
   final pdf = StringBuffer('%PDF-1.4\n');
   final offsets = <int>[];

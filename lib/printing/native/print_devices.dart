@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../pickup_cards/layout.dart';
 import 'cups.dart';
 import 'macos_pdf.dart';
+import 'macos_zenpert.dart';
 import 'print_api.dart';
 import 'windows_printing.dart' as win;
 
@@ -114,7 +115,7 @@ class NativePrintDevices {
     };
   }
 
-  Future<List<dynamic>> list(bool drivers) async {
+  Future<List<dynamic>> list(bool drivers, {bool pickupUsb = false}) async {
     if (Platform.isWindows) {
       final printers = (await win.windowsPrint(
         win.WindowsPrintOperation.list,
@@ -124,6 +125,13 @@ class NativePrintDevices {
           : printers.map((row) => row['Name'] as String).toList();
     }
     if (Platform.isMacOS) {
+      if (drivers && pickupUsb) {
+        return [
+          ...await cups.listDetailed(),
+          for (final name in (await macZenpertDevices()).keys)
+            {'Name': name, 'DriverName': 'Zenpert 4T530 USB'},
+        ];
+      }
       if (drivers) return cups.listDetailed();
       return cups.list();
     }
@@ -376,6 +384,10 @@ class NativePrintDevices {
   Future<bool> checkPickupCardPaper(String printer, PickupPaper paper) async {
     if (printer.isEmpty) throw StateError('请选择取片卡打印机');
     if (Platform.isMacOS) {
+      if (isMacZenpert(printer)) {
+        return macZenpertSupports(paper) &&
+            (await macZenpertDevices()).containsKey(printer);
+      }
       return await cups.pickupMedia(printer, paper.width, paper.height) != null;
     }
     if (!Platform.isWindows) throw StateError('当前平台不支持读取取片卡纸型');
@@ -410,7 +422,8 @@ class NativePrintDevices {
         p.extension(filename).toLowerCase() != '.pdf') {
       throw StateError('缺少本次下载的取片卡 PDF');
     }
-    if (!(await list(false)).contains(printer)) {
+    final zenpertUsb = Platform.isMacOS && isMacZenpert(printer);
+    if (!zenpertUsb && !(await list(false)).contains(printer)) {
       throw StateError('所选打印机已移除，请刷新并重新选择');
     }
     final pdf = await File(filename).open();
@@ -446,6 +459,10 @@ class NativePrintDevices {
       return {'submitted': true, 'jobId': '$id'};
     }
     if (!Platform.isMacOS) throw StateError('当前平台不支持桌面打印');
+    if (zenpertUsb) {
+      await sendMacZenpert(printer, filename, paper);
+      return {'submitted': true};
+    }
     if (!await Isolate.run(() => macPickupPdfMatches(filename, paper))) {
       throw StateError('无法读取取片卡 PDF，或页面尺寸不是 ${paper.label}');
     }

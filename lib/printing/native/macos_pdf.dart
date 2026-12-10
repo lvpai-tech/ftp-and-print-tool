@@ -90,3 +90,119 @@ bool macPickupPdfMatches(String filename, PickupPaper paper) {
     _releaseDocument(document);
   }
 }
+
+final class _Transform extends Struct {
+  @Double()
+  external double a;
+  @Double()
+  external double b;
+  @Double()
+  external double c;
+  @Double()
+  external double d;
+  @Double()
+  external double tx;
+  @Double()
+  external double ty;
+}
+
+final _graySpace = _coreGraphics
+    .lookupFunction<Pointer<Void> Function(), Pointer<Void> Function()>(
+      'CGColorSpaceCreateDeviceGray',
+    );
+final _releaseColor = _coreGraphics
+    .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
+      'CGColorSpaceRelease',
+    );
+final _bitmap = _coreGraphics
+    .lookupFunction<
+      Pointer<Void> Function(
+        Pointer<Uint8>,
+        Size,
+        Size,
+        Size,
+        Size,
+        Pointer<Void>,
+        Uint32,
+      ),
+      Pointer<Void> Function(
+        Pointer<Uint8>,
+        int,
+        int,
+        int,
+        int,
+        Pointer<Void>,
+        int,
+      )
+    >('CGBitmapContextCreate');
+final _releaseContext = _coreGraphics
+    .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
+      'CGContextRelease',
+    );
+final _drawingTransform = _coreGraphics
+    .lookupFunction<
+      _Transform Function(Pointer<Void>, Int32, _Rect, Int32, Bool),
+      _Transform Function(Pointer<Void>, int, _Rect, int, bool)
+    >('CGPDFPageGetDrawingTransform');
+final _concat = _coreGraphics
+    .lookupFunction<
+      Void Function(Pointer<Void>, _Transform),
+      void Function(Pointer<Void>, _Transform)
+    >('CGContextConcatCTM');
+final _scale = _coreGraphics
+    .lookupFunction<
+      Void Function(Pointer<Void>, Double, Double),
+      void Function(Pointer<Void>, double, double)
+    >('CGContextScaleCTM');
+final _draw = _coreGraphics
+    .lookupFunction<
+      Void Function(Pointer<Void>, Pointer<Void>),
+      void Function(Pointer<Void>, Pointer<Void>)
+    >('CGContextDrawPDFPage');
+
+/// Renders each page to an 8-bit grayscale buffer, in top-to-bottom row order.
+void macPickupPdfRaster(
+  String filename,
+  int width,
+  int height,
+  PickupPaper paper,
+  void Function(Pointer<Uint8>, int) write,
+) {
+  final path = filename.toNativeUtf8();
+  final provider = _openFile(path);
+  malloc.free(path);
+  if (provider == nullptr) throw StateError('无法打开取片卡 PDF');
+  final document = _openDocument(provider);
+  _releaseProvider(provider);
+  if (document == nullptr) throw StateError('无法解析取片卡 PDF');
+  final gray = _graySpace();
+  final bounds = calloc<_Rect>();
+  final stride = (width + 15) & ~15;
+  final pixels = calloc<Uint8>(stride * height);
+  try {
+    if (gray == nullptr) throw StateError('无法初始化取片卡灰度颜色空间');
+    bounds.ref
+      ..width = paper.width * 72 / 25.4
+      ..height = paper.height * 72 / 25.4;
+    for (var index = 1; index <= _pageCount(document); index++) {
+      final page = _pageAt(document, index);
+      if (page == nullptr) throw StateError('无法读取取片卡第 $index 页');
+      pixels.asTypedList(stride * height).fillRange(0, stride * height, 255);
+      final context = _bitmap(pixels, width, height, 8, stride, gray, 0);
+      if (context == nullptr) throw StateError('无法初始化取片卡位图');
+      try {
+        _scale(context, width / bounds.ref.width, height / bounds.ref.height);
+        _concat(context, _drawingTransform(page, 1, bounds.ref, 0, false));
+        _draw(context, page);
+        write(pixels, stride);
+      } finally {
+        _releaseContext(context);
+      }
+    }
+  } finally {
+    calloc.free(pixels);
+    calloc.free(bounds);
+    if (gray != nullptr) _releaseColor(gray);
+    _releaseDocument(document);
+  }
+}

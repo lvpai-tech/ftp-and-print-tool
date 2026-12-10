@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -9,6 +10,7 @@ import '../../ui/dropdown_field.dart';
 import '../../ui/workstation_form_dialog.dart';
 import '../../ui/workstation_selectable_text.dart';
 import '../../workstation_session.dart';
+import '../native/macos_epson_setup.dart';
 import '../print_bridge.dart';
 import 'design.dart';
 import 'print_enrollment_panel.dart';
@@ -123,6 +125,95 @@ class _SettingsPanelState extends State<SettingsPanel> {
         title: '打开驱动下载页失败',
         message: appErrorMessage(error),
       );
+    }
+  }
+
+  bool configuringEpson = false;
+  String? epsonSetupStatus;
+
+  Future<void> configureEpson({bool useLocalPackage = false}) async {
+    if (configuringEpson) return;
+    setState(() {
+      configuringEpson = true;
+      epsonSetupStatus = '正在检查 Epson 驱动…';
+    });
+    final setup = MacEpsonSetup();
+    try {
+      if (!await setup.driverInstalled()) {
+        String? path;
+        if (useLocalPackage) {
+          final file = await openFile(
+            acceptedTypeGroups: const [
+              XTypeGroup(label: 'Epson 安装包', extensions: ['dmg', 'pkg']),
+            ],
+          );
+          if (file == null || !mounted) return;
+          path = file.path;
+        }
+        if (!mounted) return;
+        setState(
+          () => epsonSetupStatus = path == null
+              ? '正在下载 Epson 安装包，请按系统安装器提示完成安装…'
+              : '正在验证 Epson 安装包，请按系统安装器提示完成安装…',
+        );
+        await setup.install(localPath: path);
+      }
+      if (!mounted) return;
+      await loadPrinters();
+      if (!mounted) return;
+      if (printerError != null) throw StateError(printerError!);
+      if (epsonL8050Printers.isEmpty) {
+        setState(() => epsonSetupStatus = '驱动已安装，正在搜索 Epson L8050…');
+        final devices = await setup.discover();
+        if (!mounted) return;
+        if (devices.isEmpty) {
+          throw StateError('驱动已安装。请连接 Epson L8050，再次点击安装并配置。');
+        }
+        final device = devices.length == 1
+            ? devices.single
+            : await showDialog<String>(
+                context: context,
+                builder: (context) => SimpleDialog(
+                  title: const Text('选择 Epson L8050'),
+                  children: [
+                    for (final uri in devices)
+                      SimpleDialogOption(
+                        onPressed: () => Navigator.of(context).pop(uri),
+                        child: Text(Uri.decodeFull(uri)),
+                      ),
+                  ],
+                ),
+              );
+        if (device == null || !mounted) return;
+        await setup.addQueue(device);
+        if (!mounted) return;
+        await loadPrinters(refreshResolution: true);
+      }
+      if (!mounted) return;
+      if (printerError != null) throw StateError(printerError!);
+      final name = epsonL8050Printers.firstOrNull;
+      if (name == null) throw StateError('系统尚未登记 Epson L8050 打印队列。');
+      await widget.bridge.call('photoPrinterCapabilities', [name]);
+      if (!mounted) return;
+      await showAppMessage(
+        context,
+        title: 'Epson L8050 配置完成',
+        message: '已验证系统队列「$name」，可在工作台打印设置中选择。',
+      );
+    } catch (error) {
+      if (!mounted) return;
+      await showAppMessage(
+        context,
+        title: 'Epson L8050 配置未完成',
+        message: appErrorMessage(error),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          configuringEpson = false;
+          epsonSetupStatus = null;
+        });
+      }
     }
   }
 
@@ -1091,12 +1182,29 @@ class _SettingsPanelState extends State<SettingsPanel> {
             ),
             const SizedBox(height: 6),
             const Text(
-              '请先安装爱普生官方驱动，再在「系统设置 → 打印机与扫描仪」添加打印机，然后点「刷新打印机」。工作台不会在安装应用时自动装驱动。',
+              '安装官方驱动后，工作台会搜索打印机并配置系统队列。',
               style: TextStyle(color: muted, height: 1.4),
             ),
             const SizedBox(height: 8),
+            if (epsonSetupStatus case final status?)
+              WorkstationSelectableText(status),
+            Wrap(
+              spacing: 8,
+              children: [
+                FilledButton(
+                  onPressed: configuringEpson ? null : configureEpson,
+                  child: const Text('安装并配置 Epson L8050'),
+                ),
+                TextButton(
+                  onPressed: configuringEpson
+                      ? null
+                      : () => configureEpson(useLocalPackage: true),
+                  child: const Text('选择本地安装包'),
+                ),
+              ],
+            ),
             TextButton.icon(
-              onPressed: openEpsonDriverDownload,
+              onPressed: configuringEpson ? null : openEpsonDriverDownload,
               icon: const Icon(Icons.open_in_new, size: 18),
               label: const Text('打开 Epson L8050 官方驱动页'),
             ),

@@ -95,7 +95,10 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
     bool? installed;
     String? readError;
     try {
-      final result = await widget.bridge.call('listPrinters', [true]) as List;
+      final result = await widget.bridge.call('listPrinters', [
+        true,
+        if (Platform.isMacOS && !widget.paper.isA4) true,
+      ]) as List;
       for (final row in result.cast<Map>()) {
         final name = row['Name'] as String;
         queues.add(name);
@@ -321,7 +324,10 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
             if (_queues.isNotEmpty)
               DropdownField<String>(
                 label: a4 ? 'A4 打印机' : '取片卡打印机',
-                placeholder: '请选择系统打印队列',
+                placeholder:
+                    _queues.any((name) => name.startsWith('Zenpert 4T530 USB'))
+                    ? '请选择打印机'
+                    : '请选择系统打印队列',
                 options: _queues,
                 value: choice,
                 labelFor: (name) => name,
