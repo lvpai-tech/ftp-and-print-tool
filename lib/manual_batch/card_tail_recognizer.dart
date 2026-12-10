@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -7,6 +8,7 @@ import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:image/image.dart' as img;
 
 import '../photo_normalizer.dart';
+import 'printed_card_regions.dart';
 
 const _height = 48;
 const _model = 'assets/card-ocr/inference.onnx';
@@ -53,10 +55,22 @@ List<(Float32List, int)> _inputs((Uint8List, Rect?, String?) request) {
   ];
 }
 
+List<(Float32List, int)> _printedInputs(Uint8List bytes) {
+  // The upload queue already prepared this immutable JPEG/PNG snapshot.
+  final decoded = img.decodeImage(bytes);
+  if (decoded == null) return [];
+  final photo = img.bakeOrientation(decoded);
+  return [
+    for (final region in printedCardRegions(photo))
+      _input(photo, region, capWidth: true, pixelCenters: true),
+  ];
+}
+
 (Float32List, int) _input(
   img.Image photo,
   Rect selection, {
   bool capWidth = false,
+  bool pixelCenters = false,
 }) {
   final left = (selection.left * photo.width).floor();
   final top = (selection.top * photo.height).floor();
@@ -75,12 +89,14 @@ List<(Float32List, int)> _inputs((Uint8List, Rect?, String?) request) {
     throw StateError('选区过宽，请重新框选完整尾号');
   }
   final scaledWidth = math.min(naturalWidth, 3200);
-  final resized = img.copyResize(
-    crop,
-    width: scaledWidth,
-    height: _height,
-    interpolation: img.Interpolation.linear,
-  );
+  final resized = pixelCenters
+      ? _resizePrintedLine(crop, scaledWidth)
+      : img.copyResize(
+          crop,
+          width: scaledWidth,
+          height: _height,
+          interpolation: img.Interpolation.linear,
+        );
   final paddedWidth = math.max(320, scaledWidth);
   final plane = _height * paddedWidth;
   final data = Float32List(3 * plane);
@@ -93,12 +109,40 @@ List<(Float32List, int)> _inputs((Uint8List, Rect?, String?) request) {
   return (data, paddedWidth);
 }
 
+img.Image _resizePrintedLine(img.Image crop, int width) {
+  final result = img.Image(width: width, height: _height, numChannels: 3);
+  for (final destination in result) {
+    final x = ((destination.x + .5) * crop.width / width - .5)
+        .clamp(0, crop.width - 1)
+        .toDouble();
+    final y = ((destination.y + .5) * crop.height / _height - .5)
+        .clamp(0, crop.height - 1)
+        .toDouble();
+    final source = crop.getPixelInterpolate(
+      x,
+      y,
+      interpolation: img.Interpolation.linear,
+    );
+    destination.set(source);
+  }
+  return result;
+}
+
 /// Greedy CTC over the original vocabulary, then validate the complete string.
 String? decodeCardTail(
   List<num> scores,
   List<String> labels, {
   bool wholeImage = false,
 }) {
+  final candidate = _decodeLine(scores, labels);
+  if (candidate == null) return null;
+  final pattern = wholeImage
+      ? RegExp(r'^(?:[A-Z]{2,8}-)?([0-9]{6})$')
+      : RegExp(r'^([0-9]{6})$');
+  return pattern.firstMatch(candidate)?.group(1);
+}
+
+String? _decodeLine(List<num> scores, List<String> labels) {
   final classes = labels.length;
   if (classes < 2 || scores.isEmpty || scores.length % classes != 0) {
     throw StateError('尾号模型输出尺寸不匹配');
@@ -117,11 +161,7 @@ String? decodeCardTail(
     }
     previous = best;
   }
-  final candidate = text.toString();
-  final pattern = wholeImage
-      ? RegExp(r'^(?:[A-Z]{2,8}-)?([0-9]{6})$')
-      : RegExp(r'^([0-9]{6})$');
-  return pattern.firstMatch(candidate)?.group(1);
+  return text.toString();
 }
 
 class CardTailRecognizer {
@@ -130,58 +170,96 @@ class CardTailRecognizer {
 
   OrtSession? _session;
   List<String>? _labels;
-  bool _running = false;
+  Completer<void>? _scanInProgress;
+  static final _printedMark = RegExp(r'^[A-Z0-9_-]{1,32}-[0-9]{6}$');
+  static const ambiguousPrintedMark = 'AMBIGUOUS';
 
   Future<String?> recognize(
     Uint8List bytes,
     Rect? selection, {
     String? sourcePath,
   }) async {
-    if (_running) throw StateError('上一张照片仍在识别，请稍后重试');
-    _running = true;
+    if (_scanInProgress != null) throw StateError('上一张照片仍在识别，请稍后重试');
+    final finished = _scanInProgress = Completer<void>();
     try {
       final inputs = await compute(_inputs, (bytes, selection, sourcePath));
-      final labels = _labels ??= List<String>.from(
-        jsonDecode(await rootBundle.loadString(_dictionary)) as List,
-      );
-      final session = _session ??= await OnnxRuntime().createSessionFromAsset(
-        _model,
-        options: OrtSessionOptions(intraOpNumThreads: 1, interOpNumThreads: 1),
-      );
       String? candidate;
-      for (final (data, width) in inputs) {
-        final input = await OrtValue.fromList(data, [1, 3, _height, width]);
-        try {
-          final outputs = await session.run({session.inputNames.single: input});
-          try {
-            final output = outputs.values.single;
-            if (output.shape.length != 3 ||
-                output.shape.first != 1 ||
-                output.shape.last != labels.length) {
-              throw StateError('尾号模型输出格式不匹配');
-            }
-            final scores = (await output.asFlattenedList()).cast<num>();
-            final tail = decodeCardTail(
-              scores,
-              labels,
-              wholeImage: selection == null,
-            );
-            if (tail != null) {
-              if (candidate != null && candidate != tail) return null;
-              candidate = tail;
-            }
-          } finally {
-            for (final output in outputs.values) {
-              await output.dispose();
-            }
-          }
-        } finally {
-          await input.dispose();
+      final pattern = selection == null
+          ? RegExp(r'^(?:[A-Z]{2,8}-)?([0-9]{6})$')
+          : RegExp(r'^([0-9]{6})$');
+      for (final input in inputs) {
+        final text = await _readLine(input);
+        final tail = text == null ? null : pattern.firstMatch(text)?.group(1);
+        if (tail != null) {
+          if (candidate != null && candidate != tail) return null;
+          candidate = tail;
         }
       }
       return candidate;
     } finally {
-      _running = false;
+      _scanInProgress = null;
+      finished.complete();
+    }
+  }
+
+  /// Automatic upload records a complete printed mark only when multiple
+  /// crops agree. Distinct readings are retained as ambiguous.
+  Future<String?> recognizePrintedCard(Uint8List bytes) async {
+    final inputs = await compute(_printedInputs, bytes);
+    if (inputs.isEmpty) return null;
+    while (true) {
+      final active = _scanInProgress;
+      if (active == null) break;
+      await active.future;
+    }
+    final finished = _scanInProgress = Completer<void>();
+    try {
+      String? agreed;
+      var matches = 0;
+      for (final input in inputs) {
+        final mark = (await _readLine(input))?.toUpperCase();
+        if (mark == null || !_printedMark.hasMatch(mark)) continue;
+        if (agreed != null && agreed != mark) return ambiguousPrintedMark;
+        agreed = mark;
+        matches++;
+      }
+      return matches >= 2 ? agreed : null;
+    } finally {
+      _scanInProgress = null;
+      finished.complete();
+    }
+  }
+
+  Future<String?> _readLine((Float32List, int) line) async {
+    final labels = _labels ??= List<String>.from(
+      jsonDecode(await rootBundle.loadString(_dictionary)) as List,
+    );
+    final session = _session ??= await OnnxRuntime().createSessionFromAsset(
+      _model,
+      options: OrtSessionOptions(intraOpNumThreads: 1, interOpNumThreads: 1),
+    );
+    final (data, width) = line;
+    final input = await OrtValue.fromList(data, [1, 3, _height, width]);
+    try {
+      final outputs = await session.run({session.inputNames.single: input});
+      try {
+        final output = outputs.values.single;
+        if (output.shape.length != 3 ||
+            output.shape.first != 1 ||
+            output.shape.last != labels.length) {
+          throw StateError('取片卡 OCR 模型输出格式不匹配');
+        }
+        return _decodeLine(
+          (await output.asFlattenedList()).cast<num>(),
+          labels,
+        );
+      } finally {
+        for (final output in outputs.values) {
+          await output.dispose();
+        }
+      }
+    } finally {
+      await input.dispose();
     }
   }
 }

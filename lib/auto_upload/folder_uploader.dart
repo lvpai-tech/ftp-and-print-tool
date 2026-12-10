@@ -12,6 +12,7 @@ import '../transfer.dart';
 import '../manual_batch/card_decoder.dart';
 import '../camera_metadata.dart';
 import '../photo_normalizer.dart';
+import 'automatic_card_ocr.dart';
 import 'cos_upload.dart';
 import 'journal.dart';
 import 'upload_slots.dart';
@@ -21,6 +22,9 @@ class AutoJob {
   final bool normalized;
   final String? captureTime;
   final CameraMetadata? captureMetadata;
+  bool printedCardScanned;
+  String? printedCardMark;
+  bool printedCardUnavailable;
   String state;
   String error;
   int attempts;
@@ -37,6 +41,9 @@ class AutoJob {
     this.normalized = false,
     this.captureTime,
     this.captureMetadata,
+    this.printedCardScanned = false,
+    this.printedCardMark,
+    this.printedCardUnavailable = false,
     this.state = 'pending',
     this.error = '',
     this.attempts = 0,
@@ -54,6 +61,9 @@ class AutoJob {
     if (normalized) 'normalized': true,
     if (captureTime != null) 'captureTime': captureTime,
     if (captureMetadata != null) 'captureMetadata': captureMetadata!.toJson(),
+    if (printedCardScanned) 'printedCardScanned': true,
+    if (printedCardMark != null) 'printedCardMark': printedCardMark,
+    if (printedCardUnavailable) 'printedCardUnavailable': true,
     'state': state,
     'error': error,
     'attempts': attempts,
@@ -72,6 +82,9 @@ class AutoJob {
     captureMetadata: v['captureMetadata'] is Map<String, dynamic>
         ? CameraMetadata.fromJson(v['captureMetadata'] as Map<String, dynamic>)
         : null,
+    printedCardScanned: v['printedCardScanned'] == true,
+    printedCardMark: v['printedCardMark'] as String?,
+    printedCardUnavailable: v['printedCardUnavailable'] == true,
     state: v['state'] as String,
     error: v['error'] as String,
     attempts: v['attempts'] as int,
@@ -1297,6 +1310,21 @@ class FolderUploader extends ChangeNotifier {
     return false;
   }
 
+  final _automaticCardOcr = AutomaticCardOcr();
+
+  Future<void> _scanPrintedCard(AutoJob job, File photo) async {
+    final result = await _automaticCardOcr.scan(
+      photo,
+      barcodeAlreadyReported: _reportedEndingRequests.contains(job.id),
+    );
+    job.printedCardScanned = true;
+    job.printedCardMark = result.mark;
+    job.printedCardUnavailable = result.unavailable;
+    if (result.failed) {
+      noticeIssues[job.source] = '此照片的数字 OCR 未能运行，已按条码流程继续上传';
+    }
+  }
+
   Future<void> _pump() async {
     if (_authorizationPaused) return;
     for (final job in _jobs.values.toList()) {
@@ -1348,6 +1376,11 @@ class FolderUploader extends ChangeNotifier {
           );
           job.state = 'done';
         } else {
+          if (!job.printedCardScanned &&
+              (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
+            await _scanPrintedCard(job, file);
+            await _append(job.toJson());
+          }
           Future<String> upload() => _cos!.upload(
             file,
             job.id,
