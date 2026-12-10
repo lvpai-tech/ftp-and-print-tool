@@ -236,16 +236,16 @@ void main() {
     final file = File(path);
     const card = '/MediaBox [0 0 226.772 340.157]';
     await file.writeAsString(_pdf([card, card]));
-    expect(macPickupPdfMatches(path, PickupPaper.standard), isTrue);
+    expect(macPickupPdfMatches(path, const PickupPaper(80, 120)), isTrue);
     expect(macPickupPdfMatches(path, PickupPaper.legacy), isFalse);
     await file.writeAsString(_pdf([card, '/MediaBox [0 0 595 842]']));
-    expect(macPickupPdfMatches(path, PickupPaper.standard), isFalse);
+    expect(macPickupPdfMatches(path, const PickupPaper(80, 120)), isFalse);
     await file.writeAsString(_pdf(['$card /CropBox [0 0 200 310]']));
-    expect(macPickupPdfMatches(path, PickupPaper.standard), isFalse);
+    expect(macPickupPdfMatches(path, const PickupPaper(80, 120)), isFalse);
     await file.writeAsString(
       _pdf(['/MediaBox [0 0 340.157 226.772] /Rotate 90']),
     );
-    expect(macPickupPdfMatches(path, PickupPaper.standard), isTrue);
+    expect(macPickupPdfMatches(path, const PickupPaper(80, 120)), isTrue);
   }, skip: !Platform.isMacOS);
 
   test('Zenpert 位图按纸面坐标渲染，白底黑字', () async {
@@ -257,7 +257,7 @@ void main() {
     final job = File('${scratch.path}/card.tspl');
     const page = '/MediaBox [0 0 226.772 340.157] /Contents 4 0 R';
     await pdf.writeAsString(_pdf([page], drawing: '0 g 28 280 18 18 re f'));
-    writeMacZenpertJob(pdf.path, job.path, PickupPaper.standard);
+    writeMacZenpertJob(pdf.path, job.path, const PickupPaper(80, 120));
     final bytes = await job.readAsBytes();
     final header = ascii.encode(
       'SIZE 80.0 mm,120.0 mm\r\nDIRECTION 1,0\r\n'
