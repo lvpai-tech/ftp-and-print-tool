@@ -169,6 +169,8 @@ macOS / iPad 的构建、签名及真机验证需在 Mac 上完成；当前未�
 - 展开和收起时，弹窗尺寸、输入框和提交按钮的位置保持稳定。长列表能滚到最后一项并选中。
 - 选择、按 Esc 或点击浮层外部时收起列表。外部点击仍交给原控件处理，已填写的内容保留。
 
+可复制的只读文案统一使用 [WorkstationSelectableText](lib/ui/workstation_selectable_text.dart)，尤其是会刷新的状态、错误和日志。该组件用 `SelectionArea` 包住普通文本，避开 Flutter 3.50 macOS 无障碍桥的编辑节点崩溃。组件测试覆盖语义更新，并检查业务源码里的直接调用。修改 Mac 界面后，在启用 VoiceOver 或其他 AX 客户端的真机复验状态刷新与输入焦点切换。
+
 回归用例见[公共浮层](test/dropdown_field_test.dart)、[打印权限申请](test/printing_workstation_test.dart)、[机位申请](test/workstation_enrollment_test.dart)、[照片归集与筛选](test/photo_batch_page_test.dart)和[打印机设置](test/workstation_shell_test.dart)。
 
 ## Git 边界

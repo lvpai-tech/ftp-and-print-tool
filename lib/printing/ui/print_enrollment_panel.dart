@@ -9,6 +9,7 @@ import '../../ui/design.dart';
 import '../../ui/dropdown_field.dart';
 import '../../ui/enrollment_location_fields.dart';
 import '../../ui/workstation_form_dialog.dart';
+import '../../ui/workstation_selectable_text.dart';
 import '../print_bridge.dart';
 import '../print_enrollment.dart';
 import '../../workstation_session.dart';
@@ -175,7 +176,7 @@ class _PrintEnrollmentPanelState extends State<PrintEnrollmentPanel> {
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),
           Text(_labels[row['status']] ?? '状态未知'),
-          SelectableText('申请编号 ${row['id']}'),
+          WorkstationSelectableText('申请编号 ${row['id']}'),
           if (row['reviewReason'] case final String reason) Text(reason),
           TextButton(
             onPressed:

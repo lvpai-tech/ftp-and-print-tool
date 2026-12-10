@@ -8,6 +8,7 @@ import 'package:path/path.dart' as path;
 
 import '../../ui/dropdown_field.dart';
 import '../../ui/workstation_form_dialog.dart';
+import '../../ui/workstation_selectable_text.dart';
 import '../../workstation_account.dart';
 import '../../workstation_session.dart';
 import 'a4_layout.dart';
@@ -667,20 +668,33 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     TextEditingController controller,
     String label, {
     required bool editable,
-  }) => SizedBox(
-    width: 132,
-    child: TextField(
-      controller: controller,
+  }) {
+    final decoration = InputDecoration(
+      labelText: label,
       enabled: editable,
-      keyboardType: TextInputType.number,
-      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-      decoration: InputDecoration(
-        labelText: label,
-        border: const OutlineInputBorder(),
-      ),
-      onChanged: (_) => setState(() => _previewPage = 1),
-    ),
-  );
+      border: const OutlineInputBorder(),
+    );
+    return SizedBox(
+      width: 132,
+      child: editable
+          ? TextField(
+              controller: controller,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: decoration,
+              onChanged: (_) => setState(() => _previewPage = 1),
+            )
+          : InputDecorator(
+              decoration: decoration,
+              isEmpty: controller.text.isEmpty,
+              child: Text(
+                controller.text,
+                semanticsLabel: '$label ${controller.text}',
+                style: Theme.of(context).textTheme.bodyLarge,
+              ),
+            ),
+    );
+  }
 
   Widget _a4GeneratePanel(
     BuildContext context,
@@ -967,7 +981,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
             children: [
               Icon(icon, size: 18, color: foreground),
               Expanded(
-                child: SelectableText(
+                child: WorkstationSelectableText(
                   text,
                   style: TextStyle(color: foreground),
                 ),

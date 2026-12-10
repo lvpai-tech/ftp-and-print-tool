@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'workstation_selectable_text.dart';
+
 /// 从异常取出可展示文案，去掉 Dart `StateError` 的 `Bad state:` 前缀。
 String appErrorMessage(Object error) {
   if (error is StateError) return error.message;
@@ -20,7 +22,7 @@ Future<void> showAppMessage(
     context: context,
     builder: (context) => AlertDialog(
       title: Text(title),
-      content: SelectableText(message),
+      content: WorkstationSelectableText(message),
       actions: [
         FilledButton(
           onPressed: () => Navigator.of(context).pop(),
@@ -43,7 +45,7 @@ Future<bool> showAppConfirm(
         context: context,
         builder: (context) => AlertDialog(
           title: Text(title),
-          content: SelectableText(message),
+          content: WorkstationSelectableText(message),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(false),

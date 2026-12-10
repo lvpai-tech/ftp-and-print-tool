@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../ui/app_dialogs.dart';
 import '../../ui/design.dart';
+import '../../ui/workstation_selectable_text.dart';
 import '../../workstation_session.dart';
 import '../print_bridge.dart';
 import 'design.dart';
@@ -85,7 +86,7 @@ class PrintLocationsPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
                 if (bridge.error case final error? when bridge.canSend) ...[
-                  SelectableText(
+                  WorkstationSelectableText(
                     appErrorMessage(error),
                     style: const TextStyle(color: WorkstationStyle.bad),
                   ),

@@ -454,6 +454,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('60 × 88 mm · 本次提交'), findsOneWidget);
     expect(find.text('本次提交 5 个'), findsOneWidget);
+    expect(find.widgetWithText(TextField, '列数'), findsNothing);
+    expect(find.widgetWithText(TextField, '行数'), findsNothing);
+    expect(find.widgetWithText(InputDecorator, '列数'), findsOneWidget);
+    expect(find.widgetWithText(InputDecorator, '行数'), findsOneWidget);
     await tester.tap(find.text('查看末页'));
     await tester.pumpAndSettle();
     expect(find.text('2 / 2'), findsOneWidget);

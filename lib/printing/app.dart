@@ -8,6 +8,7 @@ import '../branding.dart';
 import '../ui/app_dialogs.dart';
 import '../ui/design.dart';
 import '../ui/update_button.dart';
+import '../ui/workstation_selectable_text.dart';
 import '../workstation_session.dart';
 import '../workstation_result_error.dart';
 import '../workstation_time.dart';
@@ -586,7 +587,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         Container(
           color: const Color(0xfffff0e8),
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-          child: SelectableText(
+          child: WorkstationSelectableText(
             appErrorMessage(bridge.error!),
             style: const TextStyle(color: Color(0xff923f20)),
           ),
@@ -820,7 +821,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           if (bridge.error case final error? when bridge.canSend)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
-              child: SelectableText(
+              child: WorkstationSelectableText(
                 appErrorMessage(error),
                 style: const TextStyle(color: WorkstationStyle.bad),
               ),
@@ -1953,7 +1954,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       for (final entry in (bridge.snapshot['logs'] as List? ?? []).reversed)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
-          child: SelectableText('${entry['at']}  ${entry['message']}'),
+          child: WorkstationSelectableText(
+            '${entry['at']}  ${entry['message']}',
+          ),
         ),
     ],
   );

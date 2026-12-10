@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../ui/app_dialogs.dart';
 import '../../ui/dropdown_field.dart';
 import '../../ui/workstation_form_dialog.dart';
+import '../../ui/workstation_selectable_text.dart';
 import '../../workstation_session.dart';
 import '../print_bridge.dart';
 import 'design.dart';
@@ -1399,7 +1400,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                           ),
                         ),
                       const SizedBox(height: 24),
-                      SelectableText(
+                      WorkstationSelectableText(
                         '配置目录：${widget.bridge.config['configPath'] ?? ''}',
                         style: const TextStyle(color: muted, fontSize: 12),
                       ),
@@ -1472,7 +1473,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
         if (printerStatus != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 16, top: 8),
-            child: SelectableText(
+            child: WorkstationSelectableText(
               printerStatus!,
               style: const TextStyle(color: muted),
             ),
@@ -1482,24 +1483,36 @@ class _SettingsPanelState extends State<SettingsPanel> {
           key: printForm,
           child: Column(
             children: [
-              TextFormField(
-                controller: pickupLocation,
-                readOnly: autoSaveSettings && !addingPrinter,
-                onTap: autoSaveSettings && !addingPrinter
-                    ? editPrinterLocation
-                    : null,
-                enabled: !busy && printer != null,
-                maxLength: 40,
-                decoration: const InputDecoration(labelText: '打印机位置备注'),
-                validator: (value) =>
-                    (addingPrinter ||
-                            (!autoSaveSettings &&
-                                widget.bridge.config['photoPrinters']
-                                    is List)) &&
-                        value?.trim().isNotEmpty != true
-                    ? '请输入打印机位置备注'
-                    : null,
-              ),
+              if (autoSaveSettings && !addingPrinter)
+                InkWell(
+                  onTap: !busy && printer != null ? editPrinterLocation : null,
+                  child: ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: pickupLocation,
+                    builder: (context, value, _) => InputDecorator(
+                      decoration: InputDecoration(
+                        labelText: '打印机位置备注',
+                        enabled: !busy && printer != null,
+                      ),
+                      isEmpty: value.text.isEmpty,
+                      child: Text(value.text),
+                    ),
+                  ),
+                )
+              else
+                TextFormField(
+                  controller: pickupLocation,
+                  enabled: !busy && printer != null,
+                  maxLength: 40,
+                  decoration: const InputDecoration(labelText: '打印机位置备注'),
+                  validator: (value) =>
+                      (addingPrinter ||
+                              (!autoSaveSettings &&
+                                  widget.bridge.config['photoPrinters']
+                                      is List)) &&
+                          value?.trim().isNotEmpty != true
+                      ? '请输入打印机位置备注'
+                      : null,
+                ),
               if (dpi != null)
                 TextFormField(
                   key: const ValueKey('print-dpi-field'),
@@ -1547,7 +1560,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
     };
     return Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: SelectableText(
+      child: WorkstationSelectableText(
         [
           '队列默认分辨率：$status',
           if (!readingDpi && supported.isNotEmpty)
@@ -1606,7 +1619,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                     ),
                     if (printerStatus case final status?) ...[
                       const SizedBox(height: 12),
-                      SelectableText(status),
+                      WorkstationSelectableText(status),
                     ],
                   ],
                 ),

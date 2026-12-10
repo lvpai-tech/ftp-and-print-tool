@@ -15,6 +15,7 @@ import 'app_dialogs.dart';
 import 'card_tail_dialog.dart';
 import 'design.dart';
 import 'upload_task_list.dart';
+import 'workstation_selectable_text.dart';
 
 class AutoUploadPanel extends StatefulWidget {
   final StationUpload station;
@@ -410,7 +411,7 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
                 style: TextStyle(fontWeight: FontWeight.w700),
               ),
               if (station.hasFolder)
-                SelectableText(
+                WorkstationSelectableText(
                   _folder,
                   style: const TextStyle(
                     color: WorkstationStyle.muted,

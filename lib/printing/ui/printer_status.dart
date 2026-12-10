@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../ui/app_dialogs.dart';
 import '../../ui/dropdown_field.dart';
 import '../../ui/workstation_form_dialog.dart';
+import '../../ui/workstation_selectable_text.dart';
 import '../../workstation_time.dart';
 import '../print_bridge.dart';
 
@@ -257,7 +258,7 @@ class _PrinterNotReadyDialogState extends State<_PrinterNotReadyDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SelectableText(
+              WorkstationSelectableText(
                 !connected
                     ? '打印服务已断开，请检查工作台连接。'
                     : switched != null
@@ -287,7 +288,7 @@ class _PrinterNotReadyDialogState extends State<_PrinterNotReadyDialog> {
                   ),
                   if (device.isNotEmpty) ...[
                     const SizedBox(height: 6),
-                    SelectableText(device),
+                    WorkstationSelectableText(device),
                   ],
                 ],
               ],

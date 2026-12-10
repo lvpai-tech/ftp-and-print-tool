@@ -6,6 +6,7 @@ import '../manual_batch/card_decoder.dart';
 import '../manual_batch/card_tail_recognizer.dart';
 import '../photo_normalizer.dart';
 import 'workstation_form_dialog.dart';
+import 'workstation_selectable_text.dart';
 
 typedef CardCodeChoice = ({String? code, String? barcode});
 
@@ -334,7 +335,7 @@ class _CardTailDialogState extends State<_CardTailDialog> {
                           ),
                         ),
                         if (barcode != null)
-                          SelectableText(
+                          WorkstationSelectableText(
                             barcode,
                             semanticsLabel: '条形码完整取片码 $barcode',
                             style: theme.textTheme.titleMedium?.copyWith(

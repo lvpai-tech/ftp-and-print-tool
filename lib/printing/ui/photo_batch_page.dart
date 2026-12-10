@@ -11,6 +11,7 @@ import '../../ui/card_tail_dialog.dart';
 import '../../ui/design.dart';
 import '../../ui/dropdown_field.dart';
 import '../../ui/workstation_form_dialog.dart';
+import '../../ui/workstation_selectable_text.dart';
 import '../../workstation_result_error.dart';
 import '../../workstation_time.dart';
 import '../print_bridge.dart';
@@ -990,7 +991,10 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
             icon: Icons.error_outline,
             color: WorkstationStyle.bad,
             background: WorkstationStyle.badSoft,
-            child: SelectableText(error, textAlign: TextAlign.center),
+            child: WorkstationSelectableText(
+              error,
+              textAlign: TextAlign.center,
+            ),
           ),
         ),
       );

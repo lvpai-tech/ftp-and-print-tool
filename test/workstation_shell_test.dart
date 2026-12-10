@@ -1137,7 +1137,7 @@ void main() {
     await tester.pumpAndSettle();
     await open(tester, 'open-print');
     await open(tester, 'print-settings-button');
-    final location = find.widgetWithText(TextFormField, '打印机位置备注');
+    final location = find.widgetWithText(InputDecorator, '打印机位置备注');
     await tester.ensureVisible(location);
     await tester.tap(location);
     await tester.pumpAndSettle();
@@ -1151,6 +1151,7 @@ void main() {
     await tester.pumpAndSettle();
     final patch = bridge.arguments['saveConfig']!.single as Map;
     expect(patch['photoPrinters'].single['location'], '前台左侧');
+    expect(find.text('前台左侧'), findsOneWidget);
     expect(find.text('保存打印设置'), findsNothing);
   }, skip: !Platform.isMacOS && !Platform.isWindows);
 

@@ -10,6 +10,7 @@ import '../release/desktop_update.dart';
 import '../release/update_service.dart';
 import '../workstation_session.dart';
 import 'app_dialogs.dart';
+import 'workstation_selectable_text.dart';
 
 class UpdateButton extends StatefulWidget {
   const UpdateButton({super.key, this.session, this.builder});
@@ -208,7 +209,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                     padding: const EdgeInsets.only(top: 12),
                     child: Text(_message),
                   ),
-                if (_file != null) SelectableText(_file!.path),
+                if (_file != null) WorkstationSelectableText(_file!.path),
               ],
             ),
           ),

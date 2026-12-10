@@ -176,7 +176,15 @@ void main() {
     expect(calls, hasLength(2));
     tester.view.physicalSize = const Size(375, 812);
     await tester.pumpAndSettle();
-    await tester.ensureVisible(date);
+    final uploadScroll = find
+        .descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    tester.state<ScrollableState>(uploadScroll).position.jumpTo(0);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(date, 160, scrollable: uploadScroll);
     await tester.pumpAndSettle();
     await tester.tap(date);
     await tester.pumpAndSettle();
