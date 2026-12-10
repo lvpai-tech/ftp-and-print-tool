@@ -85,7 +85,9 @@ class PickupA4Preview extends StatelessWidget {
                               child: Center(
                                 child: Text(
                                   draft != null && draft.exceedsPaper
-                                      ? '超出 A4 可打印范围\n排布占用 ${draft.occupiedLabel}\n可用 190 × 277 mm'
+                                      ? '超出 A4 拼版范围\n排布占用 ${draft.occupiedLabel}\n'
+                                            '可用 ${pickupMeasurement(PickupPaper.a4Width)} × '
+                                            '${pickupMeasurement(PickupPaper.a4Height)} mm'
                                       : error ?? '等待单张排版',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(
@@ -171,23 +173,21 @@ class _A4Sheet extends StatelessWidget {
       final scale = constraints.maxWidth / PickupPaper.a4Width;
       final width = layout.paper.width * scale;
       final height = layout.paper.height * scale;
-      final left = (constraints.maxWidth - grid.columns * width) / 2;
-      final top = (constraints.maxHeight - grid.rows * height) / 2;
       return ColoredBox(
         color: Colors.white,
         child: Stack(
           fit: StackFit.expand,
           children: [
             CustomPaint(
-              painter: _CutLines(grid, Rect.fromLTWH(left, top, width, height)),
+              painter: _CutLines(grid, Rect.fromLTWH(0, 0, width, height)),
             ),
             for (var index = 0; index < used; index++)
               for (final element in PickupElement.values)
                 _mark(
                   element,
                   Offset(
-                    left + (index % grid.columns) * width,
-                    top + (index ~/ grid.columns) * height,
+                    (index % grid.columns) * width,
+                    (index ~/ grid.columns) * height,
                   ),
                   scale,
                   first + index + 1,

@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lvpai_ftp_client/printing/pickup_cards/a4_layout.dart';
 import 'package:lvpai_ftp_client/printing/pickup_cards/api.dart';
 import 'package:lvpai_ftp_client/printing/pickup_cards/driver_installer.dart';
 import 'package:lvpai_ftp_client/printing/pickup_cards/layout.dart';
@@ -308,6 +309,13 @@ class _ControlledDriverInstaller implements PickupDriverInstaller {
 }
 
 void main() {
+  test('已保存的较大纸型按可容纳行列初始化 A4', () {
+    expect(PickupA4Draft.defaultGrid(const PickupPaper(80, 120)), (
+      columns: 2,
+      rows: 2,
+    ));
+  });
+
   testWidgets('A4 按行列生成一整页并复用单张卡面，超限后禁止生成和试打', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1050, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -327,23 +335,32 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('A4 批量打印'));
     await tester.pumpAndSettle();
-    expect(find.text('2 列 × 2 行 · 4 个/页'), findsOneWidget);
-    expect(find.text('生成 4 个 · 1 页 A4'), findsOneWidget);
-    expect(find.text('80 × 120 mm · 来自单张排版'), findsOneWidget);
+    expect(find.text('3 列 × 3 行 · 9 个/页'), findsOneWidget);
+    expect(find.text('生成 9 个 · 1 页 A4'), findsOneWidget);
+    expect(find.text('63.5 × 90 mm · 来自单张排版'), findsOneWidget);
     expect(find.text('A4 办公打印机'), findsOneWidget);
     expect(find.widgetWithText(TextField, '生成数量'), findsNothing);
     expect(find.widgetWithText(TextField, '单卡宽度'), findsNothing);
     expect(find.widgetWithText(TextField, '单卡高度'), findsNothing);
     expect(find.text('用推荐尺寸'), findsNothing);
     expect(find.text('查看末页'), findsNothing);
-    expect(find.text('TEST-000004'), findsOneWidget);
-    expect(find.text('TEST-000005'), findsNothing);
+    expect(find.text('TEST-000009'), findsOneWidget);
+    expect(find.text('TEST-000010'), findsNothing);
+    final firstNumber = tester.element(find.text('TEST-000001'));
+    final sheet = firstNumber.findAncestorWidgetOfExactType<Stack>()!;
+    final numberPosition = firstNumber
+        .findAncestorWidgetOfExactType<Positioned>()!;
+    final scale = tester.getSize(find.byWidget(sheet)).width / 210;
+    final origin = PickupLayout.standard[PickupElement.number];
+    expect(numberPosition.left, closeTo(origin.x * scale, .01));
+    expect(numberPosition.top, closeTo(origin.y * scale, .01));
 
-    await tester.enterText(find.widgetWithText(TextField, '列数'), '3');
+    await tester.enterText(find.widgetWithText(TextField, '列数'), '4');
     await tester.enterText(find.widgetWithText(TextField, '行数'), '4');
     await tester.pump();
-    expect(find.textContaining('排布占用 240 × 480 mm'), findsOneWidget);
-    expect(find.textContaining('最多可排 2 列 × 2 行'), findsOneWidget);
+    expect(find.textContaining('排布占用 254 × 360 mm'), findsOneWidget);
+    expect(find.textContaining('可用 210 × 297 mm'), findsOneWidget);
+    expect(find.textContaining('最多可排 3 列 × 3 行'), findsOneWidget);
     expect(
       tester
           .widget<FilledButton>(find.widgetWithText(FilledButton, '生成 PDF'))
@@ -366,20 +383,37 @@ void main() {
     await tester.tap(find.text('单张排版设置'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.enterText(find.widgetWithText(TextField, '纸张宽度'), '54');
-    await tester.enterText(find.widgetWithText(TextField, '纸张长度'), '65');
+    await tester.tap(find.byTooltip('增加纸张宽度'));
+    await tester.pump();
+    expect(find.text('卡面预览 · 64.5 × 90 mm'), findsOneWidget);
+    await tester.tap(find.text('恢复默认'));
+    await tester.pump();
+    expect(find.text('卡面预览 · 63.5 × 90 mm'), findsOneWidget);
     await tester.enterText(find.widgetWithText(TextField, '左边距 X'), '9.5');
     await tester.tap(find.text('应用排版'));
     await tester.pumpAndSettle();
-    expect(find.text('54 × 65 mm · 来自单张排版'), findsOneWidget);
-    expect(find.text('3 列 × 4 行 · 12 个/页'), findsOneWidget);
-    expect(find.text('生成 12 个 · 1 页 A4'), findsOneWidget);
-    expect(find.text('TEST-000012'), findsOneWidget);
+    expect(find.text('63.5 × 90 mm · 来自单张排版'), findsOneWidget);
+    await tester.enterText(find.widgetWithText(TextField, '列数'), '3');
+    await tester.enterText(find.widgetWithText(TextField, '行数'), '3');
+    await tester.pump();
+    expect(find.text('3 列 × 3 行 · 9 个/页'), findsOneWidget);
+    expect(find.text('生成 9 个 · 1 页 A4'), findsOneWidget);
+    expect(find.text('TEST-000009'), findsOneWidget);
     final expectedLayout = {
-      ...jsonDecode(account.layout!) as Map<String, dynamic>,
-      'grid': {'columns': 3, 'rows': 4},
+      'widthMm': 63.5,
+      'heightMm': 90,
+      'sunX': 9.5,
+      'sunY': 31.2,
+      'sunSize': 34.8,
+      'barcodeX': 5.6,
+      'barcodeY': 66.9,
+      'barcodeWidth': 52.4,
+      'barcodeHeight': 11.5,
+      'numberX': 17.6,
+      'numberY': 79.2,
+      'numberFontPt': 10.5,
+      'grid': {'columns': 3, 'rows': 3},
     };
-    expect(expectedLayout['sunX'], 9.5);
     if (Platform.isWindows || Platform.isMacOS) {
       await tester.tap(find.text('试打一页样张'));
       await tester.pump();
@@ -407,11 +441,11 @@ void main() {
     await tester.tap(find.text('生成 PDF'));
     await tester.pumpAndSettle();
     expect(account.requests.single['layout'], expectedLayout);
-    expect((account.requests.single['export'] as Map)['quantity'], 12);
-    expect(find.text('PDF · A4 · 3 × 4 · 12 个 / 1 页'), findsOneWidget);
+    expect((account.requests.single['export'] as Map)['quantity'], 9);
+    expect(find.text('PDF · A4 · 3 × 3 · 9 个 / 1 页'), findsOneWidget);
     await tester.tap(find.text('单张取片卡'));
     await tester.pumpAndSettle();
-    expect(find.text('54 × 65 mm'), findsOneWidget);
+    expect(find.text('63.5 × 90 mm'), findsOneWidget);
     final singleCount = find.widgetWithText(TextField, '生成数量');
     expect(tester.widget<TextField>(singleCount).controller!.text, '2');
     expect(find.text('卡纸队列'), findsOneWidget);
@@ -472,7 +506,7 @@ void main() {
     });
     expect(account.pending, isNull);
     expect(find.text('PDF · A4 · 2 × 2 · 5 个 / 2 页'), findsOneWidget);
-    expect(find.text('80 × 120 mm · 来自单张排版'), findsOneWidget);
+    expect(find.text('63.5 × 90 mm · 来自单张排版'), findsOneWidget);
     expect(find.text('生成 4 个 · 1 页 A4'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -559,7 +593,7 @@ void main() {
       await tester.enterText(paperWidth, '83');
       await tester.tap(find.byTooltip('增加纸张宽度'));
       await tester.pumpAndSettle();
-      expect(find.text('卡面预览 · 84 × 120 mm'), findsOneWidget);
+      expect(find.text('卡面预览 · 84 × 90 mm'), findsOneWidget);
 
       final paperLength = find.widgetWithText(TextField, '纸张长度');
       await tester.enterText(paperLength, '400');
@@ -597,7 +631,7 @@ void main() {
             .widget<TextField>(find.widgetWithText(TextField, '左边距 X'))
             .controller!
             .text,
-        '27.9',
+        '29.7',
       );
       expect(saved, isNull);
       expect(find.text('受控试打'), findsOneWidget);
@@ -807,8 +841,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(account.printer, '柜台标签机');
       expect(find.text('柜台标签机'), findsOneWidget);
-      expect(bridge.registrations.single, ['柜台标签机', 80, 120]);
-      expect(find.textContaining('未接受 80 × 120 mm'), findsOneWidget);
+      expect(bridge.registrations.single, ['柜台标签机', 63.5, 90]);
+      expect(find.textContaining('未接受 63.5 × 90 mm'), findsOneWidget);
 
       account.ready = true;
       await tester.pumpWidget(page(const ValueKey('reopened')));
@@ -876,17 +910,17 @@ void main() {
 
     await saveWidth('80');
     expect(account.printer, '标签柜台');
-    expect(bridge.registrations.single, ['标签柜台', 80, 120]);
-    expect(find.textContaining('登记 80 × 120 mm 纸型'), findsOneWidget);
+    expect(bridge.registrations.single, ['标签柜台', 80, 90]);
+    expect(find.textContaining('登记 80 × 90 mm 纸型'), findsOneWidget);
     expect(find.byType(Dialog), findsNothing);
 
     bridge.queues['标签柜台 2'] = 'Zenpert 4T530';
     bridge.paperRegistration = 'unsupported';
     await saveWidth('125');
-    expect(bridge.registrations.last, ['标签柜台', 125, 120]);
+    expect(bridge.registrations.last, ['标签柜台', 125, 90]);
     expect(jsonDecode(account.layout!)['widthMm'], 125);
-    expect(find.textContaining('未接受 125 × 120 mm'), findsOneWidget);
-    expect(find.textContaining('已保存 125 × 120 mm'), findsOneWidget);
+    expect(find.textContaining('未接受 125 × 90 mm'), findsOneWidget);
+    expect(find.textContaining('已保存 125 × 90 mm'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   }, skip: !Platform.isWindows);
 
@@ -914,13 +948,13 @@ void main() {
     await tester.tap(find.text('排版设置'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('卡面预览 · 80 × 120 mm'), findsOneWidget);
+    expect(find.text('卡面预览 · 63.5 × 90 mm'), findsOneWidget);
     final width = find.widgetWithText(TextField, '纸张宽度');
     await tester.enterText(width, '91.5');
     await tester.tap(find.text('应用排版'));
     await tester.pumpAndSettle();
     expect(jsonDecode(account.layout!)['widthMm'], 91.5);
-    expect(find.text('91.5 × 120 mm'), findsOneWidget);
+    expect(find.text('91.5 × 90 mm'), findsOneWidget);
     await tester.tap(find.text('生成 PDF'));
     await tester.pumpAndSettle();
     expect(account.pending, isNotNull);
@@ -941,8 +975,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(jsonDecode(account.layout!)['widthMm'], 88);
     expect(account.pending, originalPending);
-    expect(find.text('88 × 120 mm'), findsOneWidget);
-    expect(find.textContaining('将沿用本次提交的 91.5 × 120 mm 排版'), findsOneWidget);
+    expect(find.text('88 × 90 mm'), findsOneWidget);
+    expect(find.textContaining('将沿用本次提交的 91.5 × 90 mm 排版'), findsOneWidget);
     await tester.tap(find.text('核对并重试生成 PDF'));
     await tester.pumpAndSettle();
     expect(account.pending, isNull);
@@ -990,8 +1024,8 @@ void main() {
       await tester.tap(find.text('卡纸打印机 B'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      expect(bridge.paperArguments, ['卡纸打印机 B', 91.5, 120]);
-      expect(find.textContaining('打印机未接受 91.5 × 120 mm'), findsOneWidget);
+      expect(bridge.paperArguments, ['卡纸打印机 B', 91.5, 90]);
+      expect(find.textContaining('打印机未接受 91.5 × 90 mm'), findsOneWidget);
       expect(
         tester
             .widget<FilledButton>(find.widgetWithText(FilledButton, '送打此卷'))

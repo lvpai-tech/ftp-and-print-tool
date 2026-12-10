@@ -94,8 +94,8 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     widget.scenic.id,
   );
   final _quantity = TextEditingController(text: '2');
-  final _columns = TextEditingController(text: '2');
-  final _rows = TextEditingController(text: '2');
+  final _columns = TextEditingController();
+  final _rows = TextEditingController();
   late bool _a4 = widget.preferA4;
   int _previewPage = 1;
   List<PickupExport> _exports = [];
@@ -116,6 +116,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   @override
   void initState() {
     super.initState();
+    _setDefaultA4Grid(_layout.paper);
     unawaited(_restore());
     unawaited(_restoreLayout());
     unawaited(_refresh());
@@ -149,6 +150,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
         setState(() {
           _layout = layout;
           _layoutReady = true;
+          if (_pending?.layout?.grid == null) _setDefaultA4Grid(layout.paper);
         });
       }
     } catch (error) {
@@ -158,6 +160,12 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     } finally {
       if (mounted) setState(() => _layoutLoading = false);
     }
+  }
+
+  void _setDefaultA4Grid(PickupPaper paper) {
+    final grid = PickupA4Draft.defaultGrid(paper);
+    _columns.text = '${grid.columns}';
+    _rows.text = '${grid.rows}';
   }
 
   Future<void> _configureLayout() => _perform(() async {
@@ -703,7 +711,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   ) {
     final theme = Theme.of(context);
     final pending = _pending;
-    final editable = !_busy && _restored && pending == null;
+    final editable = !_busy && _restored && _layoutReady && pending == null;
     return Card.outlined(
       margin: EdgeInsets.zero,
       child: Padding(

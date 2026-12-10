@@ -16,6 +16,11 @@ public static class WorkstationSmokeWindow {
   [DllImport("user32.dll")]
   public static extern bool PostMessage(IntPtr window, uint message,
       UIntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")]
+  public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+  [DllImport("user32.dll")]
+  public static extern bool PostThreadMessage(uint threadId, uint message,
+      UIntPtr wParam, IntPtr lParam);
 }
 '@
 
@@ -78,7 +83,17 @@ try {
         $restart.Refresh()
         $restart.MainWindowHandle -ne [IntPtr]::Zero
     } '原进程结束后无法重新启动工作台'
-    Write-Output '通过：重复启动恢复托盘中和最小化的原窗口，退出后可重新启动。'
+    # Match window_manager.destroy(): WM_QUIT ends the message loop while the
+    # parent and Flutter child windows are still alive.
+    [uint32]$ownerId = 0
+    $windowThread = [WorkstationSmokeWindow]::GetWindowThreadProcessId($restart.MainWindowHandle, [ref]$ownerId)
+    if ($windowThread -eq 0 -or $ownerId -ne $restart.Id -or
+        -not [WorkstationSmokeWindow]::PostThreadMessage($windowThread, 0x0012, [UIntPtr]::Zero, [IntPtr]::Zero)) {
+        throw '无法向本次客户端发送退出消息'
+    }
+    if (-not $restart.WaitForExit(10000)) { throw '工作台退出超时' }
+    if ($restart.ExitCode -ne 0) { throw ('工作台退出异常（0x{0:X8}）' -f $restart.ExitCode) }
+    Write-Output '通过：重复启动恢复托盘中和最小化的原窗口，强制结束后可重新启动，WM_QUIT 后以状态码 0 退出。'
 } finally {
     foreach ($process in $processes) {
         if (-not $process.HasExited) { $process.Kill() }

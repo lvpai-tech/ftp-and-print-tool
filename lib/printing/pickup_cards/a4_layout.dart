@@ -18,10 +18,16 @@ class PickupA4Draft {
   int get capacity => columns * rows;
   int get quantity => _submittedQuantity ?? capacity;
 
-  int get _maxColumns =>
-      ((PickupPaper.a4UsableWidth + 1e-8) / card.paper.width).floor();
-  int get _maxRows =>
-      ((PickupPaper.a4UsableHeight + 1e-8) / card.paper.height).floor();
+  static PickupGrid defaultGrid(PickupPaper paper) => (
+    columns: _fitCount(PickupPaper.a4Width, paper.width).clamp(1, 3),
+    rows: _fitCount(PickupPaper.a4Height, paper.height).clamp(1, 3),
+  );
+
+  static int _fitCount(double pageSize, double cardSize) =>
+      ((pageSize + 1e-8) / cardSize).floor();
+
+  int get _maxColumns => _fitCount(PickupPaper.a4Width, card.paper.width);
+  int get _maxRows => _fitCount(PickupPaper.a4Height, card.paper.height);
 
   bool get exceedsPaper =>
       columns > 0 && rows > 0 && (columns > _maxColumns || rows > _maxRows);
@@ -33,10 +39,10 @@ class PickupA4Draft {
     if (_submittedQuantity != null) return null;
     if (columns <= 0 || rows <= 0) return '请输入正整数列数与行数。';
     if (_maxColumns == 0 || _maxRows == 0) {
-      return '当前单卡放不进 A4 可打印范围，请在单张排版设置中调整尺寸。';
+      return '当前单卡放不进 A4 拼版范围，请在单张排版设置中调整尺寸。';
     }
     if (exceedsPaper) {
-      return '超出 A4 可打印范围。当前尺寸最多可排 $_maxColumns 列 × $_maxRows 行。';
+      return '超出 A4 拼版范围。当前尺寸最多可排 $_maxColumns 列 × $_maxRows 行。';
     }
     return null;
   }

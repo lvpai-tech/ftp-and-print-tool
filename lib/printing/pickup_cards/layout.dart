@@ -43,12 +43,9 @@ class PickupPaper {
   }
 
   static const legacy = PickupPaper(54, 90);
-  static const standard = PickupPaper(80, 120);
+  static const standard = PickupPaper(63.5, 90);
   static const a4Width = 210.0;
   static const a4Height = 297.0;
-  static const a4Margin = 10.0;
-  static const a4UsableWidth = a4Width - 2 * a4Margin;
-  static const a4UsableHeight = a4Height - 2 * a4Margin;
 
   final double width, height;
   final PickupGrid? grid;
@@ -79,9 +76,9 @@ class PickupLayout {
     final paper = PickupPaper.checked(json['widthMm'], json['heightMm']);
     final grid = _readGrid(json['grid']);
     if (grid != null &&
-        (grid.columns * paper.width > PickupPaper.a4UsableWidth + 1e-8 ||
-            grid.rows * paper.height > PickupPaper.a4UsableHeight + 1e-8)) {
-      throw const FormatException('排布超出 A4 可打印范围');
+        (grid.columns * paper.width > PickupPaper.a4Width + 1e-8 ||
+            grid.rows * paper.height > PickupPaper.a4Height + 1e-8)) {
+      throw const FormatException('排布超出 A4 拼版范围');
     }
     double read(String key) {
       final value = json[key];
@@ -123,9 +120,9 @@ class PickupLayout {
   }
 
   static final standard = PickupLayout._(PickupPaper.standard, const {
-    PickupElement.sun: (x: 22, y: 32, width: 36, height: 36),
-    PickupElement.barcode: (x: 12, y: 82, width: 56, height: 12),
-    PickupElement.number: (x: 26, y: 101, width: 12, height: 12),
+    PickupElement.sun: (x: 14.3, y: 31.2, width: 34.8, height: 34.8),
+    PickupElement.barcode: (x: 5.6, y: 66.9, width: 52.4, height: 11.5),
+    PickupElement.number: (x: 17.6, y: 79.2, width: 10.5, height: 10.5),
   });
   static const numberWidthPerPoint = 2.35;
   static const numberHeightPerPoint = .48;
