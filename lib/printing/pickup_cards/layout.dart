@@ -120,9 +120,9 @@ class PickupLayout {
   }
 
   static final standard = PickupLayout._(PickupPaper.standard, const {
-    PickupElement.sun: (x: 14.3, y: 31.2, width: 34.8, height: 34.8),
-    PickupElement.barcode: (x: 5.6, y: 66.9, width: 52.4, height: 11.5),
-    PickupElement.number: (x: 17.6, y: 79.2, width: 10.5, height: 10.5),
+    PickupElement.sun: (x: 14.4, y: 31.3, width: 34.6, height: 34.6),
+    PickupElement.barcode: (x: 6.5, y: 66.9, width: 50.4, height: 12.3),
+    PickupElement.number: (x: 17.6, y: 79.8, width: 12, height: 12),
   });
   static const numberWidthPerPoint = 2.35;
   static const numberHeightPerPoint = .48;

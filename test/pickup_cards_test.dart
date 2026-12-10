@@ -389,6 +389,16 @@ void main() {
     await tester.tap(find.text('恢复默认'));
     await tester.pump();
     expect(find.text('卡面预览 · 63.5 × 90 mm'), findsOneWidget);
+    for (final (label, value) in [
+      ('左边距 X', '14.4'),
+      ('上边距 Y', '31.3'),
+      ('边长', '34.6'),
+    ]) {
+      final field = tester.widget<TextField>(
+        find.widgetWithText(TextField, label),
+      );
+      expect(field.controller!.text, value);
+    }
     await tester.enterText(find.widgetWithText(TextField, '左边距 X'), '9.5');
     await tester.tap(find.text('应用排版'));
     await tester.pumpAndSettle();
@@ -403,15 +413,15 @@ void main() {
       'widthMm': 63.5,
       'heightMm': 90,
       'sunX': 9.5,
-      'sunY': 31.2,
-      'sunSize': 34.8,
-      'barcodeX': 5.6,
+      'sunY': 31.3,
+      'sunSize': 34.6,
+      'barcodeX': 6.5,
       'barcodeY': 66.9,
-      'barcodeWidth': 52.4,
-      'barcodeHeight': 11.5,
+      'barcodeWidth': 50.4,
+      'barcodeHeight': 12.3,
       'numberX': 17.6,
-      'numberY': 79.2,
-      'numberFontPt': 10.5,
+      'numberY': 79.8,
+      'numberFontPt': 12,
       'grid': {'columns': 3, 'rows': 3},
     };
     if (Platform.isWindows || Platform.isMacOS) {
@@ -631,7 +641,7 @@ void main() {
             .widget<TextField>(find.widgetWithText(TextField, '左边距 X'))
             .controller!
             .text,
-        '29.7',
+        '27.9',
       );
       expect(saved, isNull);
       expect(find.text('受控试打'), findsOneWidget);
