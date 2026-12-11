@@ -28,6 +28,36 @@ void main() {
   if (Platform.isMacOS) _LoopbackTestBinding();
   setUp(() => setMockWorkstationCredentials({}));
 
+  test('卡照分类使用原上传会话字段，旧回执仍可完成上传', () async {
+    final fixture = await _QueueFixture.open();
+    final requestId = 'b' * 64;
+    final bytes = await _png();
+    final file = await File(p.join(fixture.inbox.path, 'card.png'))
+        .writeAsBytes(bytes);
+    final digest = sha256.convert(bytes).toString();
+    fixture.ingested.add(requestId);
+    await fixture.run(() async {
+      final client = CosUpload(fixture.profile);
+      addTearDown(client.close);
+      final status = await client.upload(
+        file,
+        requestId,
+        digest,
+        (_) {},
+        detectedCardPhoto: true,
+      );
+      expect(status, 'INGESTED');
+    });
+    expect(fixture.lastPrepare, {
+      'requestId': requestId,
+      'byteLength': bytes.length,
+      'sha256': digest,
+      'contentType': 'image/png',
+      'detectedCardPhoto': true,
+    });
+    expect(fixture.notices, isEmpty);
+  });
+
   test('六位 OCR 使用原照片会话，服务端回显候选后才算上报成功', () async {
     final fixture = await _QueueFixture.open();
     final requestId = 'b' * 64;

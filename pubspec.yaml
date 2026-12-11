@@ -1,7 +1,7 @@
 name: lvpai_ftp_client
 description: 帧集快拍 · 跨平台照片上传与打印工作台
 publish_to: none
-version: 0.4.5+34
+version: 0.4.5+35
 environment:
   sdk: '>=3.13.0 <4.0.0'
 dependencies:
@@ -49,3 +49,6 @@ flutter:
     - assets/card-ocr/inference.onnx
     - assets/card-ocr/characters.json
     - assets/card-ocr/LICENSE
+    - assets/pickup-card-detector/yolox-nano.onnx
+    - assets/pickup-card-detector/LICENSE
+    - assets/pickup-card-detector/NOTICE

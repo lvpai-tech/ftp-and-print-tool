@@ -124,6 +124,7 @@ void main() {
                     'ending': false,
                     'revision': 0,
                     'receivedAt': '2026-11-24T08:33:58Z',
+                    'detectedCardPhoto': true,
                   },
                 ],
               },
@@ -153,6 +154,8 @@ void main() {
 
     await render(0, 0);
     expect(find.text('取片卡 394373'), findsOneWidget);
+    expect(find.text('0 张游客照 · 1 张取片卡照片'), findsOneWidget);
+    expect(find.text('取片卡照片 16:33:58'), findsOneWidget);
     await tester.tap(find.text('批量归集'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('select-photo-10')));

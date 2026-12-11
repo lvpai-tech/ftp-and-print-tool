@@ -95,6 +95,7 @@ class CosUpload {
     void Function(double) onProgress, {
     bool recover = false,
     CameraMetadata? captureMetadata,
+    bool detectedCardPhoto = false,
   }) async {
     final size = await file.length();
     if (size < 1 || size > 60 * 1024 * 1024) {
@@ -107,6 +108,7 @@ class CosUpload {
       size,
       sha256,
       captureMetadata,
+      detectedCardPhoto: detectedCardPhoto,
     );
     final preparedStatus = _status(prepared, allowFailed: true);
     if (preparedStatus == 'FAILED' &&
@@ -192,6 +194,7 @@ class CosUpload {
     String digest,
     CameraMetadata? captureMetadata, {
     String? cardTailHint,
+    bool detectedCardPhoto = false,
   }) => _request('POST', '', {
     'requestId': requestId,
     'byteLength': byteLength,
@@ -199,6 +202,7 @@ class CosUpload {
     'contentType': _contentType(path),
     if (captureMetadata != null) 'captureMetadata': captureMetadata.toJson(),
     'cardTailHint': ?cardTailHint,
+    if (detectedCardPhoto) 'detectedCardPhoto': true,
   });
 
   String _contentType(String path) =>

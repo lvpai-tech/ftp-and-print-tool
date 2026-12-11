@@ -25,6 +25,7 @@ class AutoJob {
   bool printedCardScanned;
   String? printedCardMark;
   bool printedCardUnavailable;
+  bool? detectedCardPhoto;
   String state;
   String error;
   int attempts;
@@ -44,6 +45,7 @@ class AutoJob {
     this.printedCardScanned = false,
     this.printedCardMark,
     this.printedCardUnavailable = false,
+    this.detectedCardPhoto,
     this.state = 'pending',
     this.error = '',
     this.attempts = 0,
@@ -64,6 +66,7 @@ class AutoJob {
     if (printedCardScanned) 'printedCardScanned': true,
     if (printedCardMark != null) 'printedCardMark': printedCardMark,
     if (printedCardUnavailable) 'printedCardUnavailable': true,
+    'detectedCardPhoto': ?detectedCardPhoto,
     'state': state,
     'error': error,
     'attempts': attempts,
@@ -85,6 +88,7 @@ class AutoJob {
     printedCardScanned: v['printedCardScanned'] == true,
     printedCardMark: v['printedCardMark'] as String?,
     printedCardUnavailable: v['printedCardUnavailable'] == true,
+    detectedCardPhoto: v['detectedCardPhoto'] as bool?,
     state: v['state'] as String,
     error: v['error'] as String,
     attempts: v['attempts'] as int,
@@ -1316,12 +1320,20 @@ class FolderUploader extends ChangeNotifier {
     final result = await _automaticCardOcr.scan(
       photo,
       barcodeAlreadyReported: _reportedEndingRequests.contains(job.id),
+      scanOcr: !job.printedCardScanned,
+      detect: job.detectedCardPhoto == null,
     );
-    job.printedCardScanned = true;
-    job.printedCardMark = result.mark;
-    job.printedCardUnavailable = result.unavailable;
+    job.detectedCardPhoto ??= result.cardPhoto;
+    if (!job.printedCardScanned) {
+      job.printedCardScanned = true;
+      job.printedCardMark = result.mark;
+      job.printedCardUnavailable = result.unavailable;
+    }
     if (result.failed) {
       noticeIssues[job.source] = '此照片的数字 OCR 未能运行，已按条码流程继续上传';
+    }
+    if (result.detectorFailed) {
+      noticeIssues[job.source] = '此照片的卡照检测未能运行，照片继续上传';
     }
   }
 
@@ -1376,10 +1388,11 @@ class FolderUploader extends ChangeNotifier {
           );
           job.state = 'done';
         } else {
-          if (!job.printedCardScanned &&
+          if ((!job.printedCardScanned || job.detectedCardPhoto == null) &&
               (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
             await _scanPrintedCard(job, file);
             await _append(job.toJson());
+            _notify();
           }
           Future<String> upload() => _cos!.upload(
             file,
@@ -1388,6 +1401,7 @@ class FolderUploader extends ChangeNotifier {
             onProgress,
             recover: job.attempts > 1,
             captureMetadata: job.captureMetadata,
+            detectedCardPhoto: job.detectedCardPhoto == true,
           );
           final slots = transferSlots;
           final status = slots == null

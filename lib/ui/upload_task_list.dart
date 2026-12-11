@@ -777,6 +777,7 @@ class _PhotoTile extends StatelessWidget {
     required this.onPreview,
     required this.actions,
     required this.caption,
+    this.badge,
     this.footer,
     this.dragSource,
     this.time,
@@ -785,6 +786,7 @@ class _PhotoTile extends StatelessWidget {
   final String name;
   final Widget photo;
   final Widget? caption;
+  final Widget? badge;
   final VoidCallback onPreview;
   final List<_PhotoAction> actions;
   final Widget? footer;
@@ -834,6 +836,15 @@ class _PhotoTile extends StatelessWidget {
                 )
               else
                 preview(),
+              if (badge case final badge?)
+                Positioned(
+                  left: 4,
+                  top: 4,
+                  right: 42,
+                  child: IgnorePointer(
+                    child: Align(alignment: Alignment.centerLeft, child: badge),
+                  ),
+                ),
               Positioned(
                 right: 4,
                 top: 4,
@@ -1041,6 +1052,13 @@ class _JobPhotoState extends State<_JobPhoto> {
           run: widget.onReview,
         ),
       ],
+      badge: job.detectedCardPhoto == true
+          ? const _TileStatus(
+              label: '取片卡照片',
+              color: WorkstationStyle.accent,
+              background: WorkstationStyle.accentSoft,
+            )
+          : null,
       caption: _TileStatus(
         label: label,
         color: color,

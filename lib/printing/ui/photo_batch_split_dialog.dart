@@ -251,11 +251,13 @@ class _SplitGroup extends StatelessWidget {
     final colors = theme.colorScheme;
     final type = theme.textTheme;
     final photos = (part['photos'] as List).cast<Json>();
-    final count = photos
-        .where(
-          (photo) => photo['ending'] != true && photo['assetRole'] != 'CARD',
-        )
+    final visitors = photos.where(
+      (photo) => photo['ending'] != true && photo['assetRole'] != 'CARD',
+    );
+    final detected = visitors
+        .where((photo) => photo['detectedCardPhoto'] == true)
         .length;
+    final count = visitors.length - detected;
     final hasEnding = photos.any((photo) => photo['ending'] == true);
     final status = switch (part['directory']) {
       'aggregated' => '已归集',
@@ -289,7 +291,7 @@ class _SplitGroup extends StatelessWidget {
                 style: type.titleMedium?.copyWith(fontWeight: FontWeight.w700),
               ),
               Text(
-                '$count 张游客照',
+                '$count 张游客照${detected == 0 ? '' : ' · $detected 张取片卡照片'}',
                 style: type.labelLarge?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
@@ -381,6 +383,8 @@ class _SplitPhoto extends StatelessWidget {
         ? '结束照'
         : card
         ? '卡片照'
+        : photo['detectedCardPhoto'] == true
+        ? '取片卡照片'
         : '游客照';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

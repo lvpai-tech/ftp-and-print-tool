@@ -105,6 +105,7 @@ void main() {
       digest: '',
       snapshot: p.join(folder, 'snapshot.jpg'),
       state: 'grouped',
+      detectedCardPhoto: true,
     );
     final confirmed = <String>[];
     final reviewed = <AutoJob>[];
@@ -147,6 +148,7 @@ void main() {
     expect(find.text('visitor-2.jpg'), findsOneWidget);
     expect(find.byType(Image), findsAtLeastNWidgets(3));
     expect(find.text('已归卡'), findsOneWidget);
+    expect(find.text('取片卡照片'), findsOneWidget);
     expect(find.text('2026-11-23'), findsNWidgets(3));
     expect(find.text('08:33:09'), findsAtLeastNWidgets(1));
     expect(find.text('间隔 5 分 0 秒'), findsOneWidget);

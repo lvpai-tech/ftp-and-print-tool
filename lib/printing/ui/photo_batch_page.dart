@@ -1140,7 +1140,8 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     final pending = _unassigned(batch);
     final canSelectGroup = _selecting && photos.any(_canSelect);
     final hasDestination = _statusBatches.length > 1;
-    final count = photos.where(_isVisitorPhoto).length;
+    final detectedCount = photos.where(_isDetectedCardPhoto).length;
+    final count = photos.where(_isVisitorPhoto).length - detectedCount;
     final cardCount = photos.where(_isCardPhoto).length;
     final label = switch (status) {
       'MISSING_END' => '缺少结束照',
@@ -1216,7 +1217,8 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                           soft: statusBackground,
                         ),
                         Text(
-                          '$count 张游客照${cardCount == 0 ? '' : ' · $cardCount 张卡片照'}',
+                          '$count 张游客照${cardCount == 0 ? '' : ' · $cardCount 张卡片照'}'
+                          '${detectedCount == 0 ? '' : ' · $detectedCount 张取片卡照片'}',
                           style: const TextStyle(
                             color: WorkstationStyle.muted,
                             fontSize: 12,
@@ -2370,10 +2372,14 @@ bool _isCardPhoto(Json photo) =>
     photo['ending'] != true && photo['assetRole'] == 'CARD';
 bool _isVisitorPhoto(Json photo) =>
     photo['ending'] != true && !_isCardPhoto(photo);
+bool _isDetectedCardPhoto(Json photo) =>
+    _isVisitorPhoto(photo) && photo['detectedCardPhoto'] == true;
 String _photoType(Json photo) => photo['ending'] == true
     ? '结束照'
     : _isCardPhoto(photo)
     ? '卡片照'
+    : _isDetectedCardPhoto(photo)
+    ? '取片卡照片'
     : '游客照';
 bool _movable(Json photo) =>
     _isVisitorPhoto(photo) &&

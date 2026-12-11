@@ -1,0 +1,7 @@
+YOLOX-Nano by Megvii and its affiliates
+https://github.com/Megvii-BaseDetection/YOLOX
+
+Modified weights. Initialized from YOLOX-Nano release 0.1.1rc0 and fine-tuned
+for the workstation's sun-code and one-dimensional barcode detection classes.
+Training architecture source revision 6ddff4824372906469a7fae2dc3206c7aa4bbaee.
+Licensed under the Apache License, Version 2.0. See LICENSE.
