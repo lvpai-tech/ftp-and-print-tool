@@ -60,6 +60,7 @@ class NativePrintRuntime {
   final _reads = <Future<dynamic>>{};
   final _reservedPrinters = <String>{};
   final _printing = <String, PrintJson>{};
+  final _selectedPrints = <String, _SelectedPrintRun>{};
   final _printerErrors = <String, String>{};
   final _printerStates = <String, PrintJson>{};
   final _probing = <String, Future<PrintJson>>{};
@@ -92,6 +93,7 @@ class NativePrintRuntime {
     'browseScenicProfile',
     'deleteScenicProfile',
     'printJobs',
+    'startSelectedPrintJob',
     'continueJobs',
     'recoverPrintJob',
     'trialPrintItem',
@@ -112,11 +114,11 @@ class NativePrintRuntime {
   static const _kinds = {'COVER', 'SIZE_6', 'ORIGINAL', 'CREATIVE'};
   static const viewCommands = {
     'browseScenicProfile',
-    'queryJobs',
-    'refreshJobs',
+    ...queryCommands,
     'previewJob',
     'previewJobImage',
   };
+  static const queryCommands = {'queryJobs', 'refreshJobs'};
 
   bool get _configured => _profile != null;
   bool get _busy =>
@@ -261,6 +263,7 @@ class NativePrintRuntime {
       'state': {
         'printBusy': _busy,
         'manualPrintBusy': _manual,
+        'backgroundPrintBusy': _selectedPrints.isNotEmpty,
         'autoPrint': _auto,
         'listBusy': _listing,
         'listError': _listError,
@@ -303,8 +306,12 @@ class NativePrintRuntime {
       throw StateError('当前只能查看工单。打印服务连接后可执行此操作。');
     }
     final stopping = method == 'autoPrint' && args.firstOrNull == false;
-    final mutation = _mutations.contains(method) && !stopping;
-    if (_draining && mutation) {
+    final backgroundControl =
+        _selectedPrints.isNotEmpty &&
+        (queryCommands.contains(method) || method == 'autoPrint');
+    final mutation =
+        _mutations.contains(method) && !stopping && !backgroundControl;
+    if (_draining && (mutation || method == 'autoPrint' && !stopping)) {
       throw StateError('工作台正在退出，已停止接受新任务');
     }
     final recovery =
@@ -493,6 +500,11 @@ class NativePrintRuntime {
           method == 'continueJobs',
           args.elementAtOrNull(1),
         );
+      case 'startSelectedPrintJob':
+        return _startSelectedPrintJob(first as List, args.elementAtOrNull(1));
+      case 'cancelPrintJob':
+        _cancelSelectedPrintJob(printId(first));
+        return snapshot();
       case 'recoverPrintJob':
         await _recover(
           printId(first),

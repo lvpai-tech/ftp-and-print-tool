@@ -95,7 +95,7 @@ class NativePrintApi {
       rethrow;
     } finally {
       idleTimer?.cancel();
-      connection.close(force: true);
+      if (client == null) connection.close(force: true);
     }
   }
 
@@ -105,6 +105,7 @@ class NativePrintApi {
     String method = 'GET',
     Object? body,
     Duration timeout = const Duration(seconds: 30),
+    HttpClient? client,
   }) => _request(
     token,
     route,
@@ -137,6 +138,7 @@ class NativePrintApi {
     method: method,
     body: body,
     timeout: timeout,
+    client: client,
   );
 
   Future<({Uint8List bytes, String mime})> image(
@@ -204,7 +206,12 @@ class NativePrintApi {
       throw StateError('打印原图地址无效');
     }
     final link = printObject(
-      await json(token, '$route/url', timeout: const Duration(seconds: 10)),
+      await json(
+        token,
+        '$route/url',
+        timeout: const Duration(seconds: 10),
+        client: client,
+      ),
       '打印原图链接响应无效',
     );
     final source = link['source'];

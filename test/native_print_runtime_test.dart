@@ -41,6 +41,7 @@ class _CosTestClient implements HttpClient {
 
 class TestPrinter extends NativePrintDevices {
   final submitted = <String>[];
+  final cancelled = <(String, String, int?)>[];
   final submittedKinds = <String>[];
   final submittedMacOptions = <Object?>[];
   final submittedWindowsOptions = <Object?>[];
@@ -53,7 +54,7 @@ class TestPrinter extends NativePrintDevices {
   int? stopAtSubmission;
 
   @override
-  Future<List<dynamic>> list(bool drivers) async => drivers
+  Future<List<dynamic>> list(bool drivers, {bool pickupUsb = false}) async => drivers
       ? [
           for (final queue in queues) {'Name': queue, 'DriverName': '测试驱动'},
         ]
@@ -123,7 +124,9 @@ class TestPrinter extends NativePrintDevices {
   }
 
   @override
-  Future<void> cancel(String printer, String document, int? id) async {}
+  Future<void> cancel(String printer, String document, int? id) async {
+    cancelled.add((printer, document, id));
+  }
 }
 
 class TestPrintServer {
@@ -146,6 +149,7 @@ class TestPrintServer {
   Future<void> Function(int)? beforeZipPhoto;
   int? rejectFirstZipPhoto;
   bool rejectResult = false;
+  Future<void> Function()? beforePrintLink;
   String get base => 'http://127.0.0.1:${server.port}/api/operation';
 
   PrintJson job(String id, {bool preview = false}) => {
@@ -206,6 +210,7 @@ class TestPrintServer {
         (path.contains('/files/') || path.contains('/preview-files/'))) {
       final route = path.substring(0, path.length - '/url'.length);
       final trial = route.contains('/preview-files/');
+      if (!trial) await beforePrintLink?.call();
       expect(
         request.headers.value('Authorization'),
         trial ? 'Bearer staff-token' : isNull,
@@ -295,13 +300,14 @@ class TestPrintServer {
       final id = reprint ? '9' : '1';
       status[id] = 'CLAIMED';
       attempts[id] = 2;
+      final indexes = selection['indexes'] as List;
       data = {
         ...job(id),
-        'totalSheets': 1,
+        'totalSheets': indexes.length,
         'items': [
           {
             'kind': 'ORIGINAL',
-            'copies': 1,
+            'copies': indexes.length,
             'fileUrl': '/print-agents/jobs/$id/files/PHOTO/5',
           },
         ],
@@ -776,10 +782,17 @@ void main() {
       'indexes': [1],
       'reprintRequestId': '00000000-0000-4000-8000-000000000001',
     };
-    await runtime.call('printJobs', [
+    final blocker = device.blocking['A'] = Completer<void>();
+    await runtime.call('startSelectedPrintJob', [
       ['1'],
       {'selection': selection},
     ]);
+    expect(state()['backgroundPrintBusy'], isTrue);
+    expect(state()['activePrintJob'], containsPair('id', '9'));
+    expect(state()['activePrintJob'], containsPair('canCancel', true));
+    expect(backend.reported, isEmpty);
+    blocker.complete();
+    await waitFor(() => state()['backgroundPrintBusy'] != true);
     expect(backend.selections.single, selection);
     expect(backend.calls.where((path) => path.contains('/files/')), [
       '/jobs/9/files/PHOTO/5/url',
@@ -789,6 +802,63 @@ void main() {
     expect(backend.reported.single, containsPair('status', 'PRINTED'));
     expect(device.submitted, ['A']);
     expect(backend.status['1'], 'PRINTED');
+  });
+
+  test('后台选片打印可查单并只取消本单，保留在途照片核对记录', () async {
+    final blocker = device.blocking['A'] = Completer<void>();
+    await start();
+    await runtime.call('refreshJobs', []);
+    final args = [
+      ['1'],
+      {'selection': {'revision': 'a' * 64, 'indexes': [0, 1]}},
+    ];
+    await runtime.call('startSelectedPrintJob', args);
+    await waitFor(() => device.submitted.isNotEmpty);
+    expect(backend.reported, isEmpty);
+    await runtime.call('queryJobs', [{'printStatus': 'PRINTED'}]);
+    expect(state()['jobQuery']['printStatus'], 'PRINTED');
+    await runtime.call('autoPrint', [true]);
+    await runtime.call('autoPrint', [false]);
+    await expectLater(runtime.call('startSelectedPrintJob', args), throwsStateError);
+    await expectLater(runtime.call('cancelPrintJob', ['2']), throwsStateError);
+    await runtime.call('queryJobs', [{'printStatus': 'UNPRINTED'}]);
+    await runtime.call('cancelPrintJob', ['1']);
+    await runtime.call('cancelPrintJob', ['1']);
+    expect(state()['activePrintJob'], containsPair('printStage', 'CANCELLING'));
+    expect(state()['activePrintJob'], containsPair('canCancel', false));
+    blocker.complete();
+    await waitFor(() => state()['backgroundPrintBusy'] != true);
+    expect(device.submitted, ['A']);
+    expect(device.cancelled, [('A', device.jobs['A']!['documentName'], 1)]);
+    expect(backend.reported, isEmpty);
+    expect((state()['recoveryJobs'] as List).single['errorReason'], contains('操作员取消本单'));
+  });
+
+  test('准备阶段取消正在下载的本单，不向系统提交照片', () async {
+    final requested = Completer<void>();
+    final release = Completer<void>();
+    backend.beforePrintLink = () async {
+      requested.complete();
+      await release.future;
+    };
+    await start();
+    try {
+      await runtime.call('startSelectedPrintJob', [
+        ['1'],
+        {'selection': {'revision': 'a' * 64, 'indexes': [0]}},
+      ]);
+      await requested.future.timeout(const Duration(seconds: 3));
+      expect(state()['activePrintJob'], containsPair('printStage', 'PREPARING'));
+      await runtime.call('cancelPrintJob', ['1']);
+      await waitFor(() => state()['backgroundPrintBusy'] != true);
+      expect(device.submitted, isEmpty);
+      expect(device.cancelled, isEmpty);
+      expect(backend.reported.single, containsPair('status', 'FAILED'));
+      expect(backend.reported.single, containsPair('completedSheets', 0));
+      expect(backend.reported.single['reason'], '操作员取消本单');
+    } finally {
+      release.complete();
+    }
   });
 
   test('观察当前张时预取下一张，失败时保留当前张进度', () async {

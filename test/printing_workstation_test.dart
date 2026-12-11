@@ -64,7 +64,7 @@ class ControlledBridge extends PrintBridge {
   Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
     calls.add(method);
     arguments[method] = args;
-    if (method == 'printJobs' && askPaperConfirmation) {
+    if (method == 'startSelectedPrintJob' && askPaperConfirmation) {
       askPaperConfirmation = false;
       return {'needConfirm': true, 'message': '驱动报告缺纸'};
     }
@@ -498,11 +498,11 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '打印 3 张'));
     await tester.pumpAndSettle();
     final firstSelection =
-        (bridge.arguments['printJobs']![1] as Map)['selection'];
+        (bridge.arguments['startSelectedPrintJob']![1] as Map)['selection'];
     await tester.tap(find.text('已核实，继续打印'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    final args = bridge.arguments['printJobs']!;
+    final args = bridge.arguments['startSelectedPrintJob']!;
     expect(args.first, [job['id']]);
     final selection = (args[1] as Map)['selection'] as Map;
     expect((args[1] as Map)['ignorePaperOut'], isTrue);
@@ -1421,7 +1421,7 @@ void main() {
     await openCurrentPrintLocation(tester);
     await tester.tap(find.text('打印本单'));
     await tester.pumpAndSettle();
-    expect(bridge.arguments['printJobs'], isNull);
+    expect(bridge.arguments['startSelectedPrintJob'], isNull);
     expect(find.text('已选 3 / 3 张'), findsOneWidget);
     final selectionDialog = find.byType(WorkstationFormDialog);
     final fullPreview = find.descendant(
@@ -1441,7 +1441,7 @@ void main() {
     expect(find.text('已选 2 / 3 张 · 本单跳过 1 张'), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, '打印 2 张'));
     await tester.pumpAndSettle();
-    expect(bridge.arguments['printJobs'], [
+    expect(bridge.arguments['startSelectedPrintJob'], [
       [job['id']],
       {
         'selection': {
@@ -1451,16 +1451,30 @@ void main() {
       },
     ]);
 
+    expect(selectionDialog, findsNothing);
     state['printBusy'] = true;
-    state['activePrintJob'] = {...job, 'status': 'PRINTING'};
+    state['backgroundPrintBusy'] = true;
+    state['activePrintJob'] = {
+      ...job,
+      'status': 'PRINTING',
+      'printStage': 'PRINTING',
+      'canCancel': true,
+    };
     showQueue([]);
     await tester.pump();
     expect(find.text('#${job['id']}'), findsOneWidget);
     expect(find.text('打印中'), findsOneWidget);
-    expect(find.text('已完成 3 / 9 张'), findsOneWidget);
+    expect(find.text('3 / 9 张'), findsOneWidget);
     expect(find.text('打印本单'), findsNothing);
+    expect(tester.widget<Switch>(find.byType(Switch).first).onChanged, isNotNull);
+    await tester.tap(find.text('取消本单'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认取消本单'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['cancelPrintJob'], [job['id']]);
 
     state['printBusy'] = false;
+    state.remove('backgroundPrintBusy');
     state.remove('activePrintJob');
     final failed = {...job, 'errorReason': '作业缺纸'};
     state['localPrintIssues'] = [failed];

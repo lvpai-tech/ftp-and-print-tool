@@ -113,7 +113,7 @@ class _PrintSelectionDialogState extends State<PrintSelectionDialog> {
 
   Future<void> _submit() async {
     setState(() => _sending = true);
-    final done = await widget.perform('printJobs', [
+    final done = await widget.perform('startSelectedPrintJob', [
       [widget.jobId],
       {
         'selection': {

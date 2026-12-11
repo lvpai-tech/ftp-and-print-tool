@@ -582,7 +582,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       if ((page == 0 && bridge.configured) || page != 0) header(),
       if (page == 0 && bridge.canSend) PrinterStatusStrip(bridge: bridge),
       if (page == 0 && !bridge.canSend) _serviceStatus(),
-      if (bridge.busy) const LinearProgressIndicator(minHeight: 2),
+      if (bridge.busy && !bridge.backgroundPrinting)
+        const LinearProgressIndicator(minHeight: 2),
       if (bridge.error != null && bridge.canSend)
         Container(
           color: const Color(0xfffff0e8),
@@ -817,7 +818,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 style: TextStyle(color: WorkstationStyle.muted),
               ),
             ),
-          if (bridge.busy) const LinearProgressIndicator(minHeight: 2),
+          if (bridge.busy && !bridge.backgroundPrinting)
+            const LinearProgressIndicator(minHeight: 2),
           if (bridge.error case final error? when bridge.canSend)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
@@ -861,7 +863,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           '自动打印 ${enabled ? '开启' : '关闭'}',
           style: const TextStyle(color: WorkstationStyle.ink, fontSize: 13),
         ),
-        if (bridge.printing && !enabled)
+        if (bridge.printing && !enabled && !bridge.backgroundPrinting)
           TextButton(
             onPressed: () => perform('autoPrint', [false]),
             child: const Text('当前单结束后停止'),
@@ -872,7 +874,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           child: Switch(
             value: enabled,
             activeTrackColor: WorkstationStyle.accent,
-            onChanged: bridge.configured && (!bridge.busy || enabled)
+            onChanged: bridge.configured &&
+                    (!bridge.busy || enabled || bridge.backgroundPrinting)
                 ? (value) async {
                     if (!value ||
                         await confirm(
@@ -1702,6 +1705,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final completed = (job['completedSheets'] as num?)?.toInt() ?? 0;
     final reason = '${job['errorReason'] ?? ''}'.trim();
     final state = '${job['status']}';
+    final printStage = job['printStage'] as String?;
     final summary = '${job['contentSummary'] ?? '内容未知'}';
     final locations = (job['pickupLocations'] as List? ?? const []).cast<Map>();
     final printer = '${job['printer'] ?? ''}'.trim();
@@ -1787,7 +1791,20 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             ),
           if (locations.isEmpty) Text('取片位置未记录', style: _jobMeta),
         ],
-        if (completed > 0)
+        if (printStage != null && total != null && total > 0) ...[
+          Text('$completed / $total 张', style: _jobMeta),
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: SizedBox(
+              width: 104,
+              child: LinearProgressIndicator(
+                minHeight: 3,
+                value: (completed / total).clamp(0.0, 1.0),
+                semanticsLabel: '工单打印进度',
+              ),
+            ),
+          ),
+        ] else if (completed > 0)
           Text(
             total != null && total > 0
                 ? '已完成 $completed / $total 张'
@@ -1807,7 +1824,11 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       ],
     );
     final status = StatusBadge(
-      status: state == 'FAILED' && reason.contains('缺纸') ? 'PAPER_OUT' : state,
+      status: printStage ?? switch (state) {
+        'FAILED' when reason.startsWith('操作员取消本单') => 'CANCELLED',
+        'FAILED' when reason.contains('缺纸') => 'PAPER_OUT',
+        _ => state,
+      },
     );
     final action = bridge.canSend
         ? _rowAction(job, id)
@@ -1868,6 +1889,21 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   }
 
   Widget _rowAction(Json job, String id) {
+    if (job['canCancel'] == true) {
+      return OutlinedButton(
+        style: OutlinedButton.styleFrom(foregroundColor: WorkstationStyle.bad),
+        onPressed: () async {
+          if (await confirm(
+            '取消本单',
+            '将停止工单 #$id 的后续送打，并尝试取消本单在系统队列里的作业。已送到打印机的照片可能继续出纸。',
+            '确认取消本单',
+          ) && mounted) {
+            await perform('cancelPrintJob', [id]);
+          }
+        },
+        child: const Text('取消本单'),
+      );
+    }
     if (job['status'] == 'RECOVERY_REQUIRED') {
       return OutlinedButton(
         onPressed: bridge.working || bridge.state['manualPrintBusy'] == true
@@ -2015,6 +2051,16 @@ class StatusBadge extends StatelessWidget {
         WorkstationStyle.accent,
         WorkstationStyle.accentSoft,
       ),
+      'PREPARING' => (
+        '准备打印', WorkstationStyle.accent, WorkstationStyle.accentSoft,
+      ),
+      'CANCELLING' => (
+        '正在取消', WorkstationStyle.warn, WorkstationStyle.warnSoft,
+      ),
+      'REPORTING' => (
+        '正在回写', WorkstationStyle.accent, WorkstationStyle.accentSoft,
+      ),
+      'CANCELLED' => ('已取消', WorkstationStyle.muted, WorkstationStyle.bg),
       'PRINTED' => ('已打印', WorkstationStyle.ok, WorkstationStyle.okSoft),
       'FAILED' => ('需处理', WorkstationStyle.warn, WorkstationStyle.warnSoft),
       'PAPER_OUT' => ('缺纸中断', WorkstationStyle.warn, WorkstationStyle.warnSoft),

@@ -56,12 +56,14 @@ Windows 和 macOS 工作台首页提供「上传照片」与「打印照片」�
 
 打印运行、设备配置和逐张恢复由 [Dart 内核](lib/printing/native/print_runtime.dart)管理，打包见[发布手册](RELEASING.md)。景区档案名称应取自该档案密钥的服务端鉴权结果，验证两把景区密钥时分别检查显示名称与待打印列表。
 
+2026-12-10 的本地源码中，「打印本单」和「重新打印」的选片在领单并保存本机恢复记录后关闭弹窗。工单行显示准备、送打及回写进度，打印期间可查单、刷新及切换自动打印。「取消本单」停止后续送打并尝试取消该单在途作业，出纸不确定时保留待核对。Windows 本地构建通过，双端实机验收和发布待进行。
+
 ### 打印开发与排障
 
 | 改动 | 入口 |
 | --- | --- |
 | 页面、工作台启停与只读状态 | [print_bridge.dart](lib/printing/print_bridge.dart) |
-| 领单、逐张恢复、送打结果回写 | [print_execution.dart](lib/printing/native/print_execution.dart) |
+| 选片受理、后台送打、单单取消、逐张恢复和结果回写 | [print_execution.dart](lib/printing/native/print_execution.dart) |
 | Windows 队列、驱动列表、作业状态和取消 | [windows_spooler.dart](lib/printing/native/windows_spooler.dart) 直接调用系统 Winspool |
 | Windows 纸型、驱动首选项、照片及取片卡送打 | [windows_printing.dart](lib/printing/native/windows_printing.dart) 调用同进程原生库 |
 | macOS 队列、纸型、送打、状态和取消 | [cups.dart](lib/printing/native/cups.dart) 连接本机 CUPS |
