@@ -46,6 +46,7 @@ flutter:
     - assets/printing/tray.ico
     - assets/printing/tray.png
     - assets/printing/wechat-mini-program-demo-code.png
+    - assets/printing/a4-songti-v1.png
     - assets/card-ocr/inference.onnx
     - assets/card-ocr/characters.json
     - assets/card-ocr/LICENSE

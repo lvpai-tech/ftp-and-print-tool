@@ -6,6 +6,8 @@ import 'a4_layout.dart';
 import 'layout.dart';
 import 'preview_marks.dart';
 
+const pickupA4Songti = AssetImage('assets/printing/a4-songti-v1.png');
+
 class PickupA4Preview extends StatelessWidget {
   const PickupA4Preview({
     super.key,
@@ -14,6 +16,7 @@ class PickupA4Preview extends StatelessWidget {
     required this.page,
     required this.onPage,
     required this.scenicCode,
+    required this.withBackground,
   });
 
   final PickupA4Draft? draft;
@@ -21,6 +24,7 @@ class PickupA4Preview extends StatelessWidget {
   final int page;
   final ValueChanged<int> onPage;
   final String scenicCode;
+  final bool withBackground;
 
   @override
   Widget build(BuildContext context) {
@@ -30,9 +34,9 @@ class PickupA4Preview extends StatelessWidget {
     final layout = this.layout;
     final capacity = layout == null ? 0 : draft!.capacity;
     final count = layout == null ? 0 : draft!.quantity;
-    final pages = capacity == 0 ? 0 : (count + capacity - 1) ~/ capacity;
+    final pages = layout == null ? 0 : draft!.pages;
     final current = pages == 0 ? 0 : page.clamp(1, pages);
-    final error = draft?.error;
+    final error = draft?.error ?? draft?.pageError;
     return Card.outlined(
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
@@ -109,6 +113,7 @@ class PickupA4Preview extends StatelessWidget {
                                     count - (current - 1) * capacity,
                                   ),
                             scenicCode: scenicCode,
+                            withBackground: withBackground,
                           ),
                   ),
                 ),
@@ -160,11 +165,13 @@ class _A4Sheet extends StatelessWidget {
     required this.first,
     required this.used,
     required this.scenicCode,
+    required this.withBackground,
   });
 
   final PickupLayout layout;
   final int first, used;
   final String scenicCode;
+  final bool withBackground;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -178,6 +185,20 @@ class _A4Sheet extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
+            if (withBackground)
+              for (var index = 0; index < used; index++)
+                Positioned(
+                  left: (index % grid.columns) * width,
+                  top: (index ~/ grid.columns) * height,
+                  width: width,
+                  height: height,
+                  child: const Image(
+                    image: pickupA4Songti,
+                    fit: BoxFit.contain,
+                    alignment: Alignment.topCenter,
+                    excludeFromSemantics: true,
+                  ),
+                ),
             CustomPaint(
               painter: _CutLines(grid, Rect.fromLTWH(0, 0, width, height)),
             ),

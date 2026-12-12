@@ -34,6 +34,7 @@ class PickupExportRequest {
           : PickupLayout.fromJson(json['layout'] as Map<String, dynamic>),
       id = json['requestId'] as String;
 
+  static const maxQuantity = 5000;
   static final _random = Random.secure();
   final int quantity;
   final bool codesOnly;
@@ -176,11 +177,11 @@ class PickupCardsApi {
     return batch;
   }
 
-  Future<Uint8List> sample(PickupLayout layout) async {
+  Future<Uint8List> sample(PickupLayout layout, {bool codesOnly = true}) async {
     final response = await account.requestPickupCards(
       scenicId,
       layout.grid == null ? '/layout/preview' : '/a4/preview',
-      body: {'layout': layout.fields, 'codesOnly': true},
+      body: {'layout': layout.fields, 'codesOnly': codesOnly},
       post: true,
     );
     final paper = PickupPaper.fromJson(

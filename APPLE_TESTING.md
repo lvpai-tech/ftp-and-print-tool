@@ -26,7 +26,7 @@ python3 tool/build_macos_ci.py --mode debug --channel test
 open build/macos/Build/Products/Debug/lvpai_ftp_client.app
 ```
 
-旧 FTP 传输回归通过 `FTP_TEST_PORT` 单独启用，当前收图验收按下文的机位绑定与 COS 直传步骤执行。
+收图验收按下文的机位绑定与 COS 直传步骤执行。
 当前锁文件记录了 `pub.dev`。构建脚本与 CI 使用相同的固定 ONNX Runtime 提交，SwiftPM 只解析应用实际使用的核心库。签名仍使用 Runner 的本机证书配置。
 首次构建会下载苹果端引擎/依赖，若 doctor 提示缺少 Xcode 组件或 CocoaPods，先按提示补齐。
 不复制 Windows 的 .dart_tool、build、ephemeral 或本机 SDK 到 Mac。
@@ -94,19 +94,9 @@ open ios/Runner.xcworkspace
 若相机 App 只支持自己的私有目录，先将照片导出到工作台已获授权的收图文件夹。
 真实WiFi SD卡接收协议、iCloud/File Provider云端同步和跨App持续后台接收尚未适配。
 
-## 旧 FTP 传输的隔离回归
+## 上传回归
 
-在Mac新终端、项目目录启动只监听回环地址的临时FTP：
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r tool/requirements-test.txt
-.venv/bin/python tool/ftp_test_server.py
-```
-
-复制输出的随机端口，在另一终端执行 `FTP_TEST_PORT=<端口> flutter test`。
-这个用例只用于本机自动化，不能从iPad真机连接，也不要把测试工具开放到公网。
-它验证慢写、恢复、冲突保护及真实传输；目录授权通道测试是受控测试，不替代原生选择器/书签真机验收。
+运行 [工作台上传测试](README.md#测试)。另在真机核对原生选择器、目录书签、上传确认和归卡。
 
 原生实现依据：[Apple目录访问](https://developer.apple.com/documentation/uikit/providing-access-to-directories)、
 [安全书签](https://developer.apple.com/documentation/professional-video-applications/enabling-security-scoped-bookmark-and-url-access)、

@@ -33,7 +33,7 @@ Windows 和 macOS 工作台首页提供「上传照片」与「打印照片」�
 | `site/`、`tool/package_release.py` | 独立静态下载页与本地打包工具 |
 | `windows/`、`macos/`、`ios/` | 各平台原生工程与权限 |
 
-工作台通过运营 API 获取机位专属上传授权，将原片直传 COS，再查询服务端入库与归卡状态。生产已停用 FTP 收图，仓库保留旧版 FTP 传输和手动批次源码及隔离测试。
+工作台通过运营 API 获取机位专属上传授权，将原片直传 COS，再查询服务端入库与归卡状态。生产已停用 FTP 收图，旧版 FTP 传输和手动批次源码仍保留，相关测试已移除。
 
 在上传队列打开某张照片，框选卡面六位号码并点击「识别尾号」。成功识别后，工作台将候选上报到同一张照片的上传记录，已入库的照片也可补报。运营可在机位收图详情查看「工作台 OCR 候选」。上报未获确认时，可以重新识别来重试。独立选图识别仅显示本地候选。自动归集仍由服务端校验结束照条形码，人工归集使用照片批次的「确认归集」。
 
@@ -187,25 +187,9 @@ macOS / iPad 的构建、签名及真机验证需在 Mac 上完成；当前未�
 
 ## 测试
 
-默认运行表单、响应式布局及本地队列测试。真实 FTP 集成测试通过 `FTP_TEST_PORT` 启用，
-只允许连接 127.0.0.1；使用隔离临时服务器的 `test-user/test-password` 账号，需支持 MLSD 和 SIZE。
-它验证真实连接、上传字节完整性、重复拒绝、错误密码、无效目录；不是生产服务器验收。
+依赖就绪后运行 `flutter analyze --no-pub` 和 `flutter test --no-pub`。上传回归可单独运行 `flutter test --no-pub test/cos_upload_test.dart`，使用回环 HTTP 服务验证上传授权、原片传输、重试、确认和队列恢复。实际 COS 入库、结束照归卡及目录授权仍需对应环境验收。
 
-可在任一开发机器启动持久维护的隔离测试工具：
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r tool/requirements-test.txt
-.venv/bin/python tool/ftp_test_server.py
-```
-
-Windows用`python -m venv .venv`，随后用`.venv/Scripts/python.exe`替代上述Python路径。
-服务器输出随机端口，仅监听127.0.0.1，关闭时删除临时测试上传文件。
-另开终端，Mac执行`FTP_TEST_PORT=输出端口 flutter test`；
-Windows先执行`$env:FTP_TEST_PORT='输出端口'`再执行`flutter test`。
-账号只用于隔离测试，请勿将其用于真实服务器。
-
-2026-11-18，0.3.0+3：`flutter analyze` 无问题，配置隔离FTP后全部17项测试通过。
+历史记录（2026-11-18，0.3.0+3） `flutter analyze` 无问题，配置隔离FTP后全部17项测试通过。
 覆盖375/768/1280布局、日志恢复/损坏拒绝/独占锁、真实FTP传输、慢写与重启补扫、冲突保护、
 有限重试与中断恢复、受控苹果目录授权通道，以及更新清单/下载校验和失败清理。
 证据为父仓 `.local/ftp-release-{analyze,all-tests}.log`，不入Git。

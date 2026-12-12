@@ -94,9 +94,11 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     widget.scenic.id,
   );
   final _quantity = TextEditingController(text: '2');
-  final _columns = TextEditingController();
-  final _rows = TextEditingController();
+  final _columns = TextEditingController(text: '3');
+  final _rows = TextEditingController(text: '3');
+  final _pages = TextEditingController(text: '1');
   late bool _a4 = widget.preferA4;
+  bool _a4WithBackground = true;
   int _previewPage = 1;
   List<PickupExport> _exports = [];
   PickupExportRequest? _pending;
@@ -116,7 +118,6 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   @override
   void initState() {
     super.initState();
-    _setDefaultA4Grid(_layout.paper);
     unawaited(_restore());
     unawaited(_restoreLayout());
     unawaited(_refresh());
@@ -133,6 +134,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     _quantity.dispose();
     _columns.dispose();
     _rows.dispose();
+    _pages.dispose();
     super.dispose();
   }
 
@@ -150,7 +152,6 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
         setState(() {
           _layout = layout;
           _layoutReady = true;
-          if (_pending?.layout?.grid == null) _setDefaultA4Grid(layout.paper);
         });
       }
     } catch (error) {
@@ -160,12 +161,6 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     } finally {
       if (mounted) setState(() => _layoutLoading = false);
     }
-  }
-
-  void _setDefaultA4Grid(PickupPaper paper) {
-    final grid = PickupA4Draft.defaultGrid(paper);
-    _columns.text = '${grid.columns}';
-    _rows.text = '${grid.rows}';
   }
 
   Future<void> _configureLayout() => _perform(() async {
@@ -246,13 +241,16 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     });
   }
 
-  Future<String?> _testPrint(PickupLayout layout) => _sendPdf(
-    layout.grid == null ? '取片卡试打样张.pdf' : 'A4取片码试打样张.pdf',
-    layout.outputPaper,
-    sample: true,
-    write: (file) async =>
-        file.writeAsBytes(await _api.sample(layout), flush: true),
-  );
+  Future<String?> _testPrint(PickupLayout layout, {bool codesOnly = true}) =>
+      _sendPdf(
+        layout.grid == null ? '取片卡试打样张.pdf' : 'A4取片码试打样张.pdf',
+        layout.outputPaper,
+        sample: true,
+        write: (file) async => file.writeAsBytes(
+          await _api.sample(layout, codesOnly: codesOnly),
+          flush: true,
+        ),
+      );
 
   Future<void> _restore() async {
     try {
@@ -264,10 +262,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
         if (pending != null) {
           final grid = pending.layout?.grid;
           _a4 = grid != null;
-          if (grid != null) {
-            _columns.text = '${grid.columns}';
-            _rows.text = '${grid.rows}';
-          } else {
+          if (grid == null) {
             _quantity.text = '${pending.quantity}';
           }
         }
@@ -323,7 +318,11 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
 
   int? get _validCount {
     final count = int.tryParse(_quantity.text.trim());
-    return count != null && count >= 1 && count <= 5000 ? count : null;
+    return count != null &&
+            count >= 1 &&
+            count <= PickupExportRequest.maxQuantity
+        ? count
+        : null;
   }
 
   PickupA4Draft? get _a4Draft {
@@ -331,22 +330,34 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
       return PickupA4Draft.submitted(pending.layout!, pending.quantity);
     }
     if (!_layoutReady) return null;
-    return PickupA4Draft(_layout, _columns.text, _rows.text);
+    return PickupA4Draft(_layout, _columns.text, _rows.text, _pages.text);
   }
 
   Future<void> _submit(PickupFormat format) async {
     final pending = _pending;
     final draft = pending == null && _a4 ? _a4Draft : null;
     final layout = pending?.layout ?? (_a4 ? draft?.layout : _layout);
-    if (pending == null && (layout == null || !_layoutReady)) return;
-    final count = pending?.quantity ?? draft?.quantity ?? _validCount;
+    if (pending == null &&
+        (layout == null ||
+            !_layoutReady ||
+            draft?.pageError != null ||
+            (_a4WithBackground && draft?.backgroundError != null))) {
+      return;
+    }
+    final count = pending?.quantity ?? (_a4 ? draft?.quantity : _validCount);
     if (count == null) {
       setState(() => _error = '请输入 1–5,000 张');
       return;
     }
     await _perform(() async {
       final request =
-          pending ?? PickupExportRequest(count, true, format, layout: layout);
+          pending ??
+          PickupExportRequest(
+            count,
+            !_a4 || !_a4WithBackground,
+            format,
+            layout: layout,
+          );
       await _api.remember(request);
       if (!mounted) return;
       setState(() => _pending = request);
@@ -517,7 +528,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   });
 
   Future<void> _testA4(PickupLayout layout) => _perform(() async {
-    final message = await _testPrint(layout);
+    final message = await _testPrint(layout, codesOnly: !_a4WithBackground);
     if (message != null && mounted) setState(() => _message = message);
   });
 
@@ -676,14 +687,16 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     TextEditingController controller,
     String label, {
     required bool editable,
+    int? submittedValue,
   }) {
+    final value = submittedValue?.toString() ?? controller.text;
     final decoration = InputDecoration(
       labelText: label,
       enabled: editable,
       border: const OutlineInputBorder(),
     );
     return SizedBox(
-      width: 132,
+      width: 100,
       child: editable
           ? TextField(
               controller: controller,
@@ -694,10 +707,10 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
             )
           : InputDecorator(
               decoration: decoration,
-              isEmpty: controller.text.isEmpty,
+              isEmpty: value.isEmpty,
               child: Text(
-                controller.text,
-                semanticsLabel: '$label ${controller.text}',
+                value,
+                semanticsLabel: '$label $value',
                 style: Theme.of(context).textTheme.bodyLarge,
               ),
             ),
@@ -712,6 +725,9 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     final theme = Theme.of(context);
     final pending = _pending;
     final editable = !_busy && _restored && _layoutReady && pending == null;
+    final pageError = draft?.pageError;
+    final backgroundError = _a4WithBackground ? draft?.backgroundError : null;
+    final submitted = pending == null ? null : draft;
     return Card.outlined(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -721,15 +737,35 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
           spacing: 12,
           children: [
             Text('生成 A4 取片码', style: theme.textTheme.headlineSmall),
-            Text('每页排布', style: theme.textTheme.titleSmall),
+            Text('排布与页数', style: theme.textTheme.titleSmall),
             Wrap(
               spacing: 10,
               runSpacing: 8,
               children: [
-                _a4Field(_columns, '列数', editable: editable),
-                _a4Field(_rows, '行数', editable: editable),
+                _a4Field(
+                  _columns,
+                  '列数',
+                  editable: editable,
+                  submittedValue: submitted?.columns,
+                ),
+                _a4Field(
+                  _rows,
+                  '行数',
+                  editable: editable,
+                  submittedValue: submitted?.rows,
+                ),
+                if (pending == null) _a4Field(_pages, '页数', editable: editable),
               ],
             ),
+            if (pending == null)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('打印黑白底图'),
+                value: _a4WithBackground,
+                onChanged: editable
+                    ? (value) => setState(() => _a4WithBackground = value)
+                    : null,
+              ),
             Text('裁切后单卡尺寸', style: theme.textTheme.titleSmall),
             Text(
               draft == null
@@ -737,13 +773,18 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
                   : '${draft.card.paper.dimensions} · '
                         '${pending == null ? '来自单张排版' : '本次提交'}',
             ),
-            if (draft?.error case final message?)
+            if ((draft?.error ??
+                    pageError ??
+                    (pending == null ? backgroundError : null))
+                case final message?)
               _notice(context, message, icon: Icons.error_outline, error: true),
             if (pending != null) ...[
-              Text('本次提交 ${pending.quantity} 个'),
+              Text('本次提交 ${pending.quantity} 个 · ${draft!.pages} 页 A4'),
+              Text(pending.codesOnly ? '仅打印识别码' : '打印黑白底图'),
               ..._pendingActions(context, pending),
             ] else ...[
-              if (layout != null) Text('生成 ${draft!.quantity} 个 · 1 页 A4'),
+              if (layout != null && pageError == null)
+                Text('生成 ${draft!.quantity} 个 · ${draft.pages} 页 A4'),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
@@ -755,7 +796,12 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
                     )
                   else
                     FilledButton.icon(
-                      onPressed: editable && !_refreshing && layout != null
+                      onPressed:
+                          editable &&
+                              !_refreshing &&
+                              layout != null &&
+                              pageError == null &&
+                              backgroundError == null
                           ? () => _submit(PickupFormat.pdf)
                           : null,
                       icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
@@ -763,7 +809,8 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
                     ),
                   if (_supportsPrinting)
                     OutlinedButton.icon(
-                      onPressed: editable && layout != null
+                      onPressed:
+                          editable && layout != null && backgroundError == null
                           ? () => _testA4(layout)
                           : null,
                       icon: const Icon(Icons.print_outlined, size: 18),
@@ -1241,10 +1288,13 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
               final settings = _a4
                   ? PickupA4Preview(
                       draft: draft,
-                      layout: layout,
+                      layout: draft?.pageError == null ? layout : null,
                       page: _previewPage,
                       onPage: (page) => setState(() => _previewPage = page),
                       scenicCode: widget.scenic.code,
+                      withBackground: _pending == null
+                          ? _a4WithBackground
+                          : !_pending!.codesOnly,
                     )
                   : _settingsPanel(context);
               final panels = Row(

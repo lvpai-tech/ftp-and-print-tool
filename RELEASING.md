@@ -90,7 +90,7 @@ workflow 文件进入默认分支后，在 GitHub Actions 选择对应构建任�
 
 首次从旧版 `lvpai_ftp_client.app` 安装新版「帧集快拍」时，先等待上传、打印完成并退出工作台，再将「应用程序」里的旧 `.app` 移至其他目录备份，最后把 DMG 里的 `帧集快拍.app` 拖到「应用程序」。保留钥匙串、收图目录及工作台数据，首次启动复核原会话、机位和队列。若 Dock 仍固定着旧应用，从 Dock 移除旧图标后重新固定新版。
 
-先按 [APPLE_TESTING.md](APPLE_TESTING.md) 配置 Xcode、依赖及应用标识，完成目录授权与 FTP 实测。
+先按 [APPLE_TESTING.md](APPLE_TESTING.md) 配置 Xcode、依赖及应用标识，完成目录授权与 COS 直传实测。
 在对应架构 Mac 上执行 `python3 tool/build_macos_ci.py --channel test`。
 直接签名构建完成的 .app。用 Xcode 配置所属 Team、唯一 Bundle ID、Developer ID Application、Hardened Runtime 和必要 entitlements。先签署嵌套 Framework 和插件，再签署外层 .app，并保留网络客户端、用户选择目录只读及书签权限。Xcode 重新构建时保留相同 Flutter 通道配置。签名后执行：
 
@@ -119,7 +119,7 @@ iPad/iOS 用 Xcode 归档上传 App Store Connect，先通过 TestFlight 真机�
 2. 选择 FTP 产品及 `test`，填写和包内一致的 versionCode/versionName，上传上述完整 ZIP/DMG；
    iOS 改为填写有效官方链接，不选文件。
 3. 后端校验 COS 文件与客户端计算值一致，再更新清单。确认客户端「检查更新」、完整下载、
-   安装启动、目录授权和隔离 FTP 传输均正常。
+   安装启动、目录授权、COS 直传及入库确认均正常。
 4. 正式发布重新构建 `--channel prd` 并完成对应签名、验证，选择 `prd`，确认生产发布。
    test 包不能直接冒充 prd 包；发布版本不能低于或等于现有版本。
 
@@ -199,9 +199,9 @@ cd ..
 
 `node --test tool/release.test.cjs`还读取父仓`frontend/operation-web/live-bridge.js`，
 因此需要完整仓库；它不是独立客户端源码包的测试入口。
-Flutter真实FTP测试准备见[客户端测试](README.md#测试)，未设置`FTP_TEST_PORT`会跳过网络用例。
+工作台上传回归见[客户端测试](README.md#测试)。
 
-本轮 `flutter analyze` 无问题，完整 17 项 Flutter 测试通过（含真实隔离回环 FTP）；
+历史版本验证记录中，`flutter analyze` 无问题，完整 17 项 Flutter 测试通过（含真实隔离回环 FTP）；
 `node --test tool/release.test.cjs` 的 5 项测试通过，下载页 Playwright 桌面/手机浏览器测试通过。
 前端测试使用明确的受控接口/清单，不是生产 COS 发布验收。
 Java25 隔离源码副本的 common、operation `clean verify` 通过，operation 135 项测试中 4 项既有跳过。

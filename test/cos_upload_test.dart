@@ -16,7 +16,7 @@ import 'package:lvpai_ftp_client/photo_normalizer.dart';
 import 'package:lvpai_ftp_client/profile_store.dart';
 import 'package:path/path.dart' as p;
 
-import 'manual_batch_test.dart' as samples;
+import 'support/card_photo.dart' as samples;
 import 'support/mock_workstation_credentials.dart';
 
 class _LoopbackTestBinding extends AutomatedTestWidgetsFlutterBinding {
