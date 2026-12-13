@@ -60,6 +60,9 @@ final class PrintLockFile implements Finalizable {
           >('CreateFileW', isLeaf: true);
       const genericRead = 0x80000000, genericWrite = 0x40000000, openAlways = 4;
       final name = path.toNativeUtf16(allocator: arena);
+      final invalid = Pointer<Void>.fromAddress(-1);
+      // 先解析错误读取函数。打开文件后立即取码，避免构造指针等操作覆盖共享冲突码。
+      lastError();
       final handle = open(
         name,
         genericRead | genericWrite,
@@ -69,9 +72,18 @@ final class PrintLockFile implements Finalizable {
         0x80,
         nullptr,
       );
-      if (handle == Pointer<Void>.fromAddress(-1)) {
-        final code = lastError();
+      final code = lastError();
+      if (handle == invalid) {
         if (code == 32) return null; // ERROR_SHARING_VIOLATION
+        if (code == 0) {
+          // 跨 FFI 调用偶尔读不到错误码。只读复核共享冲突，不能把权限或路径错误当作已有实例。
+          try {
+            File(path).openSync(mode: FileMode.read).closeSync();
+          } on FileSystemException catch (error) {
+            if (error.osError?.errorCode == 32) return null;
+            rethrow;
+          }
+        }
         throw FileSystemException('无法取得打印服务租约', path, OSError('', code));
       }
       return PrintLockFile._(handle, _winFinalizer);

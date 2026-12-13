@@ -29,12 +29,17 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
   bool _sending = false;
   String? _target;
 
-  Future<void> _submit(List<int> indexes, String? printer) async {
+  Future<void> _submit(
+    List<int> indexes,
+    String? printer, [
+    Map? conflict,
+  ]) async {
     setState(() => _sending = true);
     final done = await widget.perform('recoverPrintJob', [
       widget.jobId,
       indexes,
-      ?printer,
+      if (conflict != null || printer != null) printer,
+      ?conflict,
     ]);
     if (!mounted) return;
     setState(() => _sending = false);
@@ -52,6 +57,7 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
           if (sheet['state'] == 'READY' || _missing.contains(sheet['index']))
             sheet['index'] as int,
       ];
+      final conflict = details?['resultConflict'] as Map?;
       final awaitingResult = details?['resultPending'] == true;
       final showSelection = sheets.isNotEmpty && !awaitingResult;
       final original = details?['originalPrinter'];
@@ -87,7 +93,23 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
                       Text(appErrorMessage(snapshot.error!))
                     else if (details == null)
                       const LinearProgressIndicator()
-                    else if (awaitingResult)
+                    else if (conflict != null) ...[
+                      Text(
+                        '本机已完成 ${details['completedSheets']} 张，'
+                        '服务端记录为${conflict['status'] == 'PRINTED' ? '已打印' : '打印失败'}'
+                        '（${conflict['completedSheets']} 张）。',
+                      ),
+                      const Text('归档只保留本机记录，不更改服务端进度或出纸。请回到工单列表按实物处理，避免重复打印。'),
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('已核对纸面和系统打印队列'),
+                        value: _verified,
+                        onChanged: _sending
+                            ? null
+                            : (value) =>
+                                  setState(() => _verified = value == true),
+                      ),
+                    ] else if (awaitingResult)
                       const Text('打印结果已记录，可重试回写。')
                     else ...[
                       const Text('核对系统打印队列和纸面，勾选缺少的照片。尚未送打的照片已自动选中。'),
@@ -140,7 +162,14 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
               onPressed: _sending ? null : () => Navigator.of(context).pop(),
               child: const Text('关闭'),
             ),
-            if (showSelection || awaitingResult)
+            if (conflict != null)
+              FilledButton(
+                onPressed: _verified && !_sending
+                    ? () => _submit([], null, conflict)
+                    : null,
+                child: const Text('归档本机记录'),
+              )
+            else if (showSelection || awaitingResult)
               FilledButton(
                 onPressed:
                     (_verified || awaitingResult) &&

@@ -183,6 +183,15 @@ class NativePrintStore {
     records.remove(id);
   }
 
+  // 人工核对后的冲突记录留在同一档案下。启动时只加载以工单号命名的待恢复记录。
+  Future<void> archiveConflict(String id) async {
+    final file = _file(id);
+    await file.rename(
+      p.join(directory.path, 'conflict-$id-${printUuid()}.json'),
+    );
+    records.remove(id);
+  }
+
   Future<void> seal(PrintJson record, PrintJson result) async {
     if (result['status'] == 'PRINTED') {
       final groups = <(String, String), int>{};

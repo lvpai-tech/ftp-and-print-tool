@@ -140,6 +140,8 @@ class TestPrintServer {
   final calls = <String>[];
   final reported = <PrintJson>[];
   final selections = <PrintJson>[];
+  final previewQueries = <Map<String, String>>[];
+  Object? confirmedCounts;
   bool distinctPhotos = false;
   bool includeCover = false;
   bool useCosDownloads = false;
@@ -149,6 +151,7 @@ class TestPrintServer {
   Future<void> Function(int)? beforeZipPhoto;
   int? rejectFirstZipPhoto;
   bool rejectResult = false;
+  PrintJson? resultOverride;
   Future<void> Function()? beforePrintLink;
   String get base => 'http://127.0.0.1:${server.port}/api/operation';
 
@@ -274,6 +277,22 @@ class TestPrintServer {
             job(id),
       ];
       data = {'list': list, 'pageNum': 1, 'pageSize': 20, 'total': list.length};
+    } else if (path == '/jobs/requeue') {
+      final body =
+          jsonDecode(await utf8.decoder.bind(request).join()) as PrintJson;
+      expect(body['ids'], [1]);
+      expect(body['attempts'], {'1': 2});
+      expect(body['statuses'], {'1': 'PRINTED'});
+      status['1'] = 'QUEUED';
+      data = [job('1')];
+    } else if (path == '/jobs/confirm-printed') {
+      final body =
+          jsonDecode(await utf8.decoder.bind(request).join()) as PrintJson;
+      expect(body['ids'], [1]);
+      expect(body['attempts'], {'1': 2});
+      confirmedCounts = body['paperCounts'];
+      status['1'] = 'PRINTED';
+      data = [job('1')];
     } else if (path == '/jobs/claim') {
       await request.drain<void>();
       final id = status.keys.where((id) => status[id] == 'QUEUED').firstOrNull;
@@ -287,6 +306,12 @@ class TestPrintServer {
       status[id] = 'CLAIMED';
       data = job(id);
     } else if (path == '/jobs/1/continue') {
+      final body =
+          jsonDecode(await utf8.decoder.bind(request).join()) as PrintJson;
+      expect(body, {
+        'attempt': attempts['1'],
+        'completedSheets': completed['1'],
+      });
       expect(status['1'], 'FAILED');
       status['1'] = 'CLAIMED';
       attempts['1'] = attempts['1']! + 1;
@@ -325,7 +350,19 @@ class TestPrintServer {
             },
         ],
       };
+    } else if (path.contains('/preview-thumbnails/')) {
+      previewQueries.add(request.uri.queryParameters);
+      data = {
+        'status': 'READY',
+        'url': 'https://example.invalid/preview.jpg',
+        'expiresAt': DateTime.now()
+            .add(const Duration(minutes: 2))
+            .toIso8601String(),
+      };
     } else if (path.endsWith('/preview')) {
+      if (request.uri.queryParameters['reprint'] == 'true') {
+        expect(request.uri.queryParameters['versioned'], 'true');
+      }
       final id = path.split('/')[2];
       data = {...job(id, preview: true), 'selectionRevision': 'a' * 64};
     } else if (path.endsWith('/recover')) {
@@ -350,7 +387,8 @@ class TestPrintServer {
       }
       reported.add({'id': id, ...body});
       status[id] = body['status'] as String;
-      data = {'status': status[id]};
+      completed[id] = body['completedSheets'] as int;
+      data = {'id': id, ...body, ...?resultOverride};
     } else {
       response.statusCode = 404;
     }
@@ -443,6 +481,92 @@ void main() {
       await backend.server.close(force: true);
       await directory.delete(recursive: true);
     }
+  });
+
+  test('标记未打印必须提交原状态和打印次数', () async {
+    await start();
+    backend.status['1'] = 'PRINTED';
+    backend.attempts['1'] = 2;
+    await runtime.call('refreshJobs', []);
+    await expectLater(
+      runtime.call('markUnprinted', [
+        ['1'],
+        {'1': 2},
+      ]),
+      throwsA(isA<StateError>()),
+    );
+    expect(backend.calls, isNot(contains('/jobs/requeue')));
+    await runtime.call('markUnprinted', [
+      ['1'],
+      {'1': 2},
+      {'1': 'PRINTED'},
+    ]);
+    expect(backend.status['1'], 'QUEUED');
+    expect(device.submitted, isEmpty);
+  });
+
+  test('重打缩略图和详情带上同一清单版本，普通回看保持原路径', () async {
+    await start();
+    final revision = 'a' * 64;
+    const url = '/print-agents/jobs/1/preview-files/WORK/71';
+    await runtime.call('previewJobImage', [
+      '$url?reprintRevision=$revision&thumbnail=true',
+    ]);
+    await runtime.call('previewJobImage', [
+      '$url?reprintRevision=$revision&preview=true',
+    ]);
+    await runtime.call('previewJobImage', ['$url?thumbnail=true']);
+    expect(backend.previewQueries, [
+      {'width': '160', 'reprintRevision': revision},
+      {'width': '1200', 'reprintRevision': revision},
+      {'width': '160'},
+    ]);
+    await expectLater(
+      runtime.call('previewJobImage', ['$url?reprintRevision=bad']),
+      throwsStateError,
+    );
+  });
+
+  test('人工确认只传本批旧工单的实际张数', () async {
+    await start();
+    backend.status['1'] = 'FAILED';
+    backend.attempts['1'] = 2;
+    await runtime.call('refreshJobs', []);
+    await expectLater(
+      runtime.call('confirmPrinted', [
+        ['1'],
+        {'1': 2},
+        {'2': 3},
+      ]),
+      throwsStateError,
+    );
+    await runtime.call('confirmPrinted', [
+      ['1'],
+      {'1': 2},
+      {'1': 3},
+    ]);
+    expect(backend.confirmedCounts, {'1': 3});
+    expect(device.submitted, isEmpty);
+  });
+
+  test('人工确认必须传递核对时的打印次数，缺失时不发送', () async {
+    await start();
+    backend.status['1'] = 'FAILED';
+    backend.attempts['1'] = 2;
+    await runtime.call('refreshJobs', []);
+    await expectLater(
+      runtime.call('confirmPrinted', [
+        ['1'],
+      ]),
+      throwsA(isA<StateError>()),
+    );
+    expect(backend.calls, isNot(contains('/jobs/confirm-printed')));
+    await runtime.call('confirmPrinted', [
+      ['1'],
+      {'1': 2},
+    ]);
+    expect(backend.status['1'], 'PRINTED');
+    expect(device.submitted, isEmpty);
   });
 
   test('试印只送一张，缺纸时手动打印等待确认且不领单', () async {
@@ -621,8 +745,29 @@ void main() {
     await runtime.call('queryJobs', [
       {'printStatus': 'ALL'},
     ]);
+    for (final progress in [
+      <String, int>{},
+      {'attempt': 2, 'completedSheets': 1},
+      {'attempt': 1, 'completedSheets': 2},
+    ]) {
+      await expectLater(
+        runtime.call('continueJobs', [
+          ['1'],
+          {
+            'progress': {'1': progress},
+          },
+        ]),
+        throwsA(isA<StateError>()),
+      );
+    }
+    expect(backend.calls, isNot(contains('/jobs/1/continue')));
     await runtime.call('continueJobs', [
       ['1'],
+      {
+        'progress': {
+          '1': {'attempt': 1, 'completedSheets': 1},
+        },
+      },
     ]);
     expect(backend.reported.last['completedSheets'], 2);
     await runtime.call('autoPrint', [true]);
@@ -927,6 +1072,109 @@ void main() {
     expect(device.submitted, hasLength(4));
   });
 
+  for (final mismatch in <PrintJson>[
+    {'id': '2'},
+    {'attempt': 2},
+    {'completedSheets': 1},
+    {'completedSheets': null},
+  ]) {
+    test('回写响应不符时不认定工单已确认 $mismatch', () async {
+      await start();
+      await runtime.call('refreshJobs', []);
+      backend.resultOverride = mismatch;
+      await expectLater(
+        runtime.call('printJobs', [
+          ['1'],
+        ]),
+        throwsA(isA<StateError>()),
+      );
+      expect(device.submitted, ['A', 'A']);
+      expect(backend.reported, hasLength(1));
+    });
+  }
+
+  test('重启后同轮进度冲突保留逐张记录，真实进度确认后清除且不再送打', () async {
+    await start();
+    await runtime.call('refreshJobs', []);
+    backend.rejectResult = true;
+    await expectLater(
+      runtime.call('printJobs', [
+        ['1'],
+      ]),
+      throwsA(isA<StateError>()),
+    );
+    await clearRuntime();
+    backend.rejectResult = false;
+    backend.status['1'] = 'FAILED';
+    backend.completed['1'] = 1;
+    runtime = create();
+    await start();
+    await runtime.call('refreshJobs', []);
+    await waitFor(() => state()['printBusy'] == false);
+    expect(state()['recoveryJobs'], hasLength(1));
+    expect(state()['recoveryError'], contains('核对'));
+    backend.status['1'] = 'PRINTED';
+    backend.completed['1'] = 2;
+    await runtime.call('refreshJobs', []);
+    await waitFor(() => (state()['recoveryJobs'] as List).isEmpty);
+    expect(device.submitted, ['A', 'A']);
+    expect(backend.reported, isEmpty);
+  });
+
+  test('同轮冲突须核对最新张数才能归档，不改服务端、不补印', () async {
+    await start();
+    await runtime.call('refreshJobs', []);
+    backend.rejectResult = true;
+    await expectLater(
+      runtime.call('printJobs', [
+        ['1'],
+      ]),
+      throwsA(isA<StateError>()),
+    );
+    await clearRuntime();
+    backend.status['1'] = 'FAILED';
+    backend.completed['1'] = 1;
+    backend.rejectResult = false;
+    runtime = create();
+    await start();
+    await runtime.call('refreshJobs', []);
+    await waitFor(() => state()['printBusy'] == false);
+    Future<Map> conflict() async {
+      final details = await runtime.call('recoveryDetails', ['1']) as Map;
+      return details['resultConflict'] as Map;
+    }
+
+    final first = await conflict();
+    expect(first['completedSheets'], 1);
+    backend.completed['1'] = 0;
+    await expectLater(
+      runtime.call('recoverPrintJob', ['1', [], null, first]),
+      throwsA(isA<StateError>()),
+    );
+    await waitFor(() => state()['printBusy'] == false);
+    final latest = await conflict();
+    expect(latest['completedSheets'], 0);
+    await runtime.call('recoverPrintJob', ['1', [], null, latest]);
+    await waitFor(() => (state()['recoveryJobs'] as List).isEmpty);
+    final store = NativePrintStore(
+      Directory(p.join(directory.path, '.runtime')),
+      backend.base,
+      profile,
+    );
+    await store.load();
+    expect(store.records, isEmpty);
+    expect(
+      store.directory.listSync().where(
+        (file) => p.basename(file.path).startsWith('conflict-1-'),
+      ),
+      hasLength(1),
+    );
+    expect(backend.status['1'], 'FAILED');
+    expect(backend.completed['1'], 0);
+    expect(backend.reported, isEmpty);
+    expect(device.submitted, ['A', 'A']);
+  });
+
   test('断网后跨重启只回写结果一次，逐张记录沿用 v1', () async {
     await start();
     await runtime.call('refreshJobs', []);
@@ -1182,6 +1430,31 @@ void main() {
       throwsA(isA<PrintLockOccupied>()),
     );
     expect(await marker.readAsString(), contains(old));
+  });
+
+  test('连续竞争打印锁仍识别占用，原实例释放后可以重新取得', () async {
+    final root = Directory(p.join(directory.path, '.runtime'));
+    final first = NativePrintLock(root);
+    final second = NativePrintLock(root);
+    await first.acquire();
+    try {
+      for (var i = 0; i < 64; i++) {
+        await expectLater(second.acquire(), throwsA(isA<PrintLockOccupied>()));
+      }
+    } finally {
+      await first.release();
+    }
+    await second.acquire();
+    await second.release();
+  });
+
+  test('租约文件路径被目录占用时保留存储错误', () async {
+    final root = Directory(p.join(directory.path, '.runtime'));
+    await Directory(p.join(root.path, 'dart-print.lease')).create(recursive: true);
+    await expectLater(
+      NativePrintLock(root).acquire(),
+      throwsA(isA<FileSystemException>()),
+    );
   });
 
   test('已有活动锁时拒绝启动第二内核', () async {

@@ -18,6 +18,7 @@ class ControlledBridge extends PrintBridge {
   final calls = <String>[];
   final arguments = <String, List<dynamic>>{};
   bool askPaperConfirmation = false;
+  Json? resultConflict;
   void finishPrinting() {
     snapshot['state'] = {...state, 'printBusy': false};
     notifyListeners();
@@ -49,6 +50,7 @@ class ControlledBridge extends PrintBridge {
             {
               'id': '9007199254740993',
               'cardTail': '4987',
+              'attempt': 1,
               'status': 'FAILED',
               'contentSummary': '开头片 1 · 原片 2 · 创意 6',
               'completedSheets': 3,
@@ -87,6 +89,9 @@ class ControlledBridge extends PrintBridge {
       return {'token': 'isolation-test-token'};
     }
     if (method == 'previewJob') {
+      final suffix = args.elementAtOrNull(1) == true
+          ? "?reprintRevision=${'a' * 64}"
+          : '';
       return {
         'id': '${args.first}',
         'selectionRevision': 'a' * 64,
@@ -96,19 +101,22 @@ class ControlledBridge extends PrintBridge {
             'kind': 'COVER',
             'label': '开头片',
             'copies': 1,
-            'fileUrl': '/print-agents/jobs/${args.first}/preview-files/COVER/1',
+            'fileUrl':
+                '/print-agents/jobs/${args.first}/preview-files/COVER/1$suffix',
           },
           {
             'kind': 'ORIGINAL',
             'label': '原片',
             'copies': 1,
-            'fileUrl': '/print-agents/jobs/${args.first}/preview-files/PHOTO/2',
+            'fileUrl':
+                '/print-agents/jobs/${args.first}/preview-files/PHOTO/2$suffix',
           },
           {
             'kind': 'CREATIVE',
             'label': '创意',
             'copies': 1,
-            'fileUrl': '/print-agents/jobs/${args.first}/preview-files/WORK/3',
+            'fileUrl':
+                '/print-agents/jobs/${args.first}/preview-files/WORK/3$suffix',
           },
         ],
       };
@@ -124,6 +132,11 @@ class ControlledBridge extends PrintBridge {
     }
     if (method == 'recoveryDetails') {
       return {
+        if (resultConflict != null) ...{
+          'resultPending': true,
+          'completedSheets': 2,
+          'resultConflict': resultConflict,
+        },
         'sheets': [
           for (final (index, state) in ['DONE', 'UNCERTAIN', 'READY'].indexed)
             {
@@ -334,7 +347,10 @@ class LocationSwitchBridge extends ControlledBridge {
 
 Future<void> openCurrentPrintLocation(WidgetTester tester) async {
   await tester.pumpAndSettle();
-  await tester.tap(find.byKey(const ValueKey('print-location-default')));
+  final location = find.byKey(const ValueKey('print-location-default'));
+  await tester.ensureVisible(location);
+  await tester.pumpAndSettle();
+  await tester.tap(location);
   await tester.pumpAndSettle();
 }
 
@@ -1042,6 +1058,11 @@ void main() {
       expect(bridge.calls, contains('continueJobs'));
       expect(bridge.arguments['continueJobs'], [
         ['9007199254740993'],
+        {
+          'progress': {
+            '9007199254740993': {'attempt': 1, 'completedSheets': 3},
+          },
+        },
       ]);
     });
   }
@@ -1492,10 +1513,17 @@ void main() {
     await tester.tap(find.text('续打'));
     await tester.pumpAndSettle();
     expect(bridge.calls, isNot(contains('continueJobs')));
+    failed['attempt'] = 2;
+    failed['completedSheets'] = 4;
     await tester.tap(find.widgetWithText(FilledButton, '续打'));
     await tester.pumpAndSettle();
     expect(bridge.arguments['continueJobs'], [
       [job['id']],
+      {
+        'progress': {
+          job['id']: {'attempt': 1, 'completedSheets': 3},
+        },
+      },
     ]);
 
     state.remove('printIssues');
@@ -1563,6 +1591,129 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final size in const [Size(1280, 820), Size(375, 620)]) {
+    testWidgets('打印回执冲突需人工核对后才能归档，窗口 $size', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final bridge = ControlledBridge();
+      addTearDown(bridge.dispose);
+      bridge.resultConflict = {
+        'attempt': 1,
+        'status': 'FAILED',
+        'completedSheets': 1,
+      };
+      final job = bridge.snapshot['state']['jobPage']['list'][0] as Json;
+      bridge.snapshot['state'] = {
+        ...bridge.state,
+        'recoveryJobs': [
+          {
+            ...job,
+            'status': 'RECOVERY_REQUIRED',
+            'totalSheets': 2,
+            'completedSheets': 2,
+          },
+        ],
+      };
+      await tester.pumpWidget(
+        MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
+      );
+      await openCurrentPrintLocation(tester);
+      await tester.ensureVisible(find.text('核对打印'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('核对打印'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('本机已完成 2 张'), findsOneWidget);
+      expect(find.textContaining('打印失败（1 张）'), findsOneWidget);
+      expect(find.text('重试回写'), findsNothing);
+      final submit = find.widgetWithText(FilledButton, '归档本机记录');
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+      await tester.ensureVisible(find.text('已核对纸面和系统打印队列'));
+      await tester.tap(find.text('已核对纸面和系统打印队列'));
+      await tester.pumpAndSettle();
+      await tester.tap(submit);
+      await tester.pumpAndSettle();
+      expect(bridge.arguments['recoverPrintJob'], [
+        job['id'],
+        [],
+        null,
+        bridge.resultConflict,
+      ]);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('重排保留打开弹窗时的状态和次数', (tester) async {
+    final bridge = ControlledBridge();
+    final job = bridge.snapshot['state']['jobPage']['list'][0] as Json;
+    job['attempt'] = 2;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Workstation(bridge: bridge, embedded: true, onBack: () {}),
+      ),
+    );
+    await openCurrentPrintLocation(tester);
+    await tester.tap(find.byTooltip('处理异常'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('标记未打印'));
+    await tester.pumpAndSettle();
+    expect(bridge.calls, isNot(contains('markUnprinted')));
+    job['status'] = 'PRINTED';
+    job['attempt'] = 3;
+    await tester.tap(find.widgetWithText(FilledButton, '标记未打印'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['markUnprinted'], [
+      ['9007199254740993'],
+      {'9007199254740993': 2},
+      {'9007199254740993': 'FAILED'},
+    ]);
+    expect(bridge.calls, isNot(contains('printJobs')));
+  });
+
+  testWidgets('无清单的旧工单需要核对实物，禁止少报，保留原次数', (tester) async {
+    tester.view.physicalSize = const Size(375, 620);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = ControlledBridge();
+    final job = bridge.snapshot['state']['jobPage']['list'][0] as Json;
+    job['completedSheets'] = 2;
+    job['attempt'] = 2;
+    job['paperCountRequired'] = true;
+    job['errorReason'] = '缺纸';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Workstation(bridge: bridge, embedded: true, onBack: () {}),
+      ),
+    );
+    await openCurrentPrintLocation(tester);
+    await tester.tap(find.byTooltip('处理异常'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认已打印'));
+    await tester.pumpAndSettle();
+    final field = find
+        .descendant(of: find.byType(Form), matching: find.byType(TextFormField))
+        .last;
+    final submit = find.widgetWithText(FilledButton, '确认已打印');
+    await tester.enterText(field, '1');
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('不能少于此数量'), findsOneWidget);
+    expect(bridge.calls, isNot(contains('confirmPrinted')));
+    job['attempt'] = 3;
+    await tester.enterText(field, '3');
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['confirmPrinted'], [
+      ['9007199254740993'],
+      {'9007199254740993': 2},
+      {'9007199254740993': 3},
+    ]);
+    expect(bridge.calls, isNot(contains('printJobs')));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('异常菜单核对纸面后才确认已打印', (tester) async {
     tester.view.physicalSize = const Size(375, 700);
     tester.view.devicePixelRatio = 1;
@@ -1571,6 +1722,7 @@ void main() {
     final bridge = ControlledBridge();
     final job = bridge.snapshot['state']['jobPage']['list'][0] as Json;
     job['completedSheets'] = 9;
+    job['attempt'] = 2;
     job['errorReason'] = '缺纸';
     await tester.pumpWidget(
       MaterialApp(
@@ -1586,10 +1738,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('请先核对纸面已齐'), findsOneWidget);
     expect(bridge.calls, isNot(contains('confirmPrinted')));
+    job['attempt'] = 3; // 其他工作台在弹窗打开后已重试。
     await tester.tap(find.widgetWithText(FilledButton, '确认已打印'));
     await tester.pumpAndSettle();
     expect(bridge.arguments['confirmPrinted'], [
       ['9007199254740993'],
+      {'9007199254740993': 2},
     ]);
     expect(bridge.calls, isNot(contains('printJobs')));
     expect(tester.takeException(), isNull);

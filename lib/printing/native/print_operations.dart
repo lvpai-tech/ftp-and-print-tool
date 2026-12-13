@@ -216,7 +216,9 @@ extension _PrintOperations on NativePrintRuntime {
 
   Future<PrintJson> _preview(String id, {bool reprint = false}) async {
     final raw = printObject(
-      await _json('/jobs/$id/preview${reprint ? '?reprint=true' : ''}'),
+      await _json(
+        '/jobs/$id/preview${reprint ? '?reprint=true&versioned=true' : ''}',
+      ),
       '任务预览响应不完整',
     );
     if (printId(raw['id']) != id || raw['items'] is! List) {
@@ -249,10 +251,16 @@ extension _PrintOperations on NativePrintRuntime {
     if (uri.hasAuthority || (!job && !_thumbnailRoute.hasMatch(uri.path))) {
       throw StateError('预览地址无效');
     }
+    final revision = uri.queryParameters['reprintRevision'];
+    if (revision != null &&
+        (!job || !RegExp(r'^[a-f0-9]{64}$').hasMatch(revision))) {
+      throw StateError('重打清单版本无效，请重新打开选片');
+    }
     final thumb = uri.queryParameters['thumbnail'] == 'true';
     final route = _thumbnailRoute.hasMatch(uri.path)
         ? '${uri.path}/url'
-        : "${uri.path.replaceFirst('/preview-files/', '/preview-thumbnails/')}/url?width=${thumb ? 160 : 1200}";
+        : "${uri.path.replaceFirst('/preview-files/', '/preview-thumbnails/')}/url?width=${thumb ? 160 : 1200}"
+              "${revision == null ? '' : '&reprintRevision=$revision'}";
     final token = _token;
     for (var attempt = 0; attempt < 8; attempt++) {
       final data = await api.json(token, route);

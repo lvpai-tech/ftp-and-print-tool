@@ -510,13 +510,19 @@ class NativePrintRuntime {
           printId(first),
           args[1] as List,
           args.elementAtOrNull(2) as String?,
+          args.elementAtOrNull(3) as Map?,
         );
         return snapshot();
       case 'recoveryDetails':
         return _recoveryDetails(printId(first));
       case 'markUnprinted':
       case 'confirmPrinted':
-        await _mark(first as List, method == 'confirmPrinted');
+        await _mark(
+          first as List,
+          method == 'confirmPrinted',
+          args.length > 1 ? args[1] as Map : null,
+          args.length > 2 ? args[2] as Map : null,
+        );
         return snapshot();
       case 'sendCrashReport':
         return _json('/crash-reports', post: true, body: first, seconds: 10);

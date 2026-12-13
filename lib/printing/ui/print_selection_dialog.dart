@@ -82,6 +82,10 @@ class _PrintSelectionDialogState extends State<PrintSelectionDialog> {
             copies > 32767) {
           throw StateError('工单包含不完整的打印条目');
         }
+        if (widget.reprint &&
+            Uri.parse(url).queryParameters['reprintRevision'] != revision) {
+          throw StateError('重打预览未匹配当前清单，请核对打印服务版本');
+        }
         for (var i = 0; i < copies; i++) {
           sheets.add((
             label: copies == 1 ? label : '$label · 第 ${i + 1} 份',
@@ -128,6 +132,17 @@ class _PrintSelectionDialogState extends State<PrintSelectionDialog> {
     if (done) Navigator.of(context).pop();
   }
 
+  String _imageUrl(
+    ({String label, String url, bool cover}) sheet,
+    String flag,
+  ) {
+    if (sheet.cover) return sheet.url;
+    final uri = Uri.parse(sheet.url);
+    return uri
+        .replace(queryParameters: {...uri.queryParameters, flag: 'true'})
+        .toString();
+  }
+
   void _openImage(({String label, String url, bool cover}) sheet) {
     showDialog<void>(
       context: context,
@@ -140,7 +155,7 @@ class _PrintSelectionDialogState extends State<PrintSelectionDialog> {
           height: 540,
           child: _PrintSelectionImage(
             bridge: widget.bridge,
-            url: sheet.cover ? sheet.url : '${sheet.url}?preview=true',
+            url: _imageUrl(sheet, 'preview'),
             thumbnail: false,
           ),
         ),
@@ -257,9 +272,7 @@ class _PrintSelectionDialogState extends State<PrintSelectionDialog> {
                                 children: [
                                   _PrintSelectionImage(
                                     bridge: widget.bridge,
-                                    url: sheet.cover
-                                        ? sheet.url
-                                        : '${sheet.url}?thumbnail=true',
+                                    url: _imageUrl(sheet, 'thumbnail'),
                                     thumbnail: true,
                                   ),
                                   Material(

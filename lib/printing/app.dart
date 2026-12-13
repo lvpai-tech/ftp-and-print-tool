@@ -8,6 +8,7 @@ import '../branding.dart';
 import '../ui/app_dialogs.dart';
 import '../ui/design.dart';
 import '../ui/update_button.dart';
+import '../ui/workstation_form_dialog.dart';
 import '../ui/workstation_selectable_text.dart';
 import '../workstation_session.dart';
 import '../workstation_result_error.dart';
@@ -1381,7 +1382,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                   ),
                   onPressed: bridge.busy
                       ? null
-                      : () => _applyJobAction(action, ids),
+                      : () => _applyJobAction(action, ids, jobs),
                   icon: const Icon(Icons.print_outlined, size: 18),
                   label: const Text('打印选中'),
                 )
@@ -1390,7 +1391,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                   style: _queueButtonStyle(foreground: WorkstationStyle.ink),
                   onPressed: bridge.busy
                       ? null
-                      : () => _applyJobAction(action, ids),
+                      : () => _applyJobAction(action, ids, jobs),
                   child: Text(action.label),
                 ),
             TextButton(
@@ -1404,20 +1405,115 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _applyJobAction(_JobAction action, List<String> ids) async {
+  Future<Map<String, int>?> _confirmPaperCounts(Map<String, int> minimum) {
+    final form = GlobalKey<FormState>();
+    final counts = <String, int>{};
+    return showDialog<Map<String, int>>(
+      context: context,
+      builder: (context) => WorkstationFormDialog(
+        title: '确认已打印',
+        content: Form(
+          key: form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                '请先核对所有工单已出齐。以下旧工单没有原始清单，请按实物填写总张数，含已完成的部分。本操作不会再次打印。',
+              ),
+              for (final entry in minimum.entries)
+                TextFormField(
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: '工单 #${entry.key} 实际出纸总张数',
+                  ),
+                  validator: (value) {
+                    final text = value?.trim() ?? '';
+                    final count = int.tryParse(text, radix: 10);
+                    if (count == null || count < 1 || count > 2147483647) {
+                      return '请填写有效的正整数';
+                    }
+                    if (count < entry.value) {
+                      return '已完成 ${entry.value} 张，不能少于此数量';
+                    }
+                    return null;
+                  },
+                  onSaved: (value) =>
+                      counts[entry.key] = int.parse(value!.trim(), radix: 10),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (form.currentState!.validate()) {
+                form.currentState!.save();
+                Navigator.pop(context, counts);
+              }
+            },
+            child: const Text('确认已打印'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _applyJobAction(
+    _JobAction action,
+    List<String> ids, [
+    List<Json> jobs = const [],
+  ]) async {
+    // 核对纸面期间列表可能刷新，提交弹窗打开时看到的状态和次数。
+    final progress = {
+      if (action == _JobAction.resume)
+        for (final job in jobs)
+          '${job['id']}': {
+            'attempt': job['attempt'],
+            'completedSheets': job['completedSheets'],
+          },
+    };
+    final statuses = {for (final job in jobs) '${job['id']}': job['status']};
+    final attempts = {for (final job in jobs) '${job['id']}': job['attempt']};
     if (action == _JobAction.resume &&
         !await confirm('续打剩余照片', '补纸后请先核对纸面和打印队列。照片未出齐且队列无待出作业时再续打。', '续打')) {
       return;
     }
-    if (action == _JobAction.confirm &&
-        !await confirm('确认已打印', '请先核对纸面已齐。本操作只更新状态，不会再次打印。', '确认已打印')) {
-      return;
+    Map<String, int>? paperCounts;
+    if (action == _JobAction.confirm) {
+      final minimum = <String, int>{
+        for (final job in jobs)
+          if (job['paperCountRequired'] == true)
+            '${job['id']}': job['completedSheets'] as int,
+      };
+      if (minimum.isNotEmpty) {
+        paperCounts = await _confirmPaperCounts(minimum);
+        if (paperCounts == null) return;
+      } else if (!await confirm(
+        '确认已打印',
+        '请先核对纸面已齐。本操作只更新状态，不会再次打印。',
+        '确认已打印',
+      )) {
+        return;
+      }
     }
     if (action == _JobAction.reset &&
         !await confirm('标记为未打印', '将重置整单进度。后续打印会从头出纸，请核对实物，避免重复。', '标记未打印')) {
       return;
     }
-    if (mounted) await perform(action.method, [ids]);
+    if (mounted) {
+      await perform(action.method, [
+        ids,
+        if (action == _JobAction.confirm || action == _JobAction.reset)
+          attempts,
+        if (action == _JobAction.reset) statuses,
+        ?paperCounts,
+        if (action == _JobAction.resume) {'progress': progress},
+      ]);
+    }
   }
 
   Widget _selectAll(Set<String> ids) => Tooltip(
@@ -1932,7 +2028,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             onPressed: bridge.busy
                 ? null
                 : canResume
-                ? () => _applyJobAction(_JobAction.resume, [id])
+                ? () => _applyJobAction(_JobAction.resume, [id], [job])
                 : () => showDialog<void>(
                     context: context,
                     barrierDismissible: false,
@@ -1959,7 +2055,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         enabled: !bridge.busy,
         tooltip: '处理异常',
         icon: compact ? const Icon(Icons.more_horiz, size: 18) : null,
-        onSelected: (action) => _applyJobAction(action, [id]),
+        onSelected: (action) => _applyJobAction(action, [id], [job]),
         itemBuilder: (context) => [
           for (final action in [_JobAction.confirm, _JobAction.reset])
             if (action.supports(job))
@@ -2023,6 +2119,7 @@ enum _JobAction {
     final completed = (job['completedSheets'] as num?)?.toInt() ?? 0;
     final total = (job['totalSheets'] as num?)?.toInt() ?? 0;
     return job['status'] == 'FAILED' &&
+        job['paperCountRequired'] != true &&
         completed > 0 &&
         (total <= 0 || completed < total);
   }

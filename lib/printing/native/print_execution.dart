@@ -317,6 +317,8 @@ extension _PrintExecution on NativePrintRuntime {
       throw StateError('请在单张工单中选择要打印的照片');
     }
     final reprint = selection?['reprintRequestId'] != null;
+    final progress = continuing && options is Map ? options['progress'] : null;
+    final resumes = <String, PrintJson>{};
     final rows = {for (final row in _rows) '${row['id']}': row};
     for (final id in list) {
       final row = rows[id];
@@ -329,6 +331,16 @@ extension _PrintExecution on NativePrintRuntime {
             count >= total) {
           throw StateError('工单 $id 无可继续打印的已确认进度');
         }
+        final expected = progress is Map ? progress[id] : null;
+        final attempt = row?['attempt'];
+        if (expected is! Map ||
+            attempt is! int ||
+            attempt < 1 ||
+            attempt != expected['attempt'] ||
+            count != expected['completedSheets']) {
+          throw StateError('工单 $id 续打次数或进度已变化，请刷新后重新核对纸面');
+        }
+        resumes[id] = {'attempt': attempt, 'completedSheets': count};
       } else if (row != null &&
           row['status'] != (reprint ? 'PRINTED' : 'QUEUED')) {
         throw StateError('工单 $id 当前状态无法直接打印');
@@ -377,12 +389,18 @@ extension _PrintExecution on NativePrintRuntime {
             '/jobs/$id/$route',
             post: true,
             token: token,
-            body: selection,
+            body: continuing ? resumes[id] : selection,
           ),
           '领取工单响应不完整，请核对工单',
         );
         final targetId = reprint ? printId(job['id']) : id;
         _validateClaim(job, targetId);
+        final resumed = resumes[id];
+        if (resumed != null &&
+            (job['attempt'] != resumed['attempt'] + 1 ||
+                job['completedSheets'] != resumed['completedSheets'])) {
+          throw StateError('续打领取结果与已核对进度不符，请核对工单');
+        }
         if ((reprint && targetId == id) ||
             (chosen is List && job['totalSheets'] != chosen.length)) {
           throw StateError('领取结果与选片不符，请核对打印队列');
@@ -448,6 +466,7 @@ extension _PrintExecution on NativePrintRuntime {
     return {
       ...details,
       'resultPending': record['result'] != null,
+      'resultConflict': record['resultConflict'],
       'originalPrinter': record['assignedPrinter'] ?? details['printer'],
       if (_photoPrinters != null)
         'printers': [
@@ -468,7 +487,12 @@ extension _PrintExecution on NativePrintRuntime {
     };
   }
 
-  Future<void> _recover(String id, List indexes, String? printer) async {
+  Future<void> _recover(
+    String id,
+    List indexes,
+    String? printer,
+    Map? checkedConflict,
+  ) async {
     final store = _store!;
     final record = store.records[id];
     if (record == null || store.error != null) {
@@ -497,7 +521,12 @@ extension _PrintExecution on NativePrintRuntime {
     if (selection.isNotEmpty) _reservedPrinters.add(target);
     _emit();
     try {
-      final state = await _reconcile(store, record, token);
+      final state = await _reconcile(
+        store,
+        record,
+        token,
+        checkedConflict: checkedConflict,
+      );
       if (state == null) return;
       final (current, active) = state;
       if (active) throw StateError('有照片仍在系统打印队列，请等出纸或确认已取消后再核对');
@@ -587,8 +616,9 @@ extension _PrintExecution on NativePrintRuntime {
   Future<(PrintJson, bool)?> _reconcile(
     NativePrintStore store,
     PrintJson record,
-    String token,
-  ) async {
+    String token, {
+    Map? checkedConflict,
+  }) async {
     final id = record['id'] as String;
     final job = printObject(
       await _json('/jobs/$id/preview', token: token, seconds: 10),
@@ -606,15 +636,53 @@ extension _PrintExecution on NativePrintRuntime {
         }.contains(status)) {
       throw StateError('服务端未返回工单恢复状态');
     }
-    if (job['attempt'] != record['attempt'] ||
-        const {'QUEUED', 'FAILED', 'PRINTED'}.contains(status)) {
+    final attempt = job['attempt'] as int;
+    if (attempt < (record['attempt'] as int)) {
+      throw StateError('工单领取次数早于本机记录，请刷新后核对');
+    }
+    final sameAttempt = attempt == record['attempt'];
+    final terminal = status == 'FAILED' || status == 'PRINTED';
+    final result = record['result'] as PrintJson?;
+    if (sameAttempt && terminal && result != null) {
+      final completed = job['completedSheets'];
+      final total = _sheets(record).length;
+      if (completed is! int || completed < 0 || completed > total) {
+        throw StateError('工单回写张数无效，请核对纸面');
+      }
+      // 店员已按实物确认整单出齐时，允许覆盖本机先前记录的失败。
+      final confirmed = status == 'PRINTED'
+          ? completed == total
+          : result['status'] == status &&
+                result['completedSheets'] == completed;
+      if (!confirmed) {
+        final conflict = {
+          'attempt': attempt,
+          'status': status,
+          'completedSheets': completed,
+        };
+        bool matches(Map? value) =>
+            value != null &&
+            conflict.entries.every((entry) => value[entry.key] == entry.value);
+        if (!matches(record['resultConflict'] as Map?)) {
+          await store.save({...record, 'resultConflict': conflict});
+        } else if (matches(checkedConflict)) {
+          await store.archiveConflict(id);
+          return null;
+        }
+        throw StateError('服务端与本机打印结果不符，请核对纸面和系统打印队列');
+      }
+    }
+    if (checkedConflict != null) {
+      throw StateError('工单状态已变化，请刷新后重新核对');
+    }
+    if (!sameAttempt || status == 'QUEUED' || terminal) {
       await store.remove(id);
       return null;
     }
     if (!_matches(record, _expand(job, id))) {
       throw StateError('工单打印清单已变化，请联系运营核对');
     }
-    if (record['result'] case final PrintJson result) {
+    if (result != null) {
       await _report(id, result, token, count: 1);
       await store.remove(id);
       return null;
@@ -731,7 +799,14 @@ extension _PrintExecution on NativePrintRuntime {
           ),
           '服务端未确认打印结果',
         );
-        if (reply['status'] != result['status']) throw StateError('服务端未确认打印结果');
+        if (printId(reply['id']) != id ||
+            reply['attempt'] is! int ||
+            reply['attempt'] != result['attempt'] ||
+            reply['status'] != result['status'] ||
+            reply['completedSheets'] is! int ||
+            reply['completedSheets'] != result['completedSheets']) {
+          throw StateError('服务端未确认本次工单和打印张数，请核对纸面');
+        }
         return;
       } catch (_) {
         if (i + 1 == retries) rethrow;
@@ -1093,7 +1168,14 @@ extension _PrintExecution on NativePrintRuntime {
     throw StateError('等待打印机完成超时：$printer${spool == null ? '' : '，作业 $spool'}');
   }
 
-  Future<void> _mark(List ids, bool confirm) async {
+  Future<void> _mark(
+    List ids,
+    bool confirm,
+    Map? attempts,
+    Map? confirmationOrStatuses,
+  ) async {
+    final statuses = confirm ? null : confirmationOrStatuses;
+    final paperCounts = confirm ? confirmationOrStatuses : null;
     final list = ids.map(printId).toSet().toList();
     if (list.isEmpty) throw StateError('请先勾选要操作的任务');
     _assertStorage(list);
@@ -1106,10 +1188,34 @@ extension _PrintExecution on NativePrintRuntime {
     )) {
       throw StateError('工单状态已变化，请刷新后重试');
     }
+    if (paperCounts != null &&
+        paperCounts.entries.any(
+          (entry) =>
+              !list.contains(entry.key) ||
+              entry.value is! int ||
+              entry.value < 1 ||
+              entry.value > 2147483647,
+        )) {
+      throw StateError('实际出纸张数无效，请重新核对纸面');
+    }
+    if (!confirm &&
+        (statuses == null ||
+            statuses.length != list.length ||
+            list.any((id) => !allowed.contains(statuses[id])))) {
+      throw StateError('缺少原打印状态，请刷新后重新核对纸面');
+    }
+    if (attempts == null ||
+        attempts.length != list.length ||
+        list.any((id) => attempts[id] is! int || attempts[id] < 1)) {
+      throw StateError('缺少本次打印次数，请刷新后重新核对纸面');
+    }
     await _json(
       '/jobs/${confirm ? 'confirm-printed' : 'requeue'}',
       post: true,
       body: {
+        'attempts': attempts,
+        if (!confirm) 'statuses': statuses,
+        'paperCounts': ?paperCounts,
         'ids': [
           for (final id in list)
             if ((int.tryParse(id) ?? 9007199254740992) <= 9007199254740991)
