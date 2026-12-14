@@ -87,6 +87,22 @@ class _ScenicPickupCardsPage extends StatefulWidget {
   State<_ScenicPickupCardsPage> createState() => _ScenicPickupCardsPageState();
 }
 
+enum _ExportType {
+  all('全部'),
+  a4('A4 批量打印'),
+  card('取片卡打印'),
+  excel('Excel');
+
+  const _ExportType(this.label);
+  final String label;
+  static _ExportType of(PickupExport batch) =>
+      batch.format == PickupFormat.excel
+      ? excel
+      : batch.paper.isA4
+      ? a4
+      : card;
+}
+
 class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   late final _api = PickupCardsApi(
     widget.session.account!,
@@ -101,6 +117,8 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   bool _a4WithBackground = true;
   int _previewPage = 1;
   List<PickupExport> _exports = [];
+  _ExportType _filter = _ExportType.all;
+  Map<String, Set<int>>? _history;
   PickupExportRequest? _pending;
   PickupLayout _layout = PickupLayout.standard;
   Timer? _poll;
@@ -277,10 +295,16 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     setState(() => _refreshing = true);
     try {
       final exports = await _api.recent();
+      String? historyError;
+      try {
+        _history ??= await _api.printHistory();
+      } catch (error) {
+        historyError = '无法读取本机打印记录，请刷新后核对。${_describe(error)}';
+      }
       if (mounted) {
         setState(() {
-          _exports = exports;
-          _listError = null;
+          _exports = exports..sort(PickupExport.newestFirst);
+          _listError = historyError;
         });
       }
     } catch (error) {
@@ -309,10 +333,11 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   void _showBatch(PickupExport batch) {
     if (!mounted) return;
     setState(() {
-      _exports = [
+      if (_filter != _ExportType.of(batch)) _filter = _ExportType.all;
+      _exports = <PickupExport>[
         batch,
         ..._exports.where((existing) => existing.route != batch.route),
-      ];
+      ]..sort(PickupExport.newestFirst);
     });
   }
 
@@ -421,6 +446,12 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
                           title: Text(option.name),
                           subtitle: option.part == 0
                               ? const Text('整批 ZIP')
+                              : printing &&
+                                    (_history?[batch.batchNo]?.contains(
+                                          option.part,
+                                        ) ??
+                                        false)
+                              ? const Text('已打印')
                               : null,
                           onTap: () => Navigator.pop(dialog, option),
                         ),
@@ -534,12 +565,25 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
 
   Future<void> _print(PickupExport batch, PickupFile file) async {
     final session = widget.session;
+    final history = _history ??= await _api.printHistory();
+    if (!mounted) return;
     final message = await _sendPdf(
       file.name,
       batch.paper,
       write: (target) => _api.download(batch, file, target),
     );
     if (message == null) return;
+    try {
+      await _api.recordPrint(batch, file.part, history);
+    } catch (error) {
+      final warning = '$message 本机打印记录保存失败，勿重复送打。${_describe(error)}';
+      if (mounted) {
+        setState(() => _error = warning);
+      } else {
+        session.report(warning);
+      }
+      return;
+    }
     if (mounted) {
       setState(() => _message = message);
     } else {
@@ -1048,17 +1092,56 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     );
   }
 
+  Widget _badge(
+    BuildContext context,
+    String label,
+    IconData icon,
+    Color color,
+  ) => Align(
+    alignment: Alignment.centerLeft,
+    widthFactor: 1,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(
+          icon == Icons.circle || icon == Icons.check ? 18 : 7,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 6,
+          children: [
+            Icon(icon, color: color, size: icon == Icons.circle ? 7 : 16),
+            Flexible(
+              child: Text(
+                label,
+                style: Theme.of(context).textTheme.labelMedium
+                    ?.copyWith(color: color),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
   Widget _exportColumns({
+    required Widget type,
+    required Widget timestamp,
     required Widget details,
     required Widget status,
     required Widget actions,
   }) => Row(
     spacing: 16,
     children: [
-      Expanded(flex: 5, child: details),
+      SizedBox(width: 136, child: type),
+      Expanded(flex: 6, child: details),
+      SizedBox(width: 156, child: timestamp),
       Expanded(flex: 4, child: status),
       SizedBox(
-        width: 196,
+        width: 212,
         child: Align(alignment: Alignment.centerRight, child: actions),
       ),
     ],
@@ -1073,9 +1156,8 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     final colors = theme.colorScheme;
     final grid = batch.format == PickupFormat.pdf ? batch.paper.grid : null;
     final metadata = [
-      batch.format.code,
       if (grid != null) ...[
-        'A4 · ${grid.columns} × ${grid.rows}',
+        '${grid.columns} × ${grid.rows}',
         '${batch.quantity} 个 / ${_pagesForBatch(batch, grid)} 页',
       ] else
         '${batch.quantity} 张',
@@ -1100,40 +1182,55 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
         ),
       ],
     );
-    final statusColor = batch.ready
-        ? colors.tertiary
-        : batch.status == 'FAILED'
-        ? colors.error
-        : batch.active
-        ? colors.primary
-        : colors.onSurfaceVariant;
-    final status = Row(
-      spacing: 6,
+    final kind = _ExportType.of(batch);
+    final dark = theme.brightness == Brightness.dark;
+    final typeColor = switch (kind) {
+      _ExportType.a4 => dark ? Colors.blue.shade200 : Colors.blue.shade800,
+      _ExportType.card =>
+        dark ? Colors.orange.shade200 : Colors.orange.shade900,
+      _ => colors.onSurfaceVariant,
+    };
+    final type = _badge(context, kind.label, switch (kind) {
+      _ExportType.a4 => Icons.grid_on,
+      _ExportType.card => Icons.credit_card,
+      _ => Icons.table_chart_outlined,
+    }, typeColor);
+    final timestamp = Text(batch.timestamp, style: theme.textTheme.bodySmall);
+    final parts = batch.format == PickupFormat.pdf
+        ? (_history?[batch.batchNo])
+        : null;
+    final count =
+        parts?.where((p) => p > 0 && p <= batch.partCount).length ?? 0;
+    final printed = count > 0 && count == batch.partCount;
+    final status = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 4,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 5),
-          child: Icon(Icons.circle, size: 7, color: statusColor),
-        ),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 4,
-            children: [
-              Text(
-                batch.ready ? '已生成' : batch.statusLabel,
-                style: theme.textTheme.bodySmall?.copyWith(color: statusColor),
-              ),
-              if (batch.error case final error? when batch.status == 'FAILED')
-                Text(
-                  error,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-            ],
+        if (count > 0)
+          Tooltip(
+            message: '本机当前账号已提交到系统打印队列，请核对实际出纸。',
+            child: _badge(
+              context,
+              printed ? '已打印' : '已打印 $count/${batch.partCount} 卷',
+              printed ? Icons.check : Icons.print_outlined,
+              printed
+                  ? (dark ? Colors.teal.shade200 : Colors.teal.shade800)
+                  : colors.primary,
+            ),
           ),
-        ),
+        if (!batch.ready || count == 0)
+          _badge(
+            context,
+            batch.ready ? '已生成' : batch.statusLabel,
+            Icons.circle,
+            batch.ready
+                ? colors.tertiary
+                : batch.status == 'FAILED'
+                ? colors.error
+                : colors.onSurfaceVariant,
+          ),
+        if (batch.error case final error? when batch.status == 'FAILED')
+          Text(error, style: theme.textTheme.bodySmall),
       ],
     );
     final actions = Wrap(
@@ -1153,7 +1250,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
                   ? null
                   : () => _openExport(batch, printing: true),
               icon: const Icon(Icons.print_outlined, size: 18),
-              label: const Text('打印'),
+              label: Text(printed ? '重新打印' : '打印'),
             ),
         ],
         if (batch.retryable)
@@ -1169,13 +1266,20 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
       child: wide
-          ? _exportColumns(details: details, status: status, actions: actions)
+          ? _exportColumns(
+              type: type,
+              timestamp: timestamp,
+              details: details,
+              status: status,
+              actions: actions,
+            )
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               spacing: 8,
               children: [
+                Wrap(spacing: 12, runSpacing: 6, children: [type, status]),
                 details,
-                status,
+                timestamp,
                 if (batch.ready || batch.retryable) actions,
               ],
             ),
@@ -1189,6 +1293,22 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
 
   Widget _recentExports(BuildContext context, {required bool wide}) {
     final theme = Theme.of(context);
+    final visible = _exports.where(
+      (batch) => _filter == _ExportType.all || _ExportType.of(batch) == _filter,
+    );
+    final filters = Wrap(
+      spacing: 6,
+      runSpacing: 4,
+      children: [
+        for (final value in [_ExportType.all, _ExportType.a4, _ExportType.card])
+          ChoiceChip(
+            label: Text(value.label),
+            selected: _filter == value,
+            showCheckmark: false,
+            onSelected: (_) => setState(() => _filter = value),
+          ),
+      ],
+    );
     final heading = theme.textTheme.titleMedium?.copyWith(
       fontWeight: FontWeight.w600,
     );
@@ -1205,7 +1325,9 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
             padding: const EdgeInsets.fromLTRB(18, 8, 10, 8),
             child: Row(
               children: [
-                Expanded(child: Text('最近导出', style: heading)),
+                Text('最近导出', style: heading),
+                const SizedBox(width: 20),
+                Expanded(child: wide ? filters : const SizedBox.shrink()),
                 TextButton.icon(
                   onPressed: _busy || _refreshing
                       ? null
@@ -1219,6 +1341,11 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
               ],
             ),
           ),
+          if (!wide)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+              child: filters,
+            ),
           if (_listError case final listError?)
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
@@ -1229,17 +1356,17 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
                 error: true,
               ),
             ),
-          if (_exports.isEmpty && _listError == null)
+          if (visible.isEmpty && _listError == null)
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
               child: Text(
-                _refreshing ? '正在读取导出记录…' : '当前景区暂无取片卡导出。',
+                _refreshing ? '正在读取导出记录…' : '暂无符合条件的导出记录。',
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
             ),
-          if (wide && _exports.isNotEmpty)
+          if (wide && visible.isNotEmpty)
             ColoredBox(
               color: theme.colorScheme.surfaceContainerLow,
               child: Padding(
@@ -1248,13 +1375,15 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
                   vertical: 8,
                 ),
                 child: _exportColumns(
-                  details: Text('批次与规格', style: columnLabel),
+                  type: Text('打印类型', style: columnLabel),
+                  timestamp: Text('生成时间 ↓', style: columnLabel),
+                  details: Text('批次编号 / 文件规格', style: columnLabel),
                   status: Text('状态', style: columnLabel),
                   actions: Text('操作', style: columnLabel),
                 ),
               ),
             ),
-          for (final batch in _exports) ...[
+          for (final batch in visible) ...[
             const Divider(height: 1),
             _exportRow(context, batch, wide: wide),
           ],
@@ -1328,7 +1457,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
                     ),
                   if (_message case final message?)
                     _notice(context, message, icon: Icons.check_circle_outline),
-                  _recentExports(context, wide: wide),
+                  _recentExports(context, wide: constraints.maxWidth >= 910),
                 ],
               );
             },

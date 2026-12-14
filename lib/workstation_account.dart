@@ -213,6 +213,22 @@ class WorkstationAccount {
     ),
   );
 
+  Future<String?> pickupPrintHistory(String userId, String scenicId) =>
+      _withStorage(
+        () => _storage.read(key: '$_key:pickup-prints:$userId:$scenicId'),
+      );
+
+  Future<void> savePickupPrintHistory(
+    String userId,
+    String scenicId,
+    String value,
+  ) => _withStorage(
+    () => _storage.write(
+      key: '$_key:pickup-prints:$userId:$scenicId',
+      value: value,
+    ),
+  );
+
   Future<String?> preferredPickupPrinter() =>
       _withStorage(() => _storage.read(key: '$_key:pickup-printer'));
 

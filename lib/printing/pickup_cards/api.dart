@@ -66,6 +66,9 @@ class PickupExport {
     Map<String, dynamic> batch,
     Map<String, dynamic> summary,
   ) : batchNo = batch['batchNo'] as String,
+      createdAt = batch['createdAt'] == null
+          ? null
+          : DateTime.parse(batch['createdAt'] as String).toLocal(),
       quantity = batch['quantity'] as int,
       paper = batch['paper'] == null
           ? PickupPaper.legacy
@@ -78,6 +81,17 @@ class PickupExport {
       error = summary['errorMessage'] as String?;
 
   final String batchNo, status;
+  final DateTime? createdAt;
+
+  String get timestamp => createdAt?.toString().substring(0, 19) ?? '时间未提供';
+
+  static int newestFirst(PickupExport a, PickupExport b) {
+    final byTime = (b.createdAt?.millisecondsSinceEpoch ?? 0).compareTo(
+      a.createdAt?.millisecondsSinceEpoch ?? 0,
+    );
+    return byTime != 0 ? byTime : b.batchNo.compareTo(a.batchNo);
+  }
+
   final PickupFormat format;
   final PickupPaper paper;
   final int quantity, prepared, completedParts, partCount;
@@ -123,6 +137,33 @@ class PickupCardsApi {
 
   final WorkstationAccount account;
   final String userId, scenicId;
+
+  Future<Map<String, Set<int>>> printHistory() async {
+    final saved = await account.pickupPrintHistory(userId, scenicId);
+    if (saved == null) return {};
+    final records = jsonDecode(saved) as Map<String, dynamic>;
+    return records.map(
+      (key, value) => MapEntry(key, (value as List).cast<int>().toSet()),
+    );
+  }
+
+  Future<void> recordPrint(
+    PickupExport batch,
+    int part,
+    Map<String, Set<int>> history,
+  ) async {
+    final parts = history.remove(batch.batchNo) ?? <int>{};
+    history[batch.batchNo] = parts..add(part);
+    // The server exposes only the latest 30 batches per scenic area.
+    while (history.length > 30) {
+      history.remove(history.keys.first);
+    }
+    await account.savePickupPrintHistory(
+      userId,
+      scenicId,
+      jsonEncode(history.map((key, value) => MapEntry(key, value.toList()))),
+    );
+  }
 
   Future<PickupExportRequest?> restorePending() async {
     final saved = await account.pendingPickupExport(userId, scenicId);

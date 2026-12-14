@@ -28,6 +28,17 @@ class _PickupAccount extends WorkstationAccount {
   @override
   String get token => 'pickup-test-token';
 
+  String? history;
+  @override
+  Future<String?> pickupPrintHistory(String userId, String scenicId) async =>
+      history;
+  @override
+  Future<void> savePickupPrintHistory(
+    String userId,
+    String scenicId,
+    String value,
+  ) async => history = value;
+
   String? pending;
   String? printer;
   String? layout;
@@ -40,6 +51,7 @@ class _PickupAccount extends WorkstationAccount {
 
   static const batch = {
     'batchNo': 'QR-TEST-001',
+    'createdAt': '2026-12-14T15:42:08',
     'quantity': 2,
     'export': {
       'format': 'PDF',
@@ -312,6 +324,42 @@ class _ControlledDriverInstaller implements PickupDriverInstaller {
 }
 
 void main() {
+  test('分卷记录重开后保留，补打同一卷不重复计数', () async {
+    final account = _PickupAccount();
+    final api = PickupCardsApi(account, '7', '42');
+    final batch = PickupExport.fromJson({
+      ...account.response,
+      'export': {
+        ...(_PickupAccount.batch['export'] as Map<String, dynamic>),
+        'partCount': 2,
+      },
+    });
+    await api.recordPrint(batch, 2, await api.printHistory());
+    await api.recordPrint(batch, 2, await api.printHistory());
+    expect((await api.printHistory())[batch.batchNo], {2});
+    await api.recordPrint(batch, 1, await api.printHistory());
+    expect((await api.printHistory())[batch.batchNo], {1, 2});
+  });
+
+  test('批次时间倒序，旧接口缺少时间时明确提示', () {
+    final older = PickupExport.fromJson({
+      ..._PickupAccount.batch,
+      'createdAt': '2026-12-14 09:08:07',
+    });
+    final newer = PickupExport.fromJson(_PickupAccount.batch);
+    final legacy = PickupExport.fromJson(
+      {..._PickupAccount.batch}..remove('createdAt'),
+    );
+    expect(
+      ([
+        legacy,
+        older,
+        newer,
+      ]..sort(PickupExport.newestFirst)).map((b) => b.timestamp),
+      ['2026-12-14 15:42:08', '2026-12-14 09:08:07', '时间未提供'],
+    );
+  });
+
   testWidgets('A4 用已保存的大卡排版时也默认 3 列 3 行', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1050, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -332,7 +380,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('A4 批量打印'));
+    await tester.tap(find.text('A4 批量打印').first);
     await tester.pumpAndSettle();
 
     final columns = find.widgetWithText(TextField, '列数');
@@ -363,7 +411,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('A4 批量打印'));
+    await tester.tap(find.text('A4 批量打印').first);
     await tester.pumpAndSettle();
     expect(find.text('3 列 × 3 行 · 9 个/页'), findsOneWidget);
     expect(find.text('生成 9 个 · 1 页 A4'), findsOneWidget);
@@ -529,7 +577,7 @@ void main() {
     expect(account.requests.single['layout'], expectedLayout);
     expect((account.requests.single['export'] as Map)['quantity'], 27);
     expect((account.requests.single['export'] as Map)['codesOnly'], isFalse);
-    expect(find.text('PDF · A4 · 3 × 3 · 27 个 / 3 页'), findsOneWidget);
+    expect(find.text('3 × 3 · 27 个 / 3 页'), findsOneWidget);
     await tester.tap(find.text('单张取片卡'));
     await tester.pumpAndSettle();
     expect(find.text('63.5 × 90 mm'), findsOneWidget);
@@ -539,7 +587,7 @@ void main() {
     expect(find.text('排版设置'), findsOneWidget);
     await tester.binding.setSurfaceSize(const Size(420, 900));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('A4 批量打印'));
+    await tester.tap(find.text('A4 批量打印').first);
     await tester.pumpAndSettle();
     expect(find.text('生成 A4 取片码'), findsOneWidget);
     expect(tester.widget<TextField>(pagesField).controller!.text, '3');
@@ -601,7 +649,7 @@ void main() {
       'layout': original.layout!.fields,
     });
     expect(account.pending, isNull);
-    expect(find.text('PDF · A4 · 2 × 2 · 5 个 / 2 页'), findsOneWidget);
+    expect(find.text('2 × 2 · 5 个 / 2 页'), findsOneWidget);
     expect(find.text('63.5 × 90 mm · 来自单张排版'), findsOneWidget);
     expect(find.text('生成 9 个 · 1 页 A4'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -945,6 +993,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('柜台标签机'), findsOneWidget);
       expect(find.text('已生成'), findsOneWidget);
+      expect(find.text('2026-12-14 15:42:08'), findsOneWidget);
+      final chip = find.widgetWithText(ChoiceChip, 'A4 批量打印');
+      await tester.ensureVisible(chip);
+      await tester.pumpAndSettle();
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      expect(find.text('暂无符合条件的导出记录。'), findsOneWidget);
+      final cards = find.widgetWithText(ChoiceChip, '取片卡打印');
+      await tester.ensureVisible(cards);
+      await tester.pumpAndSettle();
+      await tester.tap(cards);
+      await tester.pumpAndSettle();
+      expect(find.text('已生成'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('下载'),
         140,
@@ -973,6 +1034,15 @@ void main() {
             .onPressed,
         isNull,
       );
+      expect(account.history, isNull);
+      final api = PickupCardsApi(account, '7', '42');
+      final batch = PickupExport.fromJson(account.response);
+      await api.recordPrint(batch, 1, await api.printHistory());
+      await tester.pumpWidget(page(const ValueKey('printed')));
+      await tester.pumpAndSettle();
+      expect(find.text('已打印'), findsOneWidget);
+      expect(find.text('重新打印'), findsOneWidget);
+      expect(find.text('已生成'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       expect(tester.takeException(), isNull);
     }, skip: !Platform.isWindows);
