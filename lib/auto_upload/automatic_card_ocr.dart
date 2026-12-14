@@ -7,10 +7,10 @@ import '../manual_batch/card_decoder.dart';
 import '../manual_batch/card_tail_recognizer.dart';
 import 'pickup_card_detector.dart';
 
-/// Tries the normal barcode path first and keeps OCR findings local.
+/// Prefer the barcode. Only an agreed printed mark on a detected card can be reported.
 class AutomaticCardOcr {
   AutomaticCardOcr({
-    Future<String?> Function(Uint8List)? recognize,
+    Future<String?> Function(Uint8List, {required bool cardPhoto})? recognize,
     Future<bool> Function(Uint8List)? detectCardPhoto,
     DateTime Function()? clock,
   }) : _recognize = recognize ?? CardTailRecognizer.shared.recognizePrintedCard,
@@ -18,7 +18,8 @@ class AutomaticCardOcr {
            detectCardPhoto ?? PickupCardDetector.shared.containsMarker,
        _clock = clock ?? DateTime.now;
 
-  final Future<String?> Function(Uint8List) _recognize;
+  final Future<String?> Function(Uint8List, {required bool cardPhoto})
+  _recognize;
   final Future<bool> Function(Uint8List) _detectCardPhoto;
   final DateTime Function() _clock;
   static const _delays = [30, 120, 300];
@@ -40,7 +41,7 @@ class AutomaticCardOcr {
     File photo, {
     bool barcodeAlreadyReported = false,
     bool scanOcr = true,
-    bool detect = true,
+    bool? detectedCardPhoto,
   }) async {
     if (barcodeAlreadyReported || await decodeEndingBarcode(photo) != null) {
       return (
@@ -52,10 +53,10 @@ class AutomaticCardOcr {
       );
     }
     final snapshot = await photo.readAsBytes();
-    bool? cardPhoto;
+    bool? cardPhoto = detectedCardPhoto;
     var detectorFailed = false;
     final detectorRetryAt = _detectorRetryAt;
-    if (detect &&
+    if (cardPhoto == null &&
         (detectorRetryAt == null || !_clock().isBefore(detectorRetryAt))) {
       try {
         cardPhoto = await _detectCardPhoto(snapshot);
@@ -82,7 +83,7 @@ class AutomaticCardOcr {
       );
     }
     try {
-      final mark = await _recognize(snapshot);
+      final mark = await _recognize(snapshot, cardPhoto: cardPhoto == true);
       _retryAt = null;
       _failures = 0;
       return (

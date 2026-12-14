@@ -55,12 +55,22 @@ List<(Float32List, int)> _inputs((Uint8List, Rect?, String?) request) {
   ];
 }
 
-List<(Float32List, int)> _printedInputs(Uint8List bytes) {
+List<(Float32List, int)> _printedInputs((Uint8List, bool) request) {
+  final (bytes, cardPhoto) = request;
   // The upload queue already prepared this immutable JPEG/PNG snapshot.
   final decoded = img.decodeImage(bytes);
   if (decoded == null) return [];
   final photo = img.bakeOrientation(decoded);
   return [
+    if (cardPhoto)
+      for (final line in printedTextRegions(photo))
+        _input(
+          photo,
+          line.region,
+          angle: line.angle,
+          capWidth: true,
+          pixelCenters: true,
+        ),
     for (final region in printedCardRegions(photo))
       _input(photo, region, capWidth: true, pixelCenters: true),
   ];
@@ -71,20 +81,25 @@ List<(Float32List, int)> _printedInputs(Uint8List bytes) {
   Rect selection, {
   bool capWidth = false,
   bool pixelCenters = false,
+  int angle = 0,
 }) {
   final left = (selection.left * photo.width).floor();
   final top = (selection.top * photo.height).floor();
   final width = (selection.right * photo.width).ceil() - left;
   final height = (selection.bottom * photo.height).ceil() - top;
-  if (width < 12 || height < 8) throw StateError('请框住完整尾号');
-  final crop = img.copyCrop(
+  final vertical = angle == 90 || angle == 270;
+  final lineWidth = vertical ? height : width;
+  final lineHeight = vertical ? width : height;
+  if (lineWidth < 12 || lineHeight < 8) throw StateError('请框住完整尾号');
+  final region = img.copyCrop(
     photo,
     x: left,
     y: top,
     width: width,
     height: height,
   );
-  final naturalWidth = (width * _height / height).ceil();
+  final crop = angle == 0 ? region : img.copyRotate(region, angle: angle);
+  final naturalWidth = (lineWidth * _height / lineHeight).ceil();
   if (naturalWidth > 3200 && !capWidth) {
     throw StateError('选区过宽，请重新框选完整尾号');
   }
@@ -137,7 +152,7 @@ String? decodeCardTail(
   final candidate = _decodeLine(scores, labels);
   if (candidate == null) return null;
   final pattern = wholeImage
-      ? RegExp(r'^(?:[A-Z]{2,8}-)?([0-9]{6})$')
+      ? RegExp(r'^(?:[A-Z]{1,10}-)?([0-9]{6})$')
       : RegExp(r'^([0-9]{6})$');
   return pattern.firstMatch(candidate)?.group(1);
 }
@@ -171,7 +186,7 @@ class CardTailRecognizer {
   OrtSession? _session;
   List<String>? _labels;
   Completer<void>? _scanInProgress;
-  static final _printedMark = RegExp(r'^[A-Z0-9_-]{1,32}-[0-9]{6}$');
+  static final _printedMark = RegExp(r'^[A-Z]{1,10}-[0-9]{6}$');
   static const ambiguousPrintedMark = 'AMBIGUOUS';
 
   Future<String?> recognize(
@@ -185,7 +200,7 @@ class CardTailRecognizer {
       final inputs = await compute(_inputs, (bytes, selection, sourcePath));
       String? candidate;
       final pattern = selection == null
-          ? RegExp(r'^(?:[A-Z]{2,8}-)?([0-9]{6})$')
+          ? RegExp(r'^(?:[A-Z]{1,10}-)?([0-9]{6})$')
           : RegExp(r'^([0-9]{6})$');
       for (final input in inputs) {
         final text = await _readLine(input);
@@ -204,8 +219,11 @@ class CardTailRecognizer {
 
   /// Automatic upload records a complete printed mark only when multiple
   /// crops agree. Distinct readings are retained as ambiguous.
-  Future<String?> recognizePrintedCard(Uint8List bytes) async {
-    final inputs = await compute(_printedInputs, bytes);
+  Future<String?> recognizePrintedCard(
+    Uint8List bytes, {
+    bool cardPhoto = false,
+  }) async {
+    final inputs = await compute(_printedInputs, (bytes, cardPhoto));
     if (inputs.isEmpty) return null;
     while (true) {
       final active = _scanInProgress;

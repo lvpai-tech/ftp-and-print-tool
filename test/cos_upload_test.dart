@@ -58,6 +58,47 @@ void main() {
     expect(fixture.notices, isEmpty);
   });
 
+  test('自动候选须卡照和完整印刷行，核对回显且不混用人工候选', () async {
+    final fixture = await _QueueFixture.open();
+    final bytes = await _png();
+    final file = await File(p.join(fixture.inbox.path, 'auto.png'))
+        .writeAsBytes(bytes);
+    final digest = sha256.convert(bytes).toString();
+    await fixture.run(() async {
+      final client = CosUpload(fixture.profile);
+      addTearDown(client.close);
+      Future<String> send(String id, String mark, bool detected) {
+        fixture.ingested.add(id);
+        return client.upload(
+          file,
+          id,
+          digest,
+          (_) {},
+          detectedCardPhoto: detected,
+          printedCardMark: mark,
+        );
+      }
+
+      for (final (id, mark, detected) in [
+        ('a' * 64, 'AMBIGUOUS', true),
+        ('b' * 64, '012345', true),
+        ('c' * 64, 'TEST-012345', false),
+        ('e' * 64, 'ABCDEFGHIJK-012345', true),
+        ('f' * 64, 'A1-012345', true),
+      ]) {
+        expect(await send(id, mark, detected), 'INGESTED');
+        expect(fixture.lastPrepare!.containsKey('printedCardMark'), isFalse);
+      }
+      fixture.echoPrintedMark = false;
+      await expectLater(send('d' * 64, 'TEST-012345', true), throwsStateError);
+      fixture.echoPrintedMark = true;
+      expect(await send('d' * 64, 'TEST-012345', true), 'INGESTED');
+      expect(fixture.lastPrepare!['printedCardMark'], 'TEST-012345');
+      expect(fixture.lastPrepare!.containsKey('cardTailHint'), isFalse);
+      expect(fixture.notices, isEmpty);
+    });
+  });
+
   test('六位 OCR 使用原照片会话，服务端回显候选后才算上报成功', () async {
     final fixture = await _QueueFixture.open();
     final requestId = 'b' * 64;
@@ -1290,6 +1331,7 @@ class _QueueFixture {
   int noticeAttempts = 0;
   bool rejectNotices = false;
   bool echoCardTail = true;
+  bool echoPrintedMark = true;
   bool failNextUpload = false;
   Map<dynamic, dynamic>? lastPrepare;
 
@@ -1404,6 +1446,8 @@ class _QueueFixture {
       final hint = payload['cardTailHint'];
       data = {
         if (hint is String && echoCardTail) 'cardTailHint': hint,
+        if (echoPrintedMark && payload['printedCardMark'] != null)
+          'printedCardMark': payload['printedCardMark'],
         if (ingested.contains(id))
           'status': 'INGESTED'
         else ...{

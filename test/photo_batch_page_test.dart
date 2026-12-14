@@ -22,6 +22,186 @@ Widget _printBatchView({
 );
 
 void main() {
+  testWidgets('只读和复核批次只可核对，多卡先选择卡照再手选游客照', (tester) async {
+    Future<void> render(bool canWrite, {String status = 'MISSING_END'}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CustomScrollView(
+              slivers: [
+                PhotoBatchTimeline.inline(
+                  key: ValueKey((canWrite, status)),
+                  stationId: '17',
+                  scenicName: '测试',
+                  call: (method, args) async {
+                    expect(method, 'listPhotoBatches');
+                    return {
+                      'canWrite': canWrite,
+                      'batches': [
+                        {
+                          'id': 'pending-1',
+                          'status': status,
+                          if (status == 'CARD') 'cardTail': '012345',
+                          'directory': 'incoming',
+                          'receivedAt': '2026-12-14T01:50:46Z',
+                          'photos': [
+                            for (final i in [1, 2, 3])
+                              {
+                                'id': '$i',
+                                'ending': false,
+                                'assetRole': 'PHOTO',
+                                'revision': 0,
+                                'detectedCardPhoto': i > 1,
+                                'receivedAt': '2026-12-14T01:50:5${i}Z',
+                              },
+                          ],
+                        },
+                      ],
+                    };
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    for (final status in ['MISSING_END', 'REVIEW', 'CARD']) {
+      await render(status != 'MISSING_END', status: status);
+      await tester.tap(find.text('重新识别'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(ListTile).first);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('不会更改'), findsOneWidget);
+      if (status == 'CARD') {
+        expect(find.textContaining('当前取片卡 012345'), findsOneWidget);
+      }
+      expect(find.text('手动输入'), findsNothing);
+      expect(find.text('选择游客照'), findsNothing);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+    }
+    await render(true);
+    await tester.tap(find.text('重新识别'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择要识别的取片卡照片'), findsOneWidget);
+    expect(find.byType(ListTile), findsNWidgets(2));
+    await tester.tap(find.byType(ListTile).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('手动输入'));
+    await tester.pumpAndSettle();
+    expect(find.text('确认归集'), findsNothing);
+    expect(find.text('已选 0 张'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final status in ['MISSING_END', 'INVALID_END', 'AFTER_END']) {
+    final invalidEnd = status == 'INVALID_END';
+    testWidgets('上传批次重新识别，手填确认前不写入，结束照仅核对 $status', (tester) async {
+      await tester.binding.setSurfaceSize(
+        invalidEnd ? const Size(375, 600) : const Size(1280, 850),
+      );
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final writes = <Map<String, dynamic>>[];
+      final batch = <String, dynamic>{
+        'id': 'pending-1',
+        'directory': 'incoming',
+        'status': status,
+        'receivedAt': '2026-12-14T01:50:46Z',
+        'photos': [
+          {
+            'id': '1',
+            'revision': 2,
+            'ending': false,
+            'assetRole': 'PHOTO',
+            'receivedAt': '2026-12-14T01:50:46Z',
+          },
+          {
+            'id': '2',
+            'revision': 3,
+            'ending': invalidEnd,
+            'detectedCardPhoto': !invalidEnd,
+            'assetRole': invalidEnd ? 'CARD' : 'PHOTO',
+            'receivedAt': '2026-12-14T01:50:51Z',
+          },
+        ],
+      };
+      Future<dynamic> call(String method, List<dynamic> args) async {
+        if (method == 'listPhotoBatches') {
+          return {
+            'canWrite': true,
+            'batches': [batch],
+          };
+        }
+        expect(method, 'correctPhotoBatch');
+        expect(args.first, '17');
+        final request = args.last as Map<String, dynamic>;
+        writes.add(request);
+        return {
+          'requestId': request['requestId'],
+          'cardTail': '012345',
+          'assignedCount': invalidEnd ? 1 : 2,
+          'cardPhotoCount': invalidEnd ? 0 : 1,
+        };
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CustomScrollView(
+              slivers: [
+                PhotoBatchTimeline.inline(
+                  call: call,
+                  scenicName: '测试',
+                  stationId: '17',
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final retry = find.text('重新识别');
+      expect(retry, findsOneWidget);
+      if (!invalidEnd) {
+        expect(
+          tester.getCenter(retry).dx,
+          lessThan(tester.getCenter(find.text('整批删除')).dx),
+        );
+      }
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(find.text('重新识别取片码'), findsOneWidget);
+      expect(find.text('照片加载失败'), findsOneWidget);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      expect(writes, isEmpty);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('手动输入'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(invalidEnd ? '1 张游客照 · 0 张卡片照' : '1 张游客照 · 1 张卡片照'),
+        findsWidgets,
+      );
+      final field = find.byType(TextFormField).last;
+      await tester.ensureVisible(field);
+      await tester.enterText(field, '012345');
+      await tester.pumpAndSettle();
+      expect(writes, isEmpty);
+      await tester.tap(find.text('确认归集'));
+      await tester.pumpAndSettle();
+      expect(writes.single['cardCode'], '012345');
+      expect(writes.single['photos'], [
+        {'photoId': '1', 'revision': 2},
+        if (!invalidEnd) {'photoId': '2', 'revision': 3, 'touristPhoto': false},
+      ]);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('切分预览在宽窗并排，窄窗可滚动且保存按钮固定', (tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     const parts = [
@@ -153,11 +333,13 @@ void main() {
     }
 
     await render(0, 0);
+    expect(find.text('重新识别'), findsOneWidget);
     expect(find.text('取片卡 394373'), findsOneWidget);
     expect(find.text('0 张游客照 · 1 张取片卡照片'), findsOneWidget);
     expect(find.text('取片卡照片 16:33:58'), findsOneWidget);
     await tester.tap(find.text('批量归集'));
     await tester.pumpAndSettle();
+    expect(find.text('重新识别'), findsNothing);
     await tester.tap(find.byKey(const ValueKey('select-photo-10')));
     await tester.pumpAndSettle();
     await render(0, 1);
@@ -440,6 +622,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('照片归属'), inline ? findsNothing : findsOneWidget);
+      expect(find.text('重新识别'), inline ? findsNWidgets(2) : findsNothing);
       expect(
         find.textContaining('最新批次在前'),
         inline ? findsNothing : findsOneWidget,

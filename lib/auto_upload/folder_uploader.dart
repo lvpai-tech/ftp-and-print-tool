@@ -1321,7 +1321,7 @@ class FolderUploader extends ChangeNotifier {
       photo,
       barcodeAlreadyReported: _reportedEndingRequests.contains(job.id),
       scanOcr: !job.printedCardScanned,
-      detect: job.detectedCardPhoto == null,
+      detectedCardPhoto: job.detectedCardPhoto,
     );
     job.detectedCardPhoto ??= result.cardPhoto;
     if (!job.printedCardScanned) {
@@ -1402,6 +1402,9 @@ class FolderUploader extends ChangeNotifier {
             recover: job.attempts > 1,
             captureMetadata: job.captureMetadata,
             detectedCardPhoto: job.detectedCardPhoto == true,
+            printedCardMark: job.printedCardUnavailable
+                ? null
+                : job.printedCardMark,
           );
           final slots = transferSlots;
           final status = slots == null

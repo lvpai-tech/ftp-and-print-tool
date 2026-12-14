@@ -4,17 +4,21 @@ import 'dart:ui';
 
 import 'package:image/image.dart' as img;
 
-/// Locates the printed line close to dense vertical bars, even when the bars
-/// cannot be decoded. Coordinates are relative to the oriented full image.
-List<Rect> printedCardRegions(img.Image photo) {
+img.Image _locatorImage(img.Image photo) {
   final longest = math.max(photo.width, photo.height);
-  final image = longest <= 2000
+  return longest <= 2000
       ? photo
       : img.copyResize(
           photo,
           width: photo.width >= photo.height ? 2000 : null,
           height: photo.height > photo.width ? 2000 : null,
         );
+}
+
+/// Locates the printed line close to dense vertical bars, even when the bars
+/// cannot be decoded. Coordinates are relative to the oriented full image.
+List<Rect> printedCardRegions(img.Image photo) {
+  final image = _locatorImage(photo);
   final w = image.width;
   final h = image.height;
   if (w < 100 || h < 100) return [];
@@ -56,8 +60,17 @@ List<Rect> printedCardRegions(img.Image photo) {
   }
   final joined = _morph(_morph(edges, w, h, 14, 4, expand: true), w, h, 14, 4);
   final mask = _morph(_morph(joined, w, h, 6, 6), w, h, 6, 6, expand: true);
-  final boxes = _components(mask, w, h)
-    ..sort((a, b) => (b.width * b.height).compareTo(a.width * a.height));
+  final boxes = _components(
+    mask,
+    w,
+    h,
+    (width, height, area) =>
+        width >= w * .12 &&
+        height >= h * .02 &&
+        width > height * 1.35 &&
+        width < height * 9 &&
+        area >= width * height * .44,
+  )..sort((a, b) => (b.width * b.height).compareTo(a.width * a.height));
 
   final result = <Rect>[];
   for (final box in boxes.take(3)) {
@@ -86,6 +99,92 @@ List<Rect> printedCardRegions(img.Image photo) {
     }
   }
   return result;
+}
+
+/// Find rows of dark printed characters even when all barcode bars are hidden.
+/// Transposing the boxes lets us search both axes without rotating full photos.
+List<({Rect region, int angle})> printedTextRegions(img.Image photo) {
+  final image = _locatorImage(photo);
+  final w = image.width;
+  final h = image.height;
+  final ink = Uint8List(w * h);
+  for (final px in image) {
+    if (px.luminanceNormalized < .43) ink[px.y * w + px.x] = 1;
+  }
+  final glyphs = _components(
+    ink,
+    w,
+    h,
+    (width, height, area) =>
+        math.min(width, height) >= 2 &&
+        math.max(width, height) >= 8 &&
+        math.max(width, height) <= math.max(w, h) * .15 &&
+        area >= width * height * .13,
+  );
+  Rect transpose(Rect r) => Rect.fromLTRB(r.top, r.left, r.bottom, r.right);
+  final lines = <Rect>[
+    ..._textRows(glyphs.toList()),
+    ..._textRows(glyphs.map(transpose).toList()).map(transpose),
+  ]..sort((a, b) => b.longestSide.compareTo(a.longestSide));
+
+  final result = <({Rect region, int angle})>[];
+  // Keep inference bounded on text-heavy backgrounds. Each row is read in
+  // both directions, with distinct crops for the existing agreement check.
+  for (final line in lines.take(3)) {
+    final vertical = line.height > line.width;
+    final crops = <Rect>{};
+    for (final margin in [.15, .32, .5]) {
+      final box = line.inflate((line.shortestSide * margin).ceilToDouble());
+      crops.add(
+        Rect.fromLTRB(
+          math.max(0, box.left / w),
+          math.max(0, box.top / h),
+          math.min(1, box.right / w),
+          math.min(1, box.bottom / h),
+        ),
+      );
+    }
+    for (final angle in vertical ? [90, 270] : [0, 180]) {
+      for (final region in crops) {
+        result.add((region: region, angle: angle));
+      }
+    }
+  }
+  return result;
+}
+
+/// Group similarly sized glyphs along a baseline. Leave room for a dash
+/// between the prefix and the six digits, without requiring it to be a glyph.
+Iterable<Rect> _textRows(List<Rect> glyphs) sync* {
+  glyphs.removeWhere(
+    (g) => g.height < 8 || g.width > 1.7 * g.height || g.width < .12 * g.height,
+  );
+  glyphs.sort((a, b) => a.left.compareTo(b.left));
+  final used = Uint8List(glyphs.length);
+  for (var i = 0; i < glyphs.length; i++) {
+    if (used[i] != 0) continue;
+    final first = glyphs[i];
+    var row = first;
+    var count = 1;
+    for (var j = i + 1; j < glyphs.length; j++) {
+      final next = glyphs[j];
+      if (next.left - row.right > first.height) break;
+      if (used[j] != 0 ||
+          next.left < row.right - first.height * .1 ||
+          (next.height - first.height).abs() > first.height * .32 ||
+          (next.center.dy - first.center.dy).abs() > first.height * .4) {
+        continue;
+      }
+      used[j] = 1;
+      count++;
+      row = row.expandToInclude(next);
+    }
+    if (count >= 6 &&
+        row.width >= 4 * row.height &&
+        row.width <= 24 * row.height) {
+      yield row;
+    }
+  }
 }
 
 int _sum(Int32List prefix, int stride, int x0, int y0, int x1, int y1) =>
@@ -125,7 +224,12 @@ Uint8List _morph(
   return result;
 }
 
-List<Rect> _components(Uint8List mask, int w, int h) {
+List<Rect> _components(
+  Uint8List mask,
+  int w,
+  int h,
+  bool Function(int width, int height, int area) keep,
+) {
   final queue = Int32List(mask.length);
   final boxes = <Rect>[];
   for (var index = 0; index < mask.length; index++) {
@@ -158,11 +262,7 @@ List<Rect> _components(Uint8List mask, int w, int h) {
     }
     final width = right - left + 1;
     final height = bottom - top + 1;
-    if (width >= w * .12 &&
-        height >= h * .02 &&
-        width > height * 1.35 &&
-        width < height * 9 &&
-        end >= width * height * .44) {
+    if (keep(width, height, end)) {
       boxes.add(
         Rect.fromLTRB(
           left.toDouble(),

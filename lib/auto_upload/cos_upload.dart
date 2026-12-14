@@ -96,12 +96,19 @@ class CosUpload {
     bool recover = false,
     CameraMetadata? captureMetadata,
     bool detectedCardPhoto = false,
+    String? printedCardMark,
   }) async {
     final size = await file.length();
     if (size < 1 || size > 60 * 1024 * 1024) {
       throw StateError('照片大小不合法，请使用 60 MiB 以内的照片');
     }
     final contentType = _contentType(file.path);
+    final mark =
+        detectedCardPhoto &&
+            printedCardMark != null &&
+            RegExp(r'^[A-Z]{1,10}-[0-9]{6}$').hasMatch(printedCardMark)
+        ? printedCardMark
+        : null;
     final prepared = await _prepare(
       file.path,
       requestId,
@@ -109,8 +116,12 @@ class CosUpload {
       sha256,
       captureMetadata,
       detectedCardPhoto: detectedCardPhoto,
+      printedCardMark: mark,
     );
     final preparedStatus = _status(prepared, allowFailed: true);
+    if (mark != null && prepared['printedCardMark'] != mark) {
+      throw StateError('服务端未确认收到完整卡面号码，请检查运营后端版本和上传会话');
+    }
     if (preparedStatus == 'FAILED' &&
         prepared['errorCode'] == 'INGEST_FAILED') {
       return _confirm(requestId);
@@ -194,6 +205,7 @@ class CosUpload {
     String digest,
     CameraMetadata? captureMetadata, {
     String? cardTailHint,
+    String? printedCardMark,
     bool detectedCardPhoto = false,
   }) => _request('POST', '', {
     'requestId': requestId,
@@ -202,6 +214,7 @@ class CosUpload {
     'contentType': _contentType(path),
     if (captureMetadata != null) 'captureMetadata': captureMetadata.toJson(),
     'cardTailHint': ?cardTailHint,
+    'printedCardMark': ?printedCardMark,
     if (detectedCardPhoto) 'detectedCardPhoto': true,
   });
 

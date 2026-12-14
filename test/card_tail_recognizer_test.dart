@@ -2,10 +2,12 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:lvpai_ftp_client/auto_upload/automatic_card_ocr.dart';
 import 'package:lvpai_ftp_client/auto_upload/folder_uploader.dart';
 import 'package:lvpai_ftp_client/auto_upload/pickup_card_detector.dart';
 import 'package:lvpai_ftp_client/manual_batch/card_tail_recognizer.dart';
+import 'package:lvpai_ftp_client/manual_batch/printed_card_regions.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
@@ -56,6 +58,61 @@ void main() {
     expect(decodeCardTail(scores, labels), isNull);
   });
 
+  test('遮住全部条纹时，四种方向均有至少两个正向号码选区', () {
+    final photo = img.Image(width: 480, height: 270)
+      ..clear(img.ColorRgb8(240, 240, 240));
+    expect(printedTextRegions(photo), isEmpty);
+    img.drawString(
+      photo,
+      'ABCD-012345',
+      font: img.arial24,
+      x: 120,
+      y: 170,
+      color: img.ColorRgb8(20, 20, 20),
+    );
+    for (final angle in [0, 90, 180, 270]) {
+      final rotated = img.copyRotate(photo, angle: angle);
+      final regions = printedTextRegions(rotated);
+      final upright = regions.where((r) => (r.angle + angle) % 360 == 0);
+      expect(
+        upright.map((r) => r.region).toSet().length,
+        greaterThanOrEqualTo(2),
+        reason: 'rotation $angle',
+      );
+      for (final line in upright) {
+        expect(line.region.left, greaterThanOrEqualTo(0));
+        expect(line.region.top, greaterThanOrEqualTo(0));
+        expect(line.region.right, lessThanOrEqualTo(1));
+        expect(line.region.bottom, lessThanOrEqualTo(1));
+      }
+    }
+  });
+
+  test('只有卡照启用四向扫描，重试复用已保存的检测结果', () async {
+    final dir = await Directory.systemTemp.createTemp('ocr-orientation-');
+    final file = File(p.join(dir.path, 'photo.jpg'));
+    await file.writeAsBytes([0, 1, 2]);
+    addTearDown(() async {
+      await file.delete();
+      await dir.delete();
+    });
+    final scans = <bool>[];
+    var detections = 0;
+    final scanner = AutomaticCardOcr(
+      detectCardPhoto: (_) async => ++detections == 1,
+      recognize: (_, {required cardPhoto}) async {
+        scans.add(cardPhoto);
+        return null;
+      },
+    );
+    await scanner.scan(file);
+    await scanner.scan(file);
+    await scanner.scan(file, detectedCardPhoto: true);
+    await scanner.scan(file, detectedCardPhoto: false);
+    expect(detections, 2);
+    expect(scans, [true, false, true, false]);
+  });
+
   test('自动 OCR 优先保留条码结果，运行失败时退避且恢复后清零', () async {
     final directory = await Directory.systemTemp.createTemp(
       'printed-card-ocr-',
@@ -76,7 +133,7 @@ void main() {
         detectorCalls++;
         return true;
       },
-      recognize: (_) async {
+      recognize: (_, {required cardPhoto}) async {
         calls++;
         if (fail) throw StateError('runtime unavailable');
         return 'ZJJWLY-730562';

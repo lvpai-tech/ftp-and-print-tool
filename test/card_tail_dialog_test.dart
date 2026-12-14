@@ -9,25 +9,90 @@ import 'package:material_ui/material_ui.dart';
 import 'package:zxing_lib/oned.dart';
 import 'package:zxing_lib/zxing.dart';
 
+Uint8List _barcodePhoto(String code) {
+  final matrix = Code128Writer().encode(code, BarcodeFormat.code128, 760, 160);
+  final image = img.Image(width: 800, height: 300);
+  img.fill(image, color: img.ColorRgb8(255, 255, 255));
+  for (var y = 0; y < matrix.height; y++) {
+    for (var x = 0; x < matrix.width; x++) {
+      if (matrix.get(x, y)) image.setPixelRgb(x + 20, y + 110, 0, 0, 0);
+    }
+  }
+  return img.encodePng(image);
+}
+
 void main() {
+  for (final allowUse in [true, false]) {
+    testWidgets('重新识别自动检查条码，等待核对且不补报 allowUse=$allowUse', (tester) async {
+      const code = 'TEST00002522';
+      final bytes = _barcodePhoto(code);
+      var reads = 0;
+      CardCodeChoice? choice;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  choice = await showCardTailDialog(
+                    context,
+                    readPhoto: () async {
+                      reads++;
+                      return bytes;
+                    },
+                    guidance: '',
+                    rescan: true,
+                    allowUse: allowUse,
+                    useLabel: '核对归集',
+                  );
+                },
+                child: const Text('打开'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await tester.tap(find.text('打开'));
+        await tester.pump();
+      });
+      await tester.pump();
+      expect(find.text('正在识别取片码'), findsOneWidget);
+      final confirm = find.text('核对归集');
+      for (var i = 0; i < 150 && find.text(code).evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      expect(find.text(code), findsOneWidget);
+      expect(reads, 1);
+      expect(choice, isNull);
+      if (!allowUse) {
+        expect(confirm, findsNothing);
+        expect(find.text('手动输入'), findsNothing);
+        await tester.tap(find.text('关闭'));
+        await tester.pumpAndSettle();
+        expect(choice, isNull);
+        return;
+      }
+      await tester.runAsync(() async {
+        await tester.tap(confirm);
+        await tester.pump();
+        await Future<void>.delayed(Duration.zero);
+      });
+      await tester.pumpAndSettle();
+      expect(choice, (code: code, barcode: code));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('窄窗可框选和整图扫条码，识别结果可用于归集', (tester) async {
     await tester.binding.setSurfaceSize(const Size(375, 610));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     const code = 'TEST00002522';
-    final matrix = Code128Writer().encode(
-      code,
-      BarcodeFormat.code128,
-      760,
-      160,
-    );
-    final image = img.Image(width: 800, height: 300);
-    img.fill(image, color: img.ColorRgb8(255, 255, 255));
-    for (var y = 0; y < matrix.height; y++) {
-      for (var x = 0; x < matrix.width; x++) {
-        if (matrix.get(x, y)) image.setPixelRgb(x + 20, y + 110, 0, 0, 0);
-      }
-    }
-    final bytes = img.encodePng(image);
+    final bytes = _barcodePhoto(code);
     CardCodeChoice? result;
     await tester.pumpWidget(
       MaterialApp(

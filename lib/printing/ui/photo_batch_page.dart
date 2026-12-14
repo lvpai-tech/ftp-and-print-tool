@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -430,13 +431,19 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         (batch: batch, photos: photos),
   ];
 
-  Future<void> _assign({_Dragged? single}) async {
+  Future<void> _assign({
+    _Dragged? single,
+    ({_SelectedGroup group, Json source, CardCodeChoice choice})? retry,
+  }) async {
     if (!_canWrite || _working || _loading) return;
-    final groups = single == null
-        ? _selectedGroups()
-        : [
-            (batch: single.batch, photos: [single.photo]),
-          ];
+    final groups = <_SelectedGroup>[
+      if (retry != null)
+        retry.group
+      else if (single != null)
+        (batch: single.batch, photos: [single.photo])
+      else
+        ..._selectedGroups(),
+    ];
     if (groups.isEmpty) return;
     final photos = groups.expand((group) => group.photos).toList();
     final byCode = groups.every((group) => _unassigned(group.batch));
@@ -459,8 +466,11 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
           byCode: byCode,
           singleCode: single != null,
           station: station == null ? '' : _stationName(station),
-          candidate: single == null ? _candidate : null,
-          barcode: single == null ? _candidateBarcode : null,
+          candidate: single == null ? retry?.choice.code ?? _candidate : null,
+          barcode: single == null
+              ? retry?.choice.barcode ?? _candidateBarcode
+              : null,
+          initialCardPhotoId: retry?.source['id'] as String?,
           thumbnail: _thumbnail,
           save: (fields, cardPhotoIds) =>
               _saveCorrection(photos, fields, cardPhotoIds: cardPhotoIds),
@@ -646,6 +656,99 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         });
       }
     }
+  }
+
+  Future<void> _retryBatch(Json batch) async {
+    if (_working || _loading || _selecting || _error != null) return;
+    final photos = _photos(batch);
+    final cards = photos
+        .where(
+          (p) =>
+              _isDetectedCardPhoto(p) || p['ending'] == true || _isCardPhoto(p),
+        )
+        .toList();
+    final options = cards.isEmpty ? photos : cards;
+    if (options.isEmpty) return;
+    setState(() => _working = true);
+    final movable = photos.where(_movable).toList();
+    final currentTail = batch['cardTail'] as String?;
+    final allowAssignment =
+        _canWrite && _unassigned(batch) && currentTail == null;
+    final selectManually = cards.length > 1 || movable.length > _maxSelection;
+    final Json? source;
+    final CardCodeChoice? choice;
+    try {
+      source = options.length == 1
+          ? options.single
+          : await showDialog<Json>(
+              context: context,
+              builder: (context) => WorkstationFormDialog(
+                title: '选择要识别的取片卡照片',
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final photo in options.reversed)
+                      ListTile(
+                        leading: SizedBox(
+                          width: 72,
+                          height: 48,
+                          child: _thumbnail(photo),
+                        ),
+                        title: Text('${_photoType(photo)} ${_time(photo)}'),
+                        onTap: () => Navigator.pop(context, photo),
+                      ),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('取消'),
+                  ),
+                ],
+              ),
+            );
+      if (!mounted || source == null) return;
+      final selected = source;
+      final canAssign =
+          allowAssignment &&
+          movable.any(
+            (p) => p['id'] != selected['id'] && !_isDetectedCardPhoto(p),
+          );
+      choice = await showCardTailDialog(
+        context,
+        readPhoto: () => _readBatchPhoto(selected),
+        sourcePath: Uri.tryParse(selected['previewUrl'] as String? ?? '')?.path,
+        rescan: true,
+        allowUse: canAssign,
+        useLabel: selectManually ? '选择游客照' : '核对归集',
+        guidance: currentTail != null
+            ? '当前取片卡 $currentTail。重新识别仅供核对，不会更改归属。'
+            : !allowAssignment
+            ? '识别结果仅供核对，不会更改照片归属。'
+            : !canAssign
+            ? '本批没有可归集的游客照，仅供核对。'
+            : selectManually
+            ? '请在下一步仅勾选属于这张卡的游客照。'
+            : '请核对号码和照片。点击「确认归集」后才会保存。',
+      );
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+    if (!mounted || choice == null || !allowAssignment || !_canWrite) return;
+    if (selectManually) {
+      _candidate = choice.code;
+      _candidateBarcode = choice.barcode;
+      _recognitionPhotoId = source['id'] as String;
+      _setSelectionMode(true);
+      return;
+    }
+    await _assign(
+      retry: (
+        group: (batch: batch, photos: movable),
+        source: source,
+        choice: choice,
+      ),
+    );
   }
 
   Future<void> _recognizeTail(_Dragged item) async {
@@ -1227,6 +1330,30 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                         ),
                       ],
                     ),
+                    if (widget.inline &&
+                        (Platform.isWindows ||
+                            Platform.isMacOS ||
+                            Platform.isLinux) &&
+                        !_selecting &&
+                        photos.isNotEmpty)
+                      TextButton.icon(
+                        key: ValueKey('retry-batch-${batch['id']}'),
+                        onPressed:
+                            _loading ||
+                                _working ||
+                                _error != null ||
+                                _draggingPhotoId != null
+                            ? null
+                            : () => _retryBatch(batch),
+                        style: TextButton.styleFrom(
+                          foregroundColor: WorkstationStyle.accent,
+                        ),
+                        icon: const Icon(
+                          Icons.document_scanner_outlined,
+                          size: 17,
+                        ),
+                        label: const Text('重新识别'),
+                      ),
                     if (canSelectGroup)
                       FilledButton.tonal(
                         onPressed: _loading || _working
@@ -2103,6 +2230,7 @@ class _AssignmentDialog extends StatefulWidget {
     required this.station,
     required this.candidate,
     required this.barcode,
+    this.initialCardPhotoId,
     required this.thumbnail,
     required this.save,
   });
@@ -2114,6 +2242,7 @@ class _AssignmentDialog extends StatefulWidget {
   final String station;
   final String? candidate;
   final String? barcode;
+  final String? initialCardPhotoId;
   final Widget Function(Json) thumbnail;
   final Future<Json> Function(Json, Set<String>) save;
 
@@ -2125,7 +2254,13 @@ class _AssignmentDialogState extends State<_AssignmentDialog> {
   late bool _byCode = widget.byCode;
   late String _code = widget.candidate ?? '';
   late final _codeController = TextEditingController(text: _code);
-  final Set<String> _cardPhotoIds = {};
+  late final Set<String> _cardPhotoIds = {
+    for (final group in widget.groups)
+      for (final photo in group.photos)
+        if (photo['id'] == widget.initialCardPhotoId &&
+            photo['assetRole'] == 'PHOTO')
+          photo['id'] as String,
+  };
   Json? _target;
   Json? _pending;
   String? _error;
@@ -2201,7 +2336,7 @@ class _AssignmentDialogState extends State<_AssignmentDialog> {
           spacing: 12,
           children: [
             Text(
-              '${widget.station} · 已选 $count 张照片',
+              '${widget.station.isEmpty ? '' : '${widget.station} · '}已选 $count 张照片',
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
             if (available) ...[
@@ -2430,7 +2565,12 @@ Widget _previewImage(Json photo) => Image.network(
 
 Future<Uint8List> _readBatchPhoto(Json photo) async {
   const maxBytes = 35 * 1024 * 1024;
-  final uri = Uri.parse(photo['previewUrl'] as String);
+  final uri = Uri.tryParse(photo['previewUrl'] as String? ?? '');
+  if (uri == null ||
+      !uri.hasAuthority ||
+      !const {'http', 'https'}.contains(uri.scheme)) {
+    throw StateError('当前照片没有可用于识别的大图。');
+  }
   final client = http.Client();
   try {
     final response = await client

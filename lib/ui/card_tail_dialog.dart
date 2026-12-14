@@ -17,6 +17,7 @@ Future<CardCodeChoice?> showCardTailDialog(
   String? sourcePath,
   Future<void> Function(int byteLength, String tail)? onRecognized,
   bool allowUse = false,
+  bool rescan = false,
   String useLabel = '核对后用于补录',
 }) => showDialog<CardCodeChoice>(
   context: context,
@@ -26,6 +27,7 @@ Future<CardCodeChoice?> showCardTailDialog(
     sourcePath: sourcePath,
     onRecognized: onRecognized,
     allowUse: allowUse,
+    rescan: rescan,
     useLabel: useLabel,
   ),
 );
@@ -37,6 +39,7 @@ class _CardTailDialog extends StatefulWidget {
     required this.sourcePath,
     required this.onRecognized,
     required this.allowUse,
+    required this.rescan,
     required this.useLabel,
   });
 
@@ -45,6 +48,7 @@ class _CardTailDialog extends StatefulWidget {
   final String? sourcePath;
   final Future<void> Function(int byteLength, String tail)? onRecognized;
   final bool allowUse;
+  final bool rescan;
   final String useLabel;
 
   @override
@@ -60,6 +64,16 @@ class _CardTailDialogState extends State<_CardTailDialog> {
   String? _candidate;
   String? _barcode;
   bool _reading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.rescan) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _recognize();
+      });
+    }
+  }
 
   Future<(Uint8List, Uint8List, Size)> _loadPhoto() async {
     final bytes = await widget.readPhoto();
@@ -95,7 +109,12 @@ class _CardTailDialogState extends State<_CardTailDialog> {
     String? barcode;
     try {
       final (bytes, _, _) = await _photo;
+      if (!mounted) return;
       final sourcePath = widget.sourcePath;
+      if (widget.rescan && selection == null) {
+        await _rescan(bytes, sourcePath);
+        return;
+      }
       final tailScan = CardTailRecognizer.shared.recognize(
         bytes,
         selection,
@@ -154,6 +173,38 @@ class _CardTailDialogState extends State<_CardTailDialog> {
         _barcode = barcode;
       });
     }
+  }
+
+  // A batch retry is local only. The operator can also select a card that
+  // was not detected on upload, so always try both text axes here.
+  Future<void> _rescan(Uint8List bytes, String? sourcePath) async {
+    final (normalized, barcode) = await compute((request) {
+      final data = normalizeJpegPrimary(request.$1, sourcePath: request.$2);
+      return (data, decodeCardBytes(data, barcodeOnly: true));
+    }, (bytes, sourcePath));
+    if (!mounted) return;
+    final mark = barcode == null
+        ? await CardTailRecognizer.shared.recognizePrintedCard(
+            normalized,
+            cardPhoto: true,
+          )
+        : null;
+    if (!mounted) return;
+    setState(() {
+      _reading = false;
+      _barcode = barcode;
+      _candidate = barcode;
+      if (barcode != null) {
+        _result = '已读取条形码，请核对卡面。';
+      } else if (mark == CardTailRecognizer.ambiguousPrintedMark) {
+        _result = '多个识别结果不一致，请框选六位数字${widget.allowUse ? '或手动输入' : '重试'}。';
+      } else if (mark == null) {
+        _result = '未读到取片码，请框选六位数字${widget.allowUse ? '或手动输入' : '重试'}。';
+      } else {
+        _candidate = mark.substring(mark.length - 6);
+        _result = '卡面号码 $mark，请核对卡面。';
+      }
+    });
   }
 
   Widget _image(Uint8List preview, Size imageSize) => LayoutBuilder(
@@ -286,7 +337,11 @@ class _CardTailDialogState extends State<_CardTailDialog> {
       (true, _) => (
         Icons.document_scanner_outlined,
         '正在识别取片码',
-        selected ? '正在读取选框内的六位尾号' : '正在同时读取条形码和六位尾号',
+        selected
+            ? '正在读取选框内的六位尾号'
+            : widget.rescan
+            ? '正在检查条形码和四个方向的卡面号码'
+            : '正在同时读取条形码和六位尾号',
       ),
       (_, true) => (
         _candidate == null ? Icons.info_outline : Icons.check_circle_outline,
@@ -429,7 +484,7 @@ class _CardTailDialogState extends State<_CardTailDialog> {
     return FutureBuilder(
       future: _photo,
       builder: (context, snapshot) => WorkstationFormDialog(
-        title: '识别取片码',
+        title: widget.rescan ? '重新识别取片码' : '识别取片码',
         titleLeading: Container(
           width: 36,
           height: 36,
@@ -488,6 +543,17 @@ class _CardTailDialogState extends State<_CardTailDialog> {
             ),
             label: Text(_selection == null ? '整图识别' : '识别尾号'),
           ),
+          if (widget.rescan &&
+              widget.allowUse &&
+              !_reading &&
+              _candidate == null)
+            OutlinedButton(
+              onPressed: () => Navigator.pop<CardCodeChoice>(context, (
+                code: null,
+                barcode: null,
+              )),
+              child: const Text('手动输入'),
+            ),
           if (widget.allowUse && _candidate != null)
             FilledButton.tonal(
               onPressed: () =>
