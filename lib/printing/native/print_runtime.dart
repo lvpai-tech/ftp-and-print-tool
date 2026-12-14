@@ -521,7 +521,8 @@ class NativePrintRuntime {
           first as List,
           method == 'confirmPrinted',
           args.length > 1 ? args[1] as Map : null,
-          args.length > 2 ? args[2] as Map : null,
+          args.length > 2 ? args[2] as Map? : null,
+          args.length > 3 ? args[3] as Map : null,
         );
         return snapshot();
       case 'sendCrashReport':

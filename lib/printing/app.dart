@@ -1003,7 +1003,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                             ? null
                             : _selectAll(ids),
                         identity: Text(
-                          generating ? '取片卡尾号 / 小票' : '取片卡尾号 / 工单',
+                          generating ? '取片卡尾号 / 小票' : '取片卡尾号 / 任务',
                         ),
                         photos: const Text('照片预览'),
                         details: const Text('打印内容'),
@@ -1345,8 +1345,11 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   );
 
   Widget _batchToolbar(List<Json> jobs, {Widget? selectAll}) {
+    final eligible = jobs.where(_JobAction.confirm.supports).toList();
     final actions = _JobAction.values.where(
-      (action) => jobs.every(action.supports),
+      (action) => action == _JobAction.confirm
+          ? eligible.isNotEmpty
+          : jobs.every(action.supports),
     );
     final ids = jobs.map((job) => '${job['id']}').toList();
     return ColoredBox(
@@ -1367,7 +1370,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             ),
             if (actions.isEmpty)
               const Text(
-                '所选任务没有共同操作',
+                '请勾选相同状态的工单',
                 style: TextStyle(color: WorkstationStyle.muted),
               ),
             for (final action in actions)
@@ -1385,6 +1388,19 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                       : () => _applyJobAction(action, ids, jobs),
                   icon: const Icon(Icons.print_outlined, size: 18),
                   label: const Text('打印选中'),
+                )
+              else if (action == _JobAction.confirm)
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.done_all, size: 18),
+                  label: Text('标记已打印（${eligible.length} 单）'),
+                  onPressed: bridge.busy
+                      ? null
+                      : () => _applyJobAction(
+                          action,
+                          [for (final job in eligible) "${job['id']}"],
+                          eligible,
+                          jobs.length - eligible.length,
+                        ),
                 )
               else
                 TextButton(
@@ -1405,7 +1421,10 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     );
   }
 
-  Future<Map<String, int>?> _confirmPaperCounts(Map<String, int> minimum) {
+  Future<Map<String, int>?> _confirmPaperCounts(
+    Map<String, int> minimum,
+    String scope,
+  ) {
     final form = GlobalKey<FormState>();
     final counts = <String, int>{};
     return showDialog<Map<String, int>>(
@@ -1417,6 +1436,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              Text(scope),
               const Text(
                 '请先核对所有工单已出齐。以下旧工单没有原始清单，请按实物填写总张数，含已完成的部分。本操作不会再次打印。',
               ),
@@ -1466,6 +1486,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     _JobAction action,
     List<String> ids, [
     List<Json> jobs = const [],
+    int skipped = 0,
   ]) async {
     // 核对纸面期间列表可能刷新，提交弹窗打开时看到的状态和次数。
     final progress = {
@@ -1482,19 +1503,30 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         !await confirm('续打剩余照片', '补纸后请先核对纸面和打印队列。照片未出齐且队列无待出作业时再续打。', '续打')) {
       return;
     }
+    final queuedCounts = {
+      for (final job in jobs)
+        if (action == _JobAction.confirm && job['status'] == 'QUEUED')
+          "${job['id']}": job['totalSheets'] as int,
+    };
     Map<String, int>? paperCounts;
     if (action == _JobAction.confirm) {
+      final scope = [
+        '本次标记 ${ids.length} 单${skipped > 0 ? "，跳过 $skipped 单" : ""}。',
+        if (queuedCounts.isNotEmpty)
+          '待打印 ${queuedCounts.length} 单，共 ${queuedCounts.values.reduce((a, b) => a + b)} 张，按整单登记。',
+        '打印任务 ${ids.map((id) => "#$id").join("、")}',
+      ].join('\n');
       final minimum = <String, int>{
         for (final job in jobs)
           if (job['paperCountRequired'] == true)
             '${job['id']}': job['completedSheets'] as int,
       };
       if (minimum.isNotEmpty) {
-        paperCounts = await _confirmPaperCounts(minimum);
+        paperCounts = await _confirmPaperCounts(minimum, scope);
         if (paperCounts == null) return;
       } else if (!await confirm(
         '确认已打印',
-        '请先核对纸面已齐。本操作只更新状态，不会再次打印。',
+        '$scope\n请先核对纸面已齐。本操作只更新状态，不会再次打印。',
         '确认已打印',
       )) {
         return;
@@ -1510,7 +1542,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         if (action == _JobAction.confirm || action == _JobAction.reset)
           attempts,
         if (action == _JobAction.reset) statuses,
-        ?paperCounts,
+        if (paperCounts != null || queuedCounts.isNotEmpty) paperCounts,
+        if (queuedCounts.isNotEmpty) queuedCounts,
         if (action == _JobAction.resume) {'progress': progress},
       ]);
     }
@@ -1555,10 +1588,10 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           child: checkbox ?? const SizedBox(height: kMinInteractiveDimension),
         ),
         Expanded(flex: 14, child: identity),
-        Expanded(flex: 22, child: photos),
-        Expanded(flex: 19, child: details),
+        Expanded(flex: 17, child: photos),
+        Expanded(flex: 22, child: details),
         Expanded(flex: 10, child: status),
-        Expanded(flex: 12, child: time),
+        Expanded(flex: 14, child: time),
         SizedBox(width: 104, child: Center(child: action)),
       ],
     ),
@@ -1854,7 +1887,12 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             fontFeatures: [FontFeature.tabularFigures()],
           ),
         ),
-        Text('#$id', style: _jobMeta),
+        Wrap(
+          children: [
+            const Text('打印任务 ', style: _jobMeta),
+            Text('#$id', style: _jobMeta),
+          ],
+        ),
         if (tail.isNotEmpty && phone.isNotEmpty) Text(phone, style: _jobMeta),
       ],
     );
@@ -2046,7 +2084,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         ],
       );
     }
-    if (_JobAction.confirm.supports(job)) return _exceptionMenu(job, id);
+    if (job['status'] == 'FAILED' || job['status'] == 'UNKNOWN') {
+      return _exceptionMenu(job, id);
+    }
     return const SizedBox.shrink();
   }
 
@@ -2110,7 +2150,12 @@ enum _JobAction {
     return switch (this) {
       _JobAction.print => status == 'QUEUED',
       _JobAction.resume => _canResume(job),
-      _JobAction.confirm => status == 'FAILED' || status == 'UNKNOWN',
+      _JobAction.confirm =>
+        status == 'FAILED' ||
+            status == 'UNKNOWN' ||
+            (status == 'QUEUED' &&
+                job['totalSheets'] is int &&
+                job['totalSheets'] > 0),
       _JobAction.reset => status == 'FAILED' || status == 'PRINTED',
     };
   }

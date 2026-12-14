@@ -1173,6 +1173,7 @@ extension _PrintExecution on NativePrintRuntime {
     bool confirm,
     Map? attempts,
     Map? confirmationOrStatuses,
+    Map? queuedCounts,
   ) async {
     final statuses = confirm ? null : confirmationOrStatuses;
     final paperCounts = confirm ? confirmationOrStatuses : null;
@@ -1183,8 +1184,22 @@ extension _PrintExecution on NativePrintRuntime {
     final allowed = confirm
         ? const {'FAILED', 'UNKNOWN'}
         : const {'FAILED', 'PRINTED'};
+    if (queuedCounts != null &&
+        (!confirm ||
+            queuedCounts.entries.any(
+              (entry) =>
+                  !list.contains(entry.key) ||
+                  entry.value is! int ||
+                  entry.value < 1,
+            ))) {
+      throw StateError('待打印工单张数无效，请刷新后重新核对');
+    }
     if (list.any(
-      (id) => statusById.containsKey(id) && !allowed.contains(statusById[id]),
+      (id) =>
+          statusById.containsKey(id) &&
+          (queuedCounts?.containsKey(id) == true
+              ? statusById[id] != 'QUEUED'
+              : !allowed.contains(statusById[id])),
     )) {
       throw StateError('工单状态已变化，请刷新后重试');
     }
@@ -1206,7 +1221,11 @@ extension _PrintExecution on NativePrintRuntime {
     }
     if (attempts == null ||
         attempts.length != list.length ||
-        list.any((id) => attempts[id] is! int || attempts[id] < 1)) {
+        list.any(
+          (id) =>
+              attempts[id] is! int ||
+              attempts[id] < (queuedCounts?.containsKey(id) == true ? 0 : 1),
+        )) {
       throw StateError('缺少本次打印次数，请刷新后重新核对纸面');
     }
     await _json(
@@ -1216,6 +1235,7 @@ extension _PrintExecution on NativePrintRuntime {
         'attempts': attempts,
         if (!confirm) 'statuses': statuses,
         'paperCounts': ?paperCounts,
+        'queuedCounts': ?queuedCounts,
         'ids': [
           for (final id in list)
             if ((int.tryParse(id) ?? 9007199254740992) <= 9007199254740991)

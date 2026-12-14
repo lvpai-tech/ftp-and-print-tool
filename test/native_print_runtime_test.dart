@@ -289,7 +289,12 @@ class TestPrintServer {
       final body =
           jsonDecode(await utf8.decoder.bind(request).join()) as PrintJson;
       expect(body['ids'], [1]);
-      expect(body['attempts'], {'1': 2});
+      if (status['1'] == 'QUEUED') {
+        expect(body['attempts'], {'1': 0});
+        expect(body['queuedCounts'], {'1': 2});
+      } else {
+        expect(body['attempts'], {'1': 2});
+      }
       confirmedCounts = body['paperCounts'];
       status['1'] = 'PRINTED';
       data = [job('1')];
@@ -525,6 +530,20 @@ void main() {
       runtime.call('previewJobImage', ['$url?reprintRevision=bad']),
       throwsStateError,
     );
+  });
+
+  test('待打印整单确认允许首次登记且不送纸', () async {
+    await start();
+    backend.attempts['1'] = 0;
+    await runtime.call('refreshJobs', []);
+    await runtime.call('confirmPrinted', [
+      ['1'],
+      {'1': 0},
+      null,
+      {'1': 2},
+    ]);
+    expect(backend.status['1'], 'PRINTED');
+    expect(device.submitted, isEmpty);
   });
 
   test('人工确认只传本批旧工单的实际张数', () async {

@@ -862,7 +862,7 @@ void main() {
       await openCurrentPrintLocation(tester);
       bridge.calls.clear();
       final queueColumns = {
-        '取片卡尾号 / 工单': '取片卡尾号 / 小票',
+        '取片卡尾号 / 任务': '取片卡尾号 / 小票',
         '照片预览': '照片预览',
         '打印内容': '打印内容',
         '状态': '状态',
@@ -1365,6 +1365,49 @@ void main() {
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(bridge.calls, isNot(contains('autoPrint')));
+  });
+
+  testWidgetsWithThumbnailDownloads('混选仅登记可确认的工单，按整单核对后提交', (tester, _) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = ControlledBridge();
+    final page = bridge.snapshot['state']['jobPage'];
+    final job = page['list'][0] as Json;
+    page['total'] = 3;
+    page['list'] = [
+      for (final id in ['679', '622'])
+        {
+          ...job,
+          'id': id,
+          'status': 'QUEUED',
+          'attempt': 0,
+          'completedSheets': 0,
+        },
+      {...job, 'id': '624', 'status': 'PRINTED'},
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Workstation(bridge: bridge, embedded: true, onBack: () {}),
+      ),
+    );
+    await openCurrentPrintLocation(tester);
+    await tester.tap(find.byType(Checkbox).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('标记已打印（2 单）'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('跳过 1 单'), findsOneWidget);
+    expect(find.textContaining('共 18 张'), findsOneWidget);
+    expect(bridge.calls, isNot(contains('confirmPrinted')));
+    await tester.tap(find.widgetWithText(FilledButton, '确认已打印'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['confirmPrinted'], [
+      ['679', '622'],
+      {'679': 0, '622': 0},
+      null,
+      {'679': 9, '622': 9},
+    ]);
   });
 
   testWidgetsWithThumbnailDownloads('勾选后原位显示批量操作，缩略图可直接打开预览', (
