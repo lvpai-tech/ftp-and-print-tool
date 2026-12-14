@@ -41,7 +41,6 @@ class PrintCups {
     String? printer, {
     int? id,
     List<String> fields = const [],
-    bool list = false,
     List<_Attribute> operationAttributes = const [],
     List<_Attribute> jobAttributes = const [],
     File? document,
@@ -65,7 +64,7 @@ class PrintCups {
       if (printer != null) (0x45, 'printer-uri', ['ipp://localhost$resource']),
       if (id != null) (0x21, 'job-id', [id]),
       (0x42, 'requesting-user-name', [Platform.environment['USER'] ?? '']),
-      if (list) (0x21, 'limit', [50]),
+      if (operation == 0x0a) (0x44, 'which-jobs', ['not-completed']),
       if (fields.isNotEmpty) (0x44, 'requested-attributes', fields),
       ...operationAttributes,
     ];
@@ -171,6 +170,10 @@ class PrintCups {
         0x23 when value.length == 4 => ByteData.sublistView(value).getInt32(0),
         0x22 when value.length == 1 && value[0] <= 1 => value[0] == 1,
         0x32 when value.length == 9 => _resolutionLabel(value),
+        0x45 when name == 'device-uri' => _portType(
+          utf8.decode(value, allowMalformed: true),
+        ),
+        _ when name == 'device-uri' => null,
         0x41 || 0x42 || 0x44 => utf8.decode(value),
         _ => null,
       };
@@ -254,6 +257,19 @@ class PrintCups {
         'Error',
   };
 
+  // Retain only the transport label. A CUPS URI may contain credentials.
+  static String? _portType(String address) =>
+      switch (Uri.tryParse(address)?.scheme) {
+        'usb' => 'USB',
+        'ipp' => 'IPP',
+        'ipps' => 'IPPS',
+        'dnssd' || 'mdns' => 'Bonjour',
+        'socket' => 'TCP/IP',
+        'lpd' => 'LPD',
+        'smb' => 'SMB',
+        _ => null,
+      };
+
   Future<PrintJson> probe(String printer, int? id) async {
     final replies = await Future.wait([
       _call(
@@ -263,18 +279,20 @@ class PrintCups {
           'printer-state',
           'printer-state-reasons',
           'printer-is-accepting-jobs',
+          'printer-make-and-model',
+          'device-uri',
         ],
       ),
       _call(
         id == null ? 0x0a : 0x09,
         printer,
         id: id,
-        list: id == null,
         fields: [
           'job-id',
           'job-state',
           'job-state-reasons',
           'job-name',
+          'time-at-creation',
           'printer-resolution',
         ],
       ),
@@ -303,6 +321,11 @@ class PrintCups {
     return {
       'printer': printer,
       'printerStatus': flags.join(', '),
+      if (device?['printer-make-and-model']?.firstOrNull case final String model
+          when model.trim().isNotEmpty)
+        'driver': model.trim(),
+      if (device?['device-uri']?.firstOrNull case final String port)
+        'portType': port,
       'jobs': [
         if (jobCode != 0x406)
           for (final (tag, attrs) in jobGroups)
@@ -344,6 +367,13 @@ class PrintCups {
     return {
       'id': id,
       'documentName': attrs['job-name']?.firstOrNull ?? '',
+      // This client talks to local cupsd, which records Unix seconds here.
+      if (attrs['time-at-creation']?.firstOrNull case final int seconds
+          when seconds > 0)
+        'submittedAt': DateTime.fromMillisecondsSinceEpoch(
+          seconds * 1000,
+          isUtc: true,
+        ).toIso8601String(),
       if (attrs['printer-resolution']?.firstOrNull case final String resolution)
         'resolution': resolution,
       'status': flags.isEmpty

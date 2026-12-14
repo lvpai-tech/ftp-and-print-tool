@@ -187,8 +187,6 @@ class GeneratingQueueBridge extends ControlledBridge {
   bool pending = true;
   bool hasDetails = true;
   String generationStatus = 'GENERATING';
-  Completer<void>? checkSubmission;
-  Json? checkResult;
   List<Json> checks = [];
   List<Json> retries = [];
   static const thumbnailBase =
@@ -196,17 +194,6 @@ class GeneratingQueueBridge extends ControlledBridge {
 
   @override
   Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
-    if (method == 'checkGenerationImage' && checkSubmission != null) {
-      await super.call(method, args);
-      return checkSubmission!.future;
-    }
-    if (method == 'latestGenerationCheck') {
-      await super.call(method, args);
-      final result = checkResult;
-      return result == null
-          ? null
-          : {...result, 'requestId': arguments['checkGenerationImage']?.last};
-    }
     if (method == 'queryJobs') {
       final filter = (args.first as Json)['printStatus'];
       final current = snapshot['state'] as Json;
@@ -232,7 +219,7 @@ class GeneratingQueueBridge extends ControlledBridge {
                           'retries': retries,
                           'issues': [
                             if (generationStatus == 'UNKNOWN')
-                              '第 1 张 · 如幻未查到任务，需人工核对',
+                              '第 1 张 · 如幻未查到原任务',
                           ],
                         },
                         'originalPhotoCount': 4,
@@ -289,6 +276,21 @@ class OfflineTrialBridge extends ControlledBridge {
       arguments[method] = args;
       setStatus('ready');
       return printerStates.single;
+    }
+    if (method == 'readSystemPrintQueue') {
+      calls.add(method);
+      return {
+        ...printerStates.single,
+        'checkedAt': printerStates.single['lastReadAt'],
+        'jobs': <Json>[],
+      };
+    }
+    if (method == 'printerDiagnosticEvents') {
+      calls.add(method);
+      arguments[method] = args;
+      return <Json>[
+        {'at': '2026-12-07T04:26:00Z', 'action': '状态变化', 'status': 'offline'},
+      ];
     }
     if (method == 'readPrinterDiagnostics') {
       calls.add(method);
@@ -543,7 +545,7 @@ void main() {
       ),
     );
     await openCurrentPrintLocation(tester);
-    expect(find.text('Epson · 离线'), findsOneWidget);
+    expect(find.text('打印队列 · 离线').hitTestable(), findsOneWidget);
     await tester.tap(find.byTooltip('查看照片'));
     await tester.pumpAndSettle();
     final trial = find.text('试打印当前张（实际出纸）');
@@ -659,7 +661,61 @@ void main() {
     expect(find.textContaining('试打印命令已受理'), findsOneWidget);
   });
 
+  testWidgets('待打印显示故障处理指引并可重新检测', (tester) async {
+    final bridge = OfflineTrialBridge()..setStatus('fault');
+    addTearDown(bridge.dispose);
+    bridge.snapshot['state'] = {
+      ...bridge.state,
+      'printerErrors': {'Epson': '故障'},
+      'unreadyPrinters': ['Epson'],
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Workstation(bridge: bridge, embedded: true, onBack: () {}),
+      ),
+    );
+    await openCurrentPrintLocation(tester);
+    expect(find.text('打印队列 · 故障'), findsOneWidget);
+    expect(find.textContaining('请查看设备面板'), findsOneWidget);
+    await tester.tap(find.text('重新检测'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['refreshPrinterStatus'], ['Epson']);
+    expect(find.text('打印队列'), findsWidgets);
+    expect(bridge.calls, isNot(contains('printJobs')));
+    expect(bridge.calls, isNot(contains('trialPrintItem')));
+  });
+
+  testWidgets('窄窗口故障详情可以展开技术信息并重检恢复', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(410, 540));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final bridge = OfflineTrialBridge();
+    bridge.snapshot['state'] = {...bridge.state, 'autoPrint': true};
+    addTearDown(bridge.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Workstation(bridge: bridge, embedded: true, onBack: () {}),
+      ),
+    );
+    await openCurrentPrintLocation(tester);
+    await tester.tap(find.text('故障详情'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('技术信息'));
+    await tester.tap(find.text('技术信息'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('工作台 '), findsWidgets);
+    await tester.tap(find.text('重新检测').last);
+    await tester.pumpAndSettle();
+    expect(find.text('就绪'), findsOneWidget);
+    expect(bridge.arguments['refreshPrinterStatus'], ['Epson']);
+    expect(bridge.calls, isNot(contains('printJobs')));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('打印机状态可以复制专用诊断摘要', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     final bridge = OfflineTrialBridge();
     addTearDown(bridge.dispose);
     bridge.printerStates.single['lastReadAt'] = DateTime.utc(
@@ -687,11 +743,26 @@ void main() {
       ),
     );
     await openCurrentPrintLocation(tester);
-    await tester.tap(find.text('Epson · 离线 · 上次读数 12:26'));
+    final queue = find.text('打印队列 · 离线');
+    expect(
+      find.ancestor(of: queue, matching: find.byType(AppBar)),
+      findsOneWidget,
+    );
+    expect(
+      tester.getCenter(queue).dx,
+      lessThan(tester.getCenter(find.text('自动打印')).dx),
+    );
+    await tester.tap(queue);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('复制诊断'));
+    expect(find.text('上次读数 12:26'), findsOneWidget);
+    await tester.tap(find.text('故障详情').last);
     await tester.pumpAndSettle();
-    expect(clipboardText, 'Epson · WSD · 离线');
+    expect(find.textContaining('12:26:00  状态变化'), findsOneWidget);
+    await tester.tap(find.text('复制诊断信息'));
+    await tester.pumpAndSettle();
+    expect(clipboardText, contains('打印机　Epson'));
+    expect(clipboardText, contains('12:26:00  状态变化'));
+    expect(bridge.calls, isNot(contains('refreshPrinterStatus')));
     expect(find.text('打印机诊断已复制'), findsOneWidget);
     expect(bridge.calls, isNot(contains('trialPrintItem')));
     expect(bridge.calls, isNot(contains('printJobs')));
@@ -736,7 +807,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(bridge.calls, isNot(contains('activateScenicProfile')));
     await openCurrentPrintLocation(tester);
-    expect(find.text('自动打印 开启'), findsOneWidget);
+    expect(find.byTooltip('自动打印已开启'), findsOneWidget);
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('返回打印点列表'));
@@ -910,8 +982,8 @@ void main() {
       await tester.tap(find.byTooltip('刷新生成中的任务'));
       await tester.pumpAndSettle();
       expect(find.text('创意已生成 5 / 6 张'), findsOneWidget);
-      expect(find.text('待核对'), findsOneWidget);
-      expect(find.text('第 1 张 · 如幻未查到任务，需人工核对'), findsOneWidget);
+      expect(find.text('需处理'), findsOneWidget);
+      expect(find.text('第 1 张 · 如幻未查到原任务'), findsOneWidget);
       expect(find.text('打印本单'), findsNothing);
 
       if (width == 1280) {
@@ -938,7 +1010,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
-  testWidgets('核对原任务和补生成调用各自的镜头操作', (tester) async {
+  testWidgets('未确认的镜头一键重试，跳过查询和确认', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -950,7 +1022,13 @@ void main() {
         {'taskId': '9007199254740997', 'label': '第 5 张', 'status': 'RUNNING'},
       ]
       ..retries = [
-        {'taskId': '9007199254740998', 'label': '第 6 张', 'status': 'READY'},
+        {
+          'taskId': '9007199254740995',
+          'label': '第 3 张',
+          'status': 'RESTART',
+          'retryVersion': 'a' * 64,
+        },
+        {'taskId': '9007199254740998', 'label': '第 6 张', 'status': 'RUNNING'},
       ];
     final session = WorkstationSession(bridge);
     addTearDown(session.dispose);
@@ -963,73 +1041,17 @@ void main() {
     await tester.tap(find.text('生成中'));
     await tester.pumpAndSettle();
 
-    expect(find.text('第 5 张 · 正在核对原任务'), findsOneWidget);
-    expect(find.text('补生成 · 第 3 张'), findsNothing);
-    await tester.tap(find.text('核对原任务 · 第 3 张'));
+    expect(find.text('可重试'), findsOneWidget);
+    expect(find.textContaining('核对原任务'), findsNothing);
+    expect(find.text('第 6 张 · 重试中'), findsOneWidget);
+    await tester.tap(find.text('重试 · 第 3 张'));
     await tester.pumpAndSettle();
-    expect(bridge.arguments['checkGenerationImage']?.take(2), [
+    expect(bridge.arguments['regenerateImage'], [
       '9007199254740994',
       '9007199254740995',
+      'a' * 64,
     ]);
-    expect(find.text('第 3 张 · 已提交核对 · 等待查询'), findsOneWidget);
-    await tester.tap(find.text('补生成 · 第 6 张'));
-    await tester.pumpAndSettle();
-    expect(bridge.arguments['retryGenerationImage'], [
-      '9007199254740994',
-      '9007199254740998',
-    ]);
-  });
-  testWidgets('核对控件保留反馈，取片单进入待打印后显示入口', (tester) async {
-    tester.view.physicalSize = const Size(1280, 800);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    final bridge = GeneratingQueueBridge()
-      ..generationStatus = 'UNKNOWN'
-      ..checkSubmission = Completer<void>()
-      ..checks = [
-        {'taskId': '9007199254740995', 'label': '第 3 张', 'status': 'READY'},
-      ];
-    final session = WorkstationSession(bridge);
-    addTearDown(session.dispose);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Workstation(bridge: bridge, embedded: true, session: session),
-      ),
-    );
-    await openCurrentPrintLocation(tester);
-    await tester.tap(find.text('生成中'));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('核对原任务 · 第 3 张'));
-    await tester.pump();
-    expect(find.text('第 3 张 · 正在提交核对…'), findsOneWidget);
-    expect(find.text('核对原任务 · 第 3 张'), findsNothing);
-
-    bridge.checkResult = {'status': 'RUNNING', 'querying': true};
-    bridge.checkSubmission!.complete();
-    await tester.pump();
-    expect(find.text('第 3 张 · 正在核对原任务'), findsOneWidget);
-
-    bridge.checkResult = {
-      'status': 'RECENT',
-      'outcome': 'ARCHIVED',
-      'readyForPrint': true,
-    };
-    bridge.pending = false;
-    await tester.pump(const Duration(seconds: 3));
-    await tester.pumpAndSettle();
-    await bridge.call('queryJobs', [
-      {'printStatus': 'GENERATING'},
-    ]);
-    await tester.pumpAndSettle();
-    expect(find.text('取片卡 3893 已转入待打印 · 查看待打印'), findsOneWidget);
-    await tester.tap(find.text('取片卡 3893 已转入待打印 · 查看待打印'));
-    await tester.pumpAndSettle();
-    expect(
-      (bridge.arguments['queryJobs']!.first as Json)['printStatus'],
-      'UNPRINTED',
-    );
+    expect(bridge.arguments.containsKey('checkGenerationImage'), isFalse);
     await tester.pumpWidget(const SizedBox());
   });
   for (final width in [820.0, 1280.0, 1600.0]) {
@@ -1433,7 +1455,9 @@ void main() {
     expect(find.text('隔离测试景区'), findsNothing);
     expect(find.textContaining('打印服务已连接', findRichText: true), findsNothing);
     expect(find.text('检查更新'), findsNothing);
-    expect(find.text('自动打印 关闭'), findsOneWidget);
+    expect(find.text('自动打印'), findsOneWidget);
+    expect(find.byTooltip('自动打印已关闭'), findsOneWidget);
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
     expect(
       find.byKey(const ValueKey('print-settings-button')).hitTestable(),
       findsOneWidget,
@@ -1461,6 +1485,45 @@ void main() {
     expect(bridge.calls, isNot(contains('printJobs')));
   });
 
+  testWidgets('自动打印无需 printStage，状态下方按完成张数更新进度', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = ControlledBridge();
+    addTearDown(bridge.dispose);
+    final job = {...bridge.jobs.single, 'status': 'PRINTING'};
+    bridge.snapshot['state'] = {
+      ...bridge.state,
+      'autoPrint': true,
+      'printBusy': true,
+      'activePrintJobs': [job],
+    };
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpWidget(MaterialApp(home: Workstation(bridge: bridge)));
+    for (final count in [0, 5, 9]) {
+      job['completedSheets'] = count;
+      bridge.notifyListeners();
+      await tester.pump();
+      final bar = find.byWidgetPredicate(
+        (w) => w is LinearProgressIndicator && w.semanticsLabel == '工单打印进度',
+      );
+      expect(tester.widget<LinearProgressIndicator>(bar).value, count / 9);
+      final label = find.text('$count / 9 张');
+      final badge = find.widgetWithText(StatusBadge, '打印中');
+      expect(
+        tester.getTopLeft(bar).dy,
+        greaterThan(tester.getBottomLeft(badge).dy),
+      );
+      expect(
+        tester.getTopLeft(label).dy,
+        greaterThan(tester.getBottomLeft(bar).dy),
+      );
+      expect(find.text('已完成 $count / 9 张'), findsNothing);
+      expect(find.text('取消本单'), findsNothing);
+      tester.view.physicalSize = const Size(820, 800);
+    }
+  });
+
   testWidgets('工单刷新后留在待打印，缺纸时可从同一行续打', (tester) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1;
@@ -1483,6 +1546,7 @@ void main() {
       MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
     );
     await openCurrentPrintLocation(tester);
+    final printLabelHeight = tester.getSize(find.text('打印本单')).height;
     await tester.tap(find.text('打印本单'));
     await tester.pumpAndSettle();
     expect(bridge.arguments['startSelectedPrintJob'], isNull);
@@ -1529,8 +1593,13 @@ void main() {
     expect(find.text('#${job['id']}'), findsOneWidget);
     expect(find.text('打印中'), findsOneWidget);
     expect(find.text('3 / 9 张'), findsOneWidget);
+    expect(find.text('已完成'), findsOneWidget);
     expect(find.text('打印本单'), findsNothing);
-    expect(tester.widget<Switch>(find.byType(Switch).first).onChanged, isNotNull);
+    expect(
+      tester.widget<Switch>(find.byType(Switch).first).onChanged,
+      isNotNull,
+    );
+    expect(tester.getSize(find.text('取消本单')).height, printLabelHeight);
     await tester.tap(find.text('取消本单'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('确认取消本单'));

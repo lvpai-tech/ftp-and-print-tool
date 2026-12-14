@@ -229,6 +229,74 @@ void main() {
     }
   });
 
+  test('CUPS 活动作业超过 50 条保留时间和连接类型，隐藏设备地址', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final cups = PrintCups(
+      connectionFactory: (_, _, _) =>
+          Socket.startConnect(server.address, server.port),
+    );
+    var uri = 'ipps://example.invalid:631/printers/private';
+    var queueRequest = '';
+    var deviceRequest = '';
+    server.listen((request) async {
+      final data = await request.fold<BytesBuilder>(
+        BytesBuilder(),
+        (buf, bytes) => buf..add(bytes),
+      );
+      final bytes = data.takeBytes();
+      if (ByteData.sublistView(bytes).getUint16(2) == 0x0b) {
+        deviceRequest = utf8.decode(bytes);
+        request.response.add(
+          _replyAttributes(0, 4, [
+            (0x23, 'printer-state', [0, 0, 0, 4]),
+            (0x44, 'printer-state-reasons', utf8.encode('none')),
+            (0x22, 'printer-is-accepting-jobs', [1]),
+            (0x41, 'printer-make-and-model', utf8.encode('EPSON L8050 Series')),
+            (0x45, 'device-uri', utf8.encode(uri)),
+          ]),
+        );
+      } else {
+        queueRequest = utf8.decode(bytes);
+        final reply = <int>[1, 1, 0, 0, 0, 0, 0, 1];
+        for (var id = 1; id <= 61; id++) {
+          final group = _replyAttributes(0, 2, [
+            (0x21, 'job-id', [0, 0, 0, id]),
+            (0x23, 'job-state', [0, 0, 0, 3]),
+            (0x44, 'job-state-reasons', utf8.encode('none')),
+            if (id != 2)
+              (
+                0x21,
+                'time-at-creation',
+                id == 3 ? [0, 0, 0, 0] : [0x65, 0x53, 0xf1, 0],
+              ),
+          ]);
+          reply.addAll(group.sublist(8, group.length - 1));
+        }
+        request.response.add([...reply, 3]);
+      }
+      await request.response.close();
+    });
+    final status = await cups.probe('cards', null);
+    expect(queueRequest, isNot(contains('limit')));
+    expect(queueRequest, contains('not-completed'));
+    expect(queueRequest, contains('time-at-creation'));
+    expect(deviceRequest, contains('device-uri'));
+    expect(deviceRequest, contains('printer-make-and-model'));
+    expect(status['driver'], 'EPSON L8050 Series');
+    expect(status['portType'], 'IPPS');
+    expect(status.toString(), isNot(contains('example.invalid')));
+    final jobs = status['jobs'] as List;
+    expect(jobs, hasLength(61));
+    expect(jobs.last['submittedAt'], '2023-11-14T22:13:20.000Z');
+    expect(jobs[1]['submittedAt'], isNull);
+    expect(jobs[2]['submittedAt'], isNull);
+    uri = 'usb://EPSON/device?serial=private';
+    expect((await cups.probe('cards', null))['portType'], 'USB');
+    uri = 'other://unknown';
+    expect((await cups.probe('cards', null))['portType'], isNull);
+  });
+
   test('macOS 取片卡核对每一页的纸面和裁切尺寸', () async {
     final scratch = await Directory.systemTemp.createTemp('lvpai-pickup-pdf-');
     addTearDown(() => scratch.delete(recursive: true));

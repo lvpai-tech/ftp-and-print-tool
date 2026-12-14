@@ -49,6 +49,7 @@ class TestPrinter extends NativePrintDevices {
   final jobs = <String, PrintJson>{};
   final blocking = <String, Completer<void>>{};
   final states = <String, String>{};
+  Object? probeError;
   final queues = ['A', 'B'];
   Future<void> Function()? firstObservation;
   int? stopAtSubmission;
@@ -85,6 +86,7 @@ class TestPrinter extends NativePrintDevices {
     int? id,
     bool capabilities = false,
   }) async {
+    if (probeError case final error?) throw error;
     if (submitted.length == 1) {
       final observe = firstObservation;
       firstObservation = null;
@@ -1058,6 +1060,100 @@ void main() {
     expect(backend.reported.single, containsPair('completedSheets', 1));
     expect(backend.reported.single, containsPair('status', 'FAILED'));
     expect(backend.reported.single['reason'], contains('HTTP 503'));
+  });
+
+  test('诊断记录按档案和队列隔离，重启仍可查看，读取失败不记录异常原文', () async {
+    await start();
+    Future<PrintJson> check(String name) async =>
+        await runtime.call('refreshPrinterStatus', [name]) as PrintJson;
+    Future<List<PrintJson>> events() async =>
+        await runtime.call('printerDiagnosticEvents', ['A', profile])
+            as List<PrintJson>;
+    device.states['A'] = 'PaperJam';
+    final first = await check('A');
+    final again = await check('A');
+    expect(again['since'], first['since']);
+    expect(again['occurrences'], 2);
+    await check('B');
+    device.probeError = StateError('OpenPrinterW (Win32 5) private-file-path');
+    final failed = await check('A');
+    expect(failed['failure'], 'Win32 5');
+    expect(failed['lastReadAt'], again['lastReadAt']);
+    device.probeError = null;
+    device.states['A'] = 'Normal';
+    await check('A');
+    await expectLater(runtime.call('printerDiagnosticEvents', ['A', 'other']),
+        throwsStateError);
+    await clearRuntime();
+    runtime = create();
+    await start();
+    final stored = await events();
+    expect(stored.first['action'], '手动重检恢复');
+    expect(stored.every((row) => row['printer'] == 'A'), isTrue);
+    expect(stored.toString(), contains('Win32 5'));
+    expect(stored.toString(), isNot(contains('private-file-path')));
+    await clearRuntime();
+    const other = '00000000-0000-4000-8000-000000000002';
+    await config.writeAsString((await config.readAsString()).replaceAll(profile, other));
+    runtime = create();
+    await runtime.start(
+      {other: token},
+      {'token': 'staff-token', 'scenicId': '1'},
+    );
+    expect(await runtime.call('printerDiagnosticEvents', ['A', other]), isEmpty);
+    expect(device.submitted, isEmpty);
+  });
+
+  test('自动派单只展示故障原因，恢复时逐台清除提示', () async {
+    await start();
+    device.states['A'] = 'Error';
+    device.states['B'] = 'PaperOut';
+    await runtime.call('autoPrint', [true]);
+    await waitFor(() => (state()['printerErrors'] as Map).length == 2);
+    expect(state()['printerErrors'], {'A': '故障', 'B': '缺纸'});
+    await runtime.call('autoPrint', [false]);
+    device.states['A'] = 'Normal';
+    await runtime.call('refreshPrinterStatus', ['A']);
+    expect(state()['printerErrors'], {'B': '缺纸'});
+    expect(device.submitted, isEmpty);
+  });
+
+  test('系统队列只返回当前档案匹配的作业，不传文档名或触发派单', () async {
+    await start();
+    Future<List> queue(String printer) async {
+      final value = await runtime.call('readSystemPrintQueue', [printer, profile]) as PrintJson;
+      return value['jobs'] as List;
+    }
+    device.jobs['A'] = {'id': 12, 'status': 'Paused', 'documentName': 'private.jpg'};
+    final foreign = (await queue('A')).single as PrintJson;
+    expect(foreign, containsPair('status', '已暂停'));
+    expect(foreign.containsKey('order'), isFalse);
+    expect(foreign.toString(), isNot(contains('private.jpg')));
+    expect(await queue('B'), isEmpty);
+    await expectLater(queue('unknown'), throwsStateError);
+    await expectLater(runtime.call('readSystemPrintQueue', ['A', 'wrong']), throwsStateError);
+    expect(device.submitted, isEmpty);
+    device.jobs.clear();
+    device.blocking['A'] = Completer<void>();
+    await runtime.call('refreshJobs', []);
+    final printing = runtime.call('printJobs', [['1']]);
+    await waitFor(() => device.jobs['A'] != null);
+    try {
+      final job = device.jobs['A']!;
+      job['status'] = 'Printing';
+      final own = (await queue('A')).single as PrintJson;
+      expect(own, containsPair('order', '1'));
+      expect(own, containsPair('sheet', 1));
+      expect(own.containsKey('documentName'), isFalse);
+      device.jobs['B'] = {...job};
+      expect((await queue('B')).single, isNot(contains('order')));
+      job['status'] = 'Complete';
+      expect(await queue('A'), isEmpty);
+    } finally {
+      device.jobs['A']!['status'] = 'Complete';
+      device.blocking['A']!.complete();
+      await printing;
+    }
   });
 
   test('双设备同时工作，已报告进度和本机取片位置可读', () async {

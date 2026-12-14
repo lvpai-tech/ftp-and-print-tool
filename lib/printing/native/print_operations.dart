@@ -573,6 +573,109 @@ extension _PrintOperations on NativePrintRuntime {
     return snapshot();
   }
 
+  // Viewing the OS queue must not wake dispatch or change the recovery state.
+  Future<PrintJson> _readSystemPrintQueue(
+    String printer,
+    Object? profile,
+  ) async {
+    final config = _config;
+    final device = _devices.where((d) => d['printer'] == printer).firstOrNull;
+    if (device == null ||
+        profile == null ||
+        profile != _profile?['id'] ||
+        config['printerStatusAvailable'] != true ||
+        _draining) {
+      throw StateError('当前打印档案无法读取该队列');
+    }
+    final clock = Stopwatch()..start();
+    final raw = await devices.probe(config, printer);
+    if (_locked || _closed || _draining || _config != config) {
+      throw StateError('打印配置已变更，请重新打开队列');
+    }
+    final jobs = NativePrintDevices.jobs(raw);
+    // Only correlate against this profile's persisted per-sheet submission.
+    // The spooler can reuse job IDs. Never expose document names to the UI.
+    final matches = <String, List<PrintJson>>{};
+    for (final record in _store!.records.values) {
+      final sheets = _sheets(record);
+      for (final (index, sheet) in sheets.indexed) {
+        final name = sheet['documentName'];
+        if (sheet['printer'] != printer || name is! String || name.isEmpty) {
+          continue;
+        }
+        (matches[name] ??= []).add({
+          'spoolId': sheet['spoolId'],
+          'order': record['id'],
+          'sheet': index + 1,
+          'total': sheets.length,
+        });
+      }
+    }
+    final nameCounts = <String, int>{};
+    for (final job in jobs) {
+      if (job['documentName'] case final String name) {
+        nameCounts[name] = (nameCounts[name] ?? 0) + 1;
+      }
+    }
+    final queue = <PrintJson>[];
+    for (final job in jobs) {
+      final flags = NativePrintDevices.flags(job['status']);
+      final active = flags.any(NativePrintDevices.inProgress.contains);
+      if (!active &&
+          !flags.any(NativePrintDevices.jobFaults.containsKey) &&
+          (flags.any(NativePrintDevices.done.contains) ||
+              flags.contains('Transferred'))) {
+        continue;
+      }
+      if (flags.contains('Deleted') && !active) continue;
+      final name = job['documentName'];
+      final candidates = matches[name];
+      final match = candidates?.length == 1 && nameCounts[name] == 1
+          ? candidates!.single
+          : null;
+      final faults = flags
+          .map((f) => NativePrintDevices.jobFaults[f])
+          .whereType<String>();
+      final status = switch (flags) {
+        _ when flags.contains('Deleting') => '正在删除',
+        _ when faults.isNotEmpty => faults.join('、'),
+        _ when flags.contains('Printing') => '打印中',
+        _ when flags.contains('Processing') => '处理中',
+        _ when flags.contains('Spooling') => '正在送入队列',
+        _ when flags.isEmpty || flags.contains('Pending') => '等待中',
+        _ => '状态未知',
+      };
+      queue.add({
+        'id': job['id'] as int,
+        'status': status,
+        'issue': faults.isNotEmpty,
+        if (job['submittedAt'] case final String time
+            when DateTime.tryParse(time) != null)
+          'submittedAt': time,
+        if (match != null &&
+            (match['spoolId'] == null || match['spoolId'] == job['id'])) ...{
+          'order': match['order'],
+          'sheet': match['sheet'],
+          'total': match['total'],
+        },
+      });
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return {
+      'printer': printer,
+      'location': device['location'],
+      'autoPrint': device['autoPrint'],
+      ...NativePrintDevices.describe(raw),
+      'checkedAt': now,
+      'lastReadAt': now,
+      'elapsedMs': clock.elapsedMilliseconds,
+      'driver': raw['driver'],
+      'portType': raw['portType'],
+      'reportedFlags': raw['printerStatus'],
+      'jobs': queue,
+    };
+  }
+
   Future<PrintJson> _probe(String printer, {bool manual = false}) {
     if (!_devices.any((device) => device['printer'] == printer) ||
         _config['printerStatusAvailable'] != true) {
@@ -585,20 +688,51 @@ extension _PrintOperations on NativePrintRuntime {
     final future =
         (() async {
           PrintJson? raw;
+          String? failure;
           try {
             raw = await devices.probe(config, printer);
-          } catch (_) {}
+          } catch (error) {
+            // Never store exception text: it may include paths, credentials or command output.
+            final code = RegExp(r'\(Win32 (\d{1,10})\)').firstMatch('$error');
+            failure = switch (error) {
+              _ when code != null => 'Win32 ${code[1]}',
+              TimeoutException() => 'Timeout',
+              OSError() => 'OS ${error.errorCode}',
+              FileSystemException(osError: final os?) => 'OS ${os.errorCode}',
+              StateError() when error.message.contains('超时') => 'Timeout',
+              FormatException() => 'InvalidResponse',
+              _ => 'ReadFailed',
+            };
+          }
           if (_config != config || _closed || _locked) {
             throw StateError('打印配置已变更，请重新检测');
           }
           final before = _printerStates[printer];
           final description = NativePrintDevices.describe(raw);
           final now = DateTime.now().millisecondsSinceEpoch;
+          final changed =
+              before?['status'] != description['status'] ||
+              before?['reasonCode'] != description['reasonCode'] ||
+              before?['failure'] != failure ||
+              before?['reason'] != description['reason'];
+          final issue = const {
+            'offline',
+            'fault',
+            'unavailable',
+          }.contains(description['status']);
+          final device = _devices.firstWhere((d) => d['printer'] == printer);
           final reading = {
             'printer': printer,
-            'location': _devices.firstWhere(
-              (device) => device['printer'] == printer,
-            )['location'],
+            'autoPrint': device['autoPrint'],
+            'failure': ?failure,
+            if (issue) ...{
+              'since': changed ? now : before?['since'] ?? now,
+              'occurrences': changed
+                  ? 1
+                  : (before?['occurrences'] as int? ?? 0) + 1,
+            },
+            'eventAt': changed || manual ? now : before?['eventAt'],
+            'location': device['location'],
             'profileId': _profile?['id'],
             ...description,
             'checkedAt': now,
@@ -609,11 +743,33 @@ extension _PrintOperations on NativePrintRuntime {
             'portType': raw?['portType'] ?? before?['portType'],
           };
           _printerStates[printer] = reading;
-          final changed =
-              before?['status'] != reading['status'] ||
-              before?['reasonCode'] != reading['reasonCode'];
+          if (_printerErrors[printer]?.device == true) {
+            if (reading['status'] == 'ready') {
+              _printerErrors.remove(printer);
+            } else {
+              _printerErrors[printer] = (
+                message: description['reason'] as String,
+                device: true,
+              );
+            }
+          }
           if (changed || manual) {
-            await _writeDiagnostic(reading, manual ? '手动重检' : '状态变化');
+            final recovered =
+                before?['since'] != null && reading['status'] == 'ready';
+            await _writeDiagnostic(
+              {
+                ...reading,
+                if (changed && before?['since'] != null) ...{
+                  'previousSince': before!['since'],
+                  'previousCount': before['occurrences'],
+                },
+              },
+              recovered
+                  ? (manual ? '手动重检恢复' : '恢复就绪')
+                  : manual
+                  ? '手动重检'
+                  : '状态变化',
+            );
           }
           if (_auto &&
               reading['status'] == 'ready' &&
@@ -650,6 +806,10 @@ extension _PrintOperations on NativePrintRuntime {
             .toList()
           ..sort((a, b) => a.path.compareTo(b.path)));
 
+  String get _diagnosticScope => sha256
+      .convert(utf8.encode(jsonEncode([api.base, _profile?['id']])))
+      .toString();
+
   Future<void> _writeDiagnostic(PrintJson reading, String action) async {
     try {
       final now = DateTime.now().toUtc();
@@ -665,7 +825,10 @@ extension _PrintOperations on NativePrintRuntime {
             'at': now.toIso8601String(),
             'action': action,
             'adapter': 'Dart',
-            for (final key in ['printer', 'status', 'reasonCode', 'reportedFlags', 'driver', 'portType']) key: '${reading[key] ?? ''}'.replaceAll(RegExp(r'[\x00-\x1f\x7f]'), ' ').split('').take(160).join(),
+            'scope': _diagnosticScope,
+            for (final key in ['since', 'occurrences', 'previousSince', 'previousCount'])
+              if (reading[key] is int) key: reading[key],
+            for (final key in ['printer', 'status', 'reasonCode', 'failure', 'reason', 'reportedFlags', 'driver', 'portType']) key: '${reading[key] ?? ''}'.replaceAll(RegExp(r'[\x00-\x1f\x7f]'), ' ').split('').take(160).join(),
             'elapsedMs': reading['elapsedMs'],
           })}\n';
       final size = utf8.encode(line).length;
@@ -703,9 +866,19 @@ extension _PrintOperations on NativePrintRuntime {
     String format(PrintJson row) =>
         '${row['at'] ?? ''} 打印机「${row['printer']}」${row['action'] ?? '当前状态'}：${row['status']} ${row['reportedFlags'] ?? ''}';
     lines.addAll(_printerStates.values.map(format));
-    final names = _devices.map((row) => row['printer']).toSet();
+    final names = _devices.map((row) => row['printer'] as String).toSet();
+    try {
+      lines.addAll(_diagnosticEvents(names).reversed.map(format));
+    } catch (_) {
+      lines.add('历史诊断读取失败');
+    }
+    return lines.join('\n');
+  }
+
+  List<PrintJson> _diagnosticEvents(Set<String> names) {
     final cutoff = DateTime.now().subtract(const Duration(days: 7));
-    final recent = <String>[];
+    final scope = _diagnosticScope;
+    final recent = <PrintJson>[];
     try {
       for (final file in _diagnosticFiles().reversed) {
         for (final line in file.readAsLinesSync().reversed.where(
@@ -714,9 +887,10 @@ extension _PrintOperations on NativePrintRuntime {
           try {
             final row = jsonDecode(line);
             if (row is PrintJson &&
+                row['scope'] == scope &&
                 names.contains(row['printer']) &&
                 (DateTime.tryParse('${row['at']}')?.isAfter(cutoff) ?? false)) {
-              recent.add(format(row));
+              recent.add(row);
             }
           } on FormatException {
             continue;
@@ -725,9 +899,9 @@ extension _PrintOperations on NativePrintRuntime {
         }
         if (recent.length >= 100) break;
       }
-    } catch (_) {
-      lines.add('历史诊断读取失败');
+    } on FileSystemException {
+      throw StateError('历史诊断读取失败');
     }
-    return [...lines, ...recent.reversed].join('\n');
+    return recent;
   }
 }

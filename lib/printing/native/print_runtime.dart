@@ -6,6 +6,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../../workstation_result_error.dart';
@@ -61,7 +62,7 @@ class NativePrintRuntime {
   final _reservedPrinters = <String>{};
   final _printing = <String, PrintJson>{};
   final _selectedPrints = <String, _SelectedPrintRun>{};
-  final _printerErrors = <String, String>{};
+  final _printerErrors = <String, ({String message, bool device})>{};
   final _printerStates = <String, PrintJson>{};
   final _probing = <String, Future<PrintJson>>{};
   _TrialPrintImage? _trialImage;
@@ -275,7 +276,13 @@ class NativePrintRuntime {
         'activePrintJobs': active,
         'activePrintJob': active.firstOrNull,
         'occupiedPrinters': {..._printing.keys, ..._reservedPrinters}.toList(),
-        'printerErrors': {..._printerErrors},
+        'printerErrors': _printerErrors.map(
+          (key, error) => MapEntry(key, error.message),
+        ),
+        'unreadyPrinters': [
+          for (final entry in _printerErrors.entries)
+            if (entry.value.device) entry.key,
+        ],
         'printerStates': [
           for (final device in _devices)
             _printerStates[device['printer']] ??
@@ -430,26 +437,20 @@ class NativePrintRuntime {
       case 'refreshJobs':
         await _refresh();
         return snapshot();
-      case 'retryGenerationImage':
+      case 'regenerateImage':
         final receiptId = printId(first);
         final taskId = printId(args.elementAtOrNull(1));
-        await _json('/generating/$receiptId/images/$taskId/retry', post: true);
+        final version = args.elementAtOrNull(2);
+        if (version is! String ||
+            !RegExp(r'^[0-9a-f]{64}$').hasMatch(version)) {
+          throw StateError('重试版本无效，请刷新生成进度');
+        }
+        await _json(
+          '/generating/$receiptId/images/$taskId/regenerate?retryVersion=$version',
+          post: true,
+        );
         await _refresh();
         return snapshot();
-      case 'checkGenerationImage':
-      case 'latestGenerationCheck':
-        final receiptId = printId(first);
-        final taskId = printId(args.elementAtOrNull(1));
-        final submitting = method == 'checkGenerationImage';
-        final requestId = args.elementAtOrNull(2);
-        final query = submitting && requestId is String
-            ? '?requestId=${Uri.encodeQueryComponent(requestId)}'
-            : '';
-        return _json(
-          '/generating/$receiptId/images/$taskId/check$query',
-          post: submitting,
-          seconds: 10,
-        );
       case 'autoPrint':
         _setAuto(first == true);
         return snapshot();
@@ -477,6 +478,15 @@ class NativePrintRuntime {
         return _switchTrialPrinter(first as String, args[1] as String);
       case 'refreshPrinterStatus':
         return _probe(first as String, manual: true);
+      case 'readSystemPrintQueue':
+        return _readSystemPrintQueue(first as String, args.elementAtOrNull(1));
+      case 'printerDiagnosticEvents':
+        final printer = first as String;
+        if (args.elementAtOrNull(1) != _profile?['id'] ||
+            !_devices.any((d) => d['printer'] == printer)) {
+          throw StateError('打印档案或设备已变更');
+        }
+        return _diagnosticEvents({printer});
       case 'readPrinterDiagnostics':
         return _diagnostics();
       case 'prepareTrialPrintItem':

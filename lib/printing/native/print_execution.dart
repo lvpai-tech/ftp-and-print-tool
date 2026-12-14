@@ -98,7 +98,17 @@ extension _PrintExecution on NativePrintRuntime {
       if (idle) throw StateError('自动派单需要可用的打印机状态检查');
       return null;
     }
-    final status = await devices.probe(config, printer);
+    final PrintJson status;
+    try {
+      status = await devices.probe(config, printer);
+    } catch (_) {
+      if (!idle) rethrow;
+      throw _PrintNotReady(
+        '无法读取系统队列状态',
+        faults: const ['无法读取系统队列状态'],
+        canSwitch: false,
+      );
+    }
     final faults = NativePrintDevices.deviceFaults(
       status,
       ignorePaper: ignorePaper,
@@ -118,13 +128,17 @@ extension _PrintExecution on NativePrintRuntime {
       final flags = NativePrintDevices.flags(status['printerStatus']);
       throw _PrintNotReady(
         '打印机未就绪：$printer（${faults.join('、')}）',
-        offline: flags.contains('Offline'),
+        faults: faults,
         canSwitch: flags.any(
           const {'Offline', 'Paused', 'RejectingJobs'}.contains,
         ),
       );
     }
     final info = NativePrintDevices.describe(status);
+    if (idle && info['status'] == 'unavailable') {
+      final reason = info['reason'] as String;
+      throw _PrintNotReady(reason, faults: [reason], canSwitch: false);
+    }
     if (info['status'] == 'unavailable' ||
         (idle && info['status'] != 'ready')) {
       throw StateError('打印机 $printer：${info['reason']}');
@@ -1328,7 +1342,10 @@ extension _PrintExecution on NativePrintRuntime {
                     token: token,
                     body: {'scenicIds': _profile!['scenicIds']},
                   );
-                  if (response == null) break;
+                  if (response == null) {
+                    _printerErrors.remove(printer);
+                    break;
+                  }
                   job = printObject(response, '自动领单响应不完整');
                   _validateClaim(job, printId(job['id']));
                   _assertStorage([printId(job['id'])]);
@@ -1348,13 +1365,20 @@ extension _PrintExecution on NativePrintRuntime {
                 }
               }
             } catch (error) {
-              _printerErrors[printer] = '$error';
+              _printerErrors[printer] = (
+                message: error is _PrintNotReady
+                    ? error.faults.join('、')
+                    : error is StateError
+                    ? error.message
+                    : '$error',
+                device: error is _PrintNotReady,
+              );
               _log('自动派单 $printer：$error', 'warn');
               if (error is WorkstationResultError &&
                   const {401, 40101, 40102}.contains(error.resultCode)) {
                 _setAuto(false);
               }
-              if (error is _PrintNotReady && error.offline) {
+              if (error is _PrintNotReady && active()) {
                 _track(_probe(printer));
               }
             }
@@ -1409,10 +1433,10 @@ class _SelectedPrintCancelled implements Exception {
 class _PrintNotReady extends StateError {
   _PrintNotReady(
     super.message, {
-    required this.offline,
+    required this.faults,
     required this.canSwitch,
   });
-  final bool offline;
+  final List<String> faults;
   final bool canSwitch;
 }
 

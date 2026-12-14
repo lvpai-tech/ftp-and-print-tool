@@ -11,9 +11,7 @@ import '../ui/update_button.dart';
 import '../ui/workstation_form_dialog.dart';
 import '../ui/workstation_selectable_text.dart';
 import '../workstation_session.dart';
-import '../workstation_result_error.dart';
 import '../workstation_time.dart';
-import 'native/print_store.dart';
 import 'print_bridge.dart';
 import 'ui/date_time_range_field.dart';
 import 'ui/design.dart';
@@ -31,19 +29,6 @@ const _generatingFilter = 'GENERATING';
 
 String _formatQueueTime(DateTime time) =>
     formatWallClock(shanghaiWallClock(time)).substring(0, 16);
-
-class _GenerationCheckFeedback {
-  _GenerationCheckFeedback(this.label, this.cardTail);
-
-  final String label;
-  final String cardTail;
-  final requestId = printUuid();
-  final submittedAt = DateTime.now();
-  bool submitting = true;
-  bool watching = true;
-  String? message;
-  Json? result;
-}
 
 class Workstation extends StatefulWidget {
   const Workstation({
@@ -80,13 +65,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   final selected = <String>{};
   bool _monitoringPrinters = false;
   DateTimeRange? dates;
-  final _generationChecks = <(String, String), _GenerationCheckFeedback>{};
-  Timer? _generationCheckTimer;
   Timer? _printReconnectTimer;
   int _printReconnectAttempts = 0;
   int _queuePage = 1;
-  bool _readingGenerationChecks = false;
-  (String, bool)? _generationNotice;
   bool _wasConnected = false;
   @override
   void initState() {
@@ -111,7 +92,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         unawaited(oldWidget.bridge.setPrinterMonitoring(false));
       }
       _monitoringPrinters = false;
-      _clearGenerationFeedback();
       bridge.addListener(changed);
     }
     _syncPrinterMonitoring();
@@ -127,7 +107,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   void dispose() {
     bridge.removeListener(changed);
     WidgetsBinding.instance.removeObserver(this);
-    _generationCheckTimer?.cancel();
     _printReconnectTimer?.cancel();
     if (_monitoringPrinters) unawaited(bridge.setPrinterMonitoring(false));
     super.dispose();
@@ -307,119 +286,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     unawaited(bridge.setPrinterMonitoring(visible));
   }
 
-  void _clearGenerationFeedback() {
-    _generationChecks.clear();
-    _generationNotice = null;
-    _generationCheckTimer?.cancel();
-    _generationCheckTimer = null;
-  }
-
-  Future<void> _checkGenerationImage(
-    String receiptId,
-    String taskId,
-    String label,
-    String cardTail,
-  ) async {
-    final key = (receiptId, taskId);
-    if (_generationChecks[key]?.submitting == true) return;
-    final feedback = _GenerationCheckFeedback(label, cardTail);
-    setState(() => _generationChecks[key] = feedback);
-    try {
-      await bridge.call('checkGenerationImage', [
-        receiptId,
-        taskId,
-        feedback.requestId,
-      ]);
-      feedback.message = '已提交核对 · 等待查询';
-    } on WorkstationResultError catch (error) {
-      feedback.message = error.resultCode < 50000
-          ? '核对未提交 · ${appErrorMessage(error)}'
-          : '提交结果待确认 · 正在查询';
-      feedback.watching = error.resultCode >= 50000;
-    } catch (_) {
-      feedback.message = '提交结果待确认 · 正在查询';
-    } finally {
-      feedback.submitting = false;
-    }
-    if (!mounted || _generationChecks[key] != feedback) return;
-    setState(() {});
-    if (feedback.watching) {
-      _generationCheckTimer ??= Timer.periodic(
-        const Duration(seconds: 3),
-        (_) => unawaited(_refreshGenerationChecks()),
-      );
-      await _refreshGenerationChecks();
-    }
-  }
-
-  Future<void> _refreshGenerationChecks() async {
-    if (_readingGenerationChecks || !widget.visible || !bridge.connected) {
-      return;
-    }
-    _readingGenerationChecks = true;
-    final pending = _generationChecks.entries
-        .where((entry) => entry.value.watching && !entry.value.submitting)
-        .toList();
-    try {
-      await Future.wait(
-        pending.map((entry) async {
-          final (receiptId, taskId) = entry.key;
-          final feedback = entry.value;
-          Json? result;
-          try {
-            final response = await bridge.call('latestGenerationCheck', [
-              receiptId,
-              taskId,
-            ]);
-            if (response is Json &&
-                response['requestId'] == feedback.requestId) {
-              result = response;
-            }
-          } catch (_) {
-            // 读失败时保留最后一次已确认反馈，等下一轮自动刷新。
-          }
-          if (!mounted || _generationChecks[entry.key] != feedback) return;
-          setState(() {
-            if (result != null) {
-              feedback.result = result;
-              feedback.message = null;
-              if (result['outcome'] == 'ARCHIVED') {
-                final ready = result['readyForPrint'] == true;
-                final title = feedback.cardTail.isEmpty
-                    ? '小票 #$receiptId'
-                    : '取片卡 ${feedback.cardTail}';
-                if (_generationNotice?.$2 != true || ready) {
-                  _generationNotice = (
-                    ready ? '$title 已转入待打印' : '$title · ${feedback.label}已归档',
-                    ready,
-                  );
-                }
-                if (ready) feedback.watching = false;
-              } else if (result['outcome'] != null &&
-                  result['outcome'] != 'IN_PROGRESS') {
-                feedback.watching = false;
-              }
-            }
-            final waited = DateTime.now().difference(feedback.submittedAt);
-            if (feedback.result == null &&
-                waited >= const Duration(seconds: 30)) {
-              feedback.message = '暂未读回核对状态，请刷新后再核对';
-              feedback.watching = false;
-            } else if (waited >= const Duration(minutes: 5)) {
-              feedback.watching = false;
-            }
-          });
-        }),
-      );
-    } finally {
-      _readingGenerationChecks = false;
-      if (!_generationChecks.values.any((feedback) => feedback.watching)) {
-        _generationCheckTimer?.cancel();
-        _generationCheckTimer = null;
-      }
-    }
-  }
-
   Future<bool> perform(String method, [List<dynamic> args = const []]) async {
     try {
       final result = await bridge.run(method, args);
@@ -503,7 +369,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     }
     setState(() {
       if (switched) {
-        _clearGenerationFeedback();
         selected.clear();
         _viewingBatches = false;
       }
@@ -581,7 +446,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       if ((page == 0 && bridge.configured) || page != 0) header(),
-      if (page == 0 && bridge.canSend) PrinterStatusStrip(bridge: bridge),
       if (page == 0 && !bridge.canSend) _serviceStatus(),
       if (bridge.busy && !bridge.backgroundPrinting)
         const LinearProgressIndicator(minHeight: 2),
@@ -688,6 +552,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 ),
               ),
               actions: [
+                if (putControlsInHeader && bridge.canSend)
+                  PrinterQueueButton(bridge: bridge),
                 if (putControlsInHeader && bridge.canSend && bridge.configured)
                   _autoPrintControl(),
                 if (putControlsInHeader) _printSettingsButton(),
@@ -807,6 +673,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               spacing: 10,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                if (bridge.canSend) PrinterQueueButton(bridge: bridge),
                 if (bridge.canSend && bridge.configured) _autoPrintControl(),
                 _printSettingsButton(),
               ],
@@ -840,7 +707,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               ),
             ),
           if (!putControlsInHeader) const SizedBox(height: 8),
-          if (bridge.canSend) PrinterStatusStrip(bridge: bridge),
           Expanded(child: jobsView(compact: true)),
         ],
       ),
@@ -857,39 +723,69 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
 
   Widget _autoPrintControl() {
     final enabled = bridge.state['autoPrint'] == true;
+    final canToggle =
+        bridge.configured &&
+        (!bridge.busy || enabled || bridge.backgroundPrinting);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        const SizedBox(width: 8),
         Text(
-          '自动打印 ${enabled ? '开启' : '关闭'}',
-          style: const TextStyle(color: WorkstationStyle.ink, fontSize: 13),
+          '自动打印',
+          style: TextStyle(
+            color: !canToggle
+                ? WorkstationStyle.muted
+                : enabled
+                ? WorkstationStyle.accent
+                : WorkstationStyle.ink,
+            fontSize: 14,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        Tooltip(
+          message: enabled ? '自动打印已开启' : '自动打印已关闭',
+          child: Semantics(
+            label: '自动打印',
+            child: Transform.scale(
+              scale: 0.76,
+              transformHitTests: false,
+              child: Switch(
+                value: enabled,
+                activeTrackColor: WorkstationStyle.accent,
+                inactiveTrackColor: const Color(0xff94a3b8),
+                activeThumbColor: Colors.white,
+                inactiveThumbColor: Colors.white,
+                trackOutlineWidth: const WidgetStatePropertyAll(0),
+                thumbIcon: WidgetStatePropertyAll(
+                  Icon(
+                    enabled ? Icons.check : Icons.remove,
+                    size: 17,
+                    color: enabled
+                        ? WorkstationStyle.accent
+                        : WorkstationStyle.muted,
+                  ),
+                ),
+                onChanged: canToggle
+                    ? (value) async {
+                        if (!value ||
+                            await confirm(
+                              '开启自动打印',
+                              '有新任务时会自动打印。请确认打印机和相纸已准备好。',
+                              '开启自动打印',
+                            )) {
+                          if (mounted) await perform('autoPrint', [value]);
+                        }
+                      }
+                    : null,
+              ),
+            ),
+          ),
         ),
         if (bridge.printing && !enabled && !bridge.backgroundPrinting)
           TextButton(
             onPressed: () => perform('autoPrint', [false]),
             child: const Text('当前单结束后停止'),
           ),
-        const SizedBox(width: 4),
-        Semantics(
-          label: '自动打印',
-          child: Switch(
-            value: enabled,
-            activeTrackColor: WorkstationStyle.accent,
-            onChanged: bridge.configured &&
-                    (!bridge.busy || enabled || bridge.backgroundPrinting)
-                ? (value) async {
-                    if (!value ||
-                        await confirm(
-                          '开启自动打印',
-                          '有新任务时会自动打印。请确认打印机和相纸已准备好。',
-                          '开启自动打印',
-                        )) {
-                      if (mounted) await perform('autoPrint', [value]);
-                    }
-                  }
-                : null,
-          ),
-        ),
       ],
     );
   }
@@ -923,6 +819,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             ),
           ],
         ),
+        if (page == 0 && bridge.canSend) PrinterQueueButton(bridge: bridge),
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1040,23 +937,10 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                     ),
                   )
                 else ...[
-                  if (state['printerErrors'] case final Map errors
-                      when pending && errors.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                      child: Tooltip(
-                        message: errors.entries
-                            .map((entry) => '${entry.key} · ${entry.value}')
-                            .join('\n'),
-                        child: Text(
-                          errors.entries
-                              .map((entry) => '${entry.key} · ${entry.value}')
-                              .join('　'),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: WorkstationStyle.warn),
-                        ),
-                      ),
+                  if (pending && bridge.canSend)
+                    PrinterWarnings(
+                      bridge: bridge,
+                      errors: state['printerErrors'] as Map? ?? const {},
                     ),
                   if (pending && recoveryError.isNotEmpty)
                     Padding(
@@ -1196,24 +1080,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           spacing: 2,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            if (!_viewingBatches && filter == _generatingFilter)
-              if (_generationNotice case (final message, final ready))
-                if (ready)
-                  TextButton(
-                    onPressed: () {
-                      setState(() {
-                        _generationNotice = null;
-                        filter = 'UNPRINTED';
-                      });
-                      query();
-                    },
-                    child: Text('$message · 查看待打印'),
-                  )
-                else
-                  Semantics(
-                    liveRegion: true,
-                    child: Text(message, style: _jobMeta),
-                  ),
             if (!_viewingBatches) ...[
               JobCreatedRangeField(
                 value: dates,
@@ -1597,88 +1463,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     ),
   );
 
-  Widget _generationCheckControl(
-    String receiptId,
-    String taskId,
-    Json remote,
-    String cardTail,
-  ) {
-    final local = _generationChecks[(receiptId, taskId)];
-    final label = remote['label'] as String?;
-    if (label == null) return const SizedBox.shrink();
-    final localResult = local?.result;
-    final sameAttempt =
-        remote['requestId'] != null && remote['requestId'] == local?.requestId;
-    final current =
-        sameAttempt && (remote['checkedAt'] != null || localResult == null)
-        ? remote
-        : localResult ?? remote;
-    final outcome = current['outcome'];
-    final state = current['status'];
-    final checkedAt = DateTime.tryParse('${current['checkedAt'] ?? ''}');
-    final time = checkedAt == null
-        ? ''
-        : ' · ${_formatQueueTime(checkedAt).substring(11)}';
-    final message = local?.submitting == true
-        ? '正在提交核对…'
-        : local?.message ??
-              switch (outcome) {
-                'IN_PROGRESS' => '已找到原任务 · 核对时仍在处理',
-                'NOT_FOUND' => '暂未查到原任务$time',
-                'QUERY_TIMEOUT' => '查询原任务超时$time',
-                'UNCONFIRMED' => '结果仍待确认$time',
-                'ARCHIVED' => '已归档$time',
-                'FAILED' => '核对确认失败$time',
-                _ when state == 'RUNNING' =>
-                  current['querying'] == false ? '已提交核对 · 等待查询' : '正在核对原任务',
-                _ => null,
-              };
-    final canCheck =
-        state == 'READY' &&
-        local?.submitting != true &&
-        (local?.watching != true ||
-            (outcome != null && (sameAttempt || localResult != null)));
-    if (message == null && !canCheck) return const SizedBox.shrink();
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 40),
-      child: Wrap(
-        spacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          if (message != null)
-            Semantics(
-              liveRegion: true,
-              child: Wrap(
-                spacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (local?.submitting == true ||
-                      state == 'RUNNING' && current['querying'] == true)
-                    const SizedBox.square(
-                      dimension: 12,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                  Text('$label · $message', style: _jobMeta),
-                ],
-              ),
-            ),
-          if (canCheck)
-            OutlinedButton(
-              onPressed: !bridge.canSend || widget.session == null
-                  ? null
-                  : () => _checkGenerationImage(
-                      receiptId,
-                      taskId,
-                      label,
-                      cardTail,
-                    ),
-              child: Text('${outcome == null ? '核对原任务' : '再次核对'} · $label'),
-            ),
-        ],
-      ),
-    );
-  }
-
   Widget _generatingRow(Json receipt, {required bool table}) {
     final id = receipt['receiptId'] as String;
     final tail = (receipt['cardTail'] as String?)?.trim() ?? '';
@@ -1703,17 +1487,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final retries = progress is Map && progress['retries'] is List
         ? (progress['retries'] as List).whereType<Json>()
         : const <Json>[];
-    final checks = {
-      if (progress is Map && progress['checks'] is List)
-        for (final check in (progress['checks'] as List).whereType<Json>())
-          if (check['taskId'] is String) check['taskId'] as String: check,
-    };
-    for (final entry in _generationChecks.entries) {
-      final (receiptId, taskId) = entry.key;
-      if (receiptId == id) {
-        checks.putIfAbsent(taskId, () => {'label': entry.value.label});
-      }
-    }
+    final canRetry = retries.any(
+      (r) => r['retryVersion'] is String && r['status'] != 'RUNNING',
+    );
     final (generationStatus, progressLabel, issues) = switch (progress) {
       {
         'status': final String state,
@@ -1735,7 +1511,13 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       null => (_generatingFilter, '当前服务未提供生成进度', const <String>[]),
       _ => ('UNKNOWN', '生成进度数据待核对', const <String>[]),
     };
-    final status = StatusBadge(status: generationStatus);
+    final status = StatusBadge(
+      status: canRetry
+          ? 'RETRY_AVAILABLE'
+          : generationStatus == 'UNKNOWN'
+          ? 'FAILED'
+          : generationStatus,
+    );
     final submittedLabel = Text(time, style: _jobMeta);
     final originalCount = receipt['originalPhotoCount'] as int?;
     final estimatedTotal = receipt['estimatedTotalSheets'] as int?;
@@ -1765,8 +1547,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         ),
         for (final issue in issues)
           Text(issue, style: _jobMeta.copyWith(color: WorkstationStyle.warn)),
-        for (final entry in checks.entries)
-          _generationCheckControl(id, entry.key, entry.value, tail),
+        if (canRetry) const Text('仅重试所选照片，供应商可能再次计费', style: _jobMeta),
+        if (generationStatus == 'UNKNOWN' && retries.isEmpty)
+          const Text('暂无可重试的照片，请刷新或联系管理员', style: _jobMeta),
         for (final retry in retries)
           if (retry case {
             'taskId': final String taskId,
@@ -1774,15 +1557,17 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             'status': final String state,
           })
             if (state == 'RUNNING')
-              Text('$label · 补生成处理中', style: _jobMeta)
-            else if (state == 'READY')
+              Text('$label · 重试中', style: _jobMeta)
+            else if (retry['retryVersion'] case final String version)
               OutlinedButton(
                 onPressed:
                     !bridge.canSend || bridge.busy || widget.session == null
                     ? null
-                    : () => perform('retryGenerationImage', [id, taskId]),
-                child: Text('补生成 · $label'),
-              ),
+                    : () => perform('regenerateImage', [id, taskId, version]),
+                child: Text('重试 · $label'),
+              )
+            else
+              Text('$label · 暂不可重试，请刷新', style: _jobMeta),
         if (estimatedTotal != null)
           Text(
             '预计 $estimatedTotal 张',
@@ -1835,6 +1620,10 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final reason = '${job['errorReason'] ?? ''}'.trim();
     final state = '${job['status']}';
     final printStage = job['printStage'] as String?;
+    final showProgress =
+        (state == 'PRINTING' || printStage != null) &&
+        total != null &&
+        total > 0;
     final summary = '${job['contentSummary'] ?? '内容未知'}';
     final locations = (job['pickupLocations'] as List? ?? const []).cast<Map>();
     final printer = '${job['printer'] ?? ''}'.trim();
@@ -1925,20 +1714,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             ),
           if (locations.isEmpty) Text('取片位置未记录', style: _jobMeta),
         ],
-        if (printStage != null && total != null && total > 0) ...[
-          Text('$completed / $total 张', style: _jobMeta),
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: SizedBox(
-              width: 104,
-              child: LinearProgressIndicator(
-                minHeight: 3,
-                value: (completed / total).clamp(0.0, 1.0),
-                semanticsLabel: '工单打印进度',
-              ),
-            ),
-          ),
-        ] else if (completed > 0)
+        if (!showProgress && completed > 0)
           Text(
             total != null && total > 0
                 ? '已完成 $completed / $total 张'
@@ -1957,13 +1733,54 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           ),
       ],
     );
-    final status = StatusBadge(
-      status: printStage ?? switch (state) {
-        'FAILED' when reason.startsWith('操作员取消本单') => 'CANCELLED',
-        'FAILED' when reason.contains('缺纸') => 'PAPER_OUT',
-        _ => state,
-      },
+    final badge = StatusBadge(
+      status:
+          printStage ??
+          switch (state) {
+            'FAILED' when reason.startsWith('操作员取消本单') => 'CANCELLED',
+            'FAILED' when reason.contains('缺纸') => 'PAPER_OUT',
+            _ => state,
+          },
     );
+    final status = showProgress
+        ? SizedBox(
+            width: 108,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 6,
+              children: [
+                badge,
+                LinearProgressIndicator(
+                  minHeight: 5,
+                  borderRadius: BorderRadius.circular(3),
+                  color: WorkstationStyle.accent,
+                  backgroundColor: WorkstationStyle.line,
+                  value: (completed / total).clamp(0.0, 1.0),
+                  semanticsLabel: '工单打印进度',
+                ),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 6,
+                    children: [
+                      const Text('已完成', style: _jobMeta),
+                      Text(
+                        '$completed / $total 张',
+                        style: _jobMeta.copyWith(
+                          color: WorkstationStyle.accent,
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          )
+        : badge;
     final action = bridge.canSend
         ? _rowAction(job, id)
         : const SizedBox.shrink();
@@ -2022,20 +1839,34 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     );
   }
 
+  ButtonStyle _rowButtonStyle(Color color) => OutlinedButton.styleFrom(
+    foregroundColor: color,
+    side: const BorderSide(color: WorkstationStyle.line),
+    minimumSize: const Size(44, 44),
+    padding: const EdgeInsets.symmetric(horizontal: 12),
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.all(Radius.circular(8)),
+    ),
+  );
+
   Widget _rowAction(Json job, String id) {
     if (job['canCancel'] == true) {
       return OutlinedButton(
-        style: OutlinedButton.styleFrom(foregroundColor: WorkstationStyle.bad),
+        style: _rowButtonStyle(WorkstationStyle.bad),
         onPressed: () async {
           if (await confirm(
-            '取消本单',
-            '将停止工单 #$id 的后续送打，并尝试取消本单在系统队列里的作业。已送到打印机的照片可能继续出纸。',
-            '确认取消本单',
-          ) && mounted) {
+                '取消本单',
+                '将停止工单 #$id 的后续送打，并尝试取消本单在系统队列里的作业。已送到打印机的照片可能继续出纸。',
+                '确认取消本单',
+              ) &&
+              mounted) {
             await perform('cancelPrintJob', [id]);
           }
         },
-        child: const Text('取消本单'),
+        child: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('取消本单', maxLines: 1),
+        ),
       );
     }
     if (job['status'] == 'RECOVERY_REQUIRED') {
@@ -2054,15 +1885,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         mainAxisSize: MainAxisSize.min,
         children: [
           OutlinedButton(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: WorkstationStyle.accent,
-              side: const BorderSide(color: WorkstationStyle.line),
-              minimumSize: const Size(44, 44),
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              shape: const RoundedRectangleBorder(
-                borderRadius: BorderRadius.all(Radius.circular(8)),
-              ),
-            ),
+            style: _rowButtonStyle(WorkstationStyle.accent),
             onPressed: bridge.busy
                 ? null
                 : canResume
@@ -2194,18 +2017,29 @@ class StatusBadge extends StatelessWidget {
         WorkstationStyle.accentSoft,
       ),
       'PREPARING' => (
-        '准备打印', WorkstationStyle.accent, WorkstationStyle.accentSoft,
+        '准备打印',
+        WorkstationStyle.accent,
+        WorkstationStyle.accentSoft,
       ),
       'CANCELLING' => (
-        '正在取消', WorkstationStyle.warn, WorkstationStyle.warnSoft,
+        '正在取消',
+        WorkstationStyle.warn,
+        WorkstationStyle.warnSoft,
       ),
       'REPORTING' => (
-        '正在回写', WorkstationStyle.accent, WorkstationStyle.accentSoft,
+        '正在回写',
+        WorkstationStyle.accent,
+        WorkstationStyle.accentSoft,
       ),
       'CANCELLED' => ('已取消', WorkstationStyle.muted, WorkstationStyle.bg),
       'PRINTED' => ('已打印', WorkstationStyle.ok, WorkstationStyle.okSoft),
       'FAILED' => ('需处理', WorkstationStyle.warn, WorkstationStyle.warnSoft),
       'PAPER_OUT' => ('缺纸中断', WorkstationStyle.warn, WorkstationStyle.warnSoft),
+      'RETRY_AVAILABLE' => (
+        '可重试',
+        WorkstationStyle.warn,
+        WorkstationStyle.warnSoft,
+      ),
       'UNKNOWN' || 'RESULT_UNCONFIRMED' || 'RECOVERY_REQUIRED' => (
         '待核对',
         WorkstationStyle.warn,
