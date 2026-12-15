@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import '../../workstation_account.dart';
+import '../../workstation_time.dart';
 import 'layout.dart';
 
 enum PickupFormat {
@@ -68,7 +69,7 @@ class PickupExport {
   ) : batchNo = batch['batchNo'] as String,
       createdAt = batch['createdAt'] == null
           ? null
-          : DateTime.parse(batch['createdAt'] as String).toLocal(),
+          : parseBatchCreatedAt(batch['createdAt'] as String),
       quantity = batch['quantity'] as int,
       paper = batch['paper'] == null
           ? PickupPaper.legacy
@@ -83,7 +84,15 @@ class PickupExport {
   final String batchNo, status;
   final DateTime? createdAt;
 
-  String get timestamp => createdAt?.toString().substring(0, 19) ?? '时间未提供';
+  // 旧版批次由上海时区数据库生成，新版接口显式带偏移。
+  static DateTime parseBatchCreatedAt(String value) {
+    final hasZone = RegExp(r'(Z|[+-]\d{2}:?\d{2})$').hasMatch(value);
+    return DateTime.parse(hasZone ? value : '$value+08:00').toUtc();
+  }
+
+  String get timestamp => createdAt == null
+      ? '时间未提供'
+      : formatWallClock(shanghaiWallClock(createdAt!));
 
   static int newestFirst(PickupExport a, PickupExport b) {
     final byTime = (b.createdAt?.millisecondsSinceEpoch ?? 0).compareTo(

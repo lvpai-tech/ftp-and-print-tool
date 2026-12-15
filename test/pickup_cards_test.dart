@@ -342,6 +342,18 @@ void main() {
   });
 
   test('批次时间倒序，旧接口缺少时间时明确提示', () {
+    for (final value in [
+      '2026-12-13T16:30:00Z',
+      '2026-12-14T00:30:00+08:00',
+      '2026-12-14 00:30:00',
+    ]) {
+      final batch = PickupExport.fromJson({
+        ..._PickupAccount.batch,
+        'createdAt': value,
+      });
+      expect(batch.timestamp, '2026-12-14 00:30:00');
+      expect(batch.createdAt, DateTime.utc(2026, 12, 13, 16, 30));
+    }
     final older = PickupExport.fromJson({
       ..._PickupAccount.batch,
       'createdAt': '2026-12-14 09:08:07',
