@@ -463,6 +463,7 @@ extension _PrintExecution on NativePrintRuntime {
       'cardTail': record['cardTail'],
       'createdAt': record['createdAt'],
       'status': 'RECOVERY_REQUIRED',
+      'attempt': record['attempt'],
       'totalSheets': _sheets(record).length,
       'completedSheets': _completed(record),
       'printer': last?['printer'] ?? record['assignedPrinter'],
@@ -499,6 +500,38 @@ extension _PrintExecution on NativePrintRuntime {
           },
       ],
     };
+  }
+
+  Future<void> _confirmInterrupted(Map attempts) async {
+    if (attempts.isEmpty) throw StateError('请先勾选要操作的任务');
+    _assertStorage([]);
+    final store = _store!;
+    final token = _token;
+    _manual = true;
+    _emit();
+    var confirmed = 0;
+    try {
+      for (final entry in attempts.entries) {
+        final id = printId(entry.key);
+        final record = store.records[id];
+        if (_locked ||
+            _closed ||
+            record == null ||
+            entry.value is! int ||
+            record['attempt'] != entry.value) {
+          throw StateError('工单 #$id 已变化，请刷新后重试');
+        }
+        await _reconcile(store, record, token, markPrinted: true);
+        confirmed++;
+      }
+    } catch (error) {
+      throw StateError('待核对工单已标记 $confirmed 单，其余请刷新核对。$error');
+    } finally {
+      _manual = false;
+      _emit();
+      await _refresh(quiet: true);
+      _scheduleAuto();
+    }
   }
 
   Future<void> _recover(
@@ -632,6 +665,7 @@ extension _PrintExecution on NativePrintRuntime {
     PrintJson record,
     String token, {
     Map? checkedConflict,
+    bool markPrinted = false,
   }) async {
     final id = record['id'] as String;
     final job = printObject(
@@ -657,6 +691,18 @@ extension _PrintExecution on NativePrintRuntime {
     final sameAttempt = attempt == record['attempt'];
     final terminal = status == 'FAILED' || status == 'PRINTED';
     final result = record['result'] as PrintJson?;
+    if (markPrinted) {
+      if (!sameAttempt || status == 'QUEUED' || status == 'FAILED') {
+        throw StateError('工单 #$id 状态已变化，请刷新后重试');
+      }
+      if (status == 'PRINTED') {
+        if (job['completedSheets'] != _sheets(record).length) {
+          throw StateError('工单 #$id 服务端张数与本机不符');
+        }
+        await store.remove(id);
+        return null;
+      }
+    }
     if (sameAttempt && terminal && result != null) {
       final completed = job['completedSheets'];
       final total = _sheets(record).length;
@@ -696,7 +742,15 @@ extension _PrintExecution on NativePrintRuntime {
     if (!_matches(record, _expand(job, id))) {
       throw StateError('工单打印清单已变化，请联系运营核对');
     }
-    if (result != null) {
+    if (markPrinted) {
+      // 人工确认整单出齐，沿用下方的结果持久化与回写，不触碰系统队列。
+      record = {
+        ...record,
+        'sheets': [
+          for (final sheet in _sheets(record)) {...sheet, 'state': 'DONE'},
+        ],
+      };
+    } else if (result != null) {
       await _report(id, result, token, count: 1);
       await store.remove(id);
       return null;

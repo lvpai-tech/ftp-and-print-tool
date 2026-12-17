@@ -42,6 +42,8 @@ flutter:
     - windows/installer/update.ps1
     - windows/installer/pickup_driver.ps1
     - assets/branding/zhenji-brand.png
+    - assets/branding/wordmark.png
+    - assets/icons/
     - assets/branding/logo-zhen.svg
     - assets/printing/tray.ico
     - assets/printing/tray.png

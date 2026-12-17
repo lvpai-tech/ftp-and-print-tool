@@ -97,6 +97,7 @@ class NativePrintRuntime {
     'startSelectedPrintJob',
     'continueJobs',
     'recoverPrintJob',
+    'confirmInterrupted',
     'trialPrintItem',
     'markUnprinted',
     'confirmPrinted',
@@ -514,6 +515,9 @@ class NativePrintRuntime {
         return _startSelectedPrintJob(first as List, args.elementAtOrNull(1));
       case 'cancelPrintJob':
         _cancelSelectedPrintJob(printId(first));
+        return snapshot();
+      case 'confirmInterrupted':
+        await _confirmInterrupted(first as Map);
         return snapshot();
       case 'recoverPrintJob':
         await _recover(

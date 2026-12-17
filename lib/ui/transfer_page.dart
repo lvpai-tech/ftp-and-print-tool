@@ -478,6 +478,7 @@ class _TransferPageState extends State<TransferPage>
     final action = _uploadsOnly ? '本机上传' : '这台电脑上的监听';
     final confirmed = await showAppConfirm(
       context,
+      destructive: true,
       title: '从本机移除机位？',
       message:
           '移除「${_stationLabel(station)}」会停止$action。'
@@ -540,6 +541,39 @@ class _TransferPageState extends State<TransferPage>
     final api = _api;
     final active = stations.where((station) => station.running).length;
     final uploading = stations.where((station) => station.uploading).length;
+    Widget actions(StationUpload station) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        PopupMenuButton<String>(
+          tooltip: '机位操作',
+          icon: const WorkGlyph(WorkIcon.moreH),
+          enabled: !_removing.contains(station),
+          position: PopupMenuPosition.under,
+          onSelected: (action) {
+            switch (action) {
+              case 'updateKey':
+                unawaited(_configure(station));
+              case 'remove':
+                unawaited(_removeStation(station));
+            }
+          },
+          itemBuilder: (_) => [
+            PopupMenuItem(
+              value: 'updateKey',
+              enabled: !station.busy,
+              child: const Text('更新机位密钥'),
+            ),
+            const PopupMenuItem(value: 'remove', child: Text('从本机移除')),
+          ],
+        ),
+        const WorkGlyph(WorkIcon.chevR),
+      ],
+    );
+    Widget badge(StationUpload station) => StatusTag(
+      label: station.running ? '运行中' : '未运行',
+      color: station.running ? WorkstationStyle.ok : WorkstationStyle.muted,
+      soft: station.running ? WorkstationStyle.okSoft : WorkstationStyle.bg,
+    );
     return ListView(
       padding: const EdgeInsets.only(bottom: 8),
       children: [
@@ -550,14 +584,14 @@ class _TransferPageState extends State<TransferPage>
               '上传机位',
               style: TextStyle(
                 color: WorkstationStyle.ink,
-                fontSize: 24,
+                fontSize: 28,
                 fontWeight: FontWeight.w800,
               ),
             ),
             if (api != null)
               TextButton.icon(
                 onPressed: _refreshing ? null : _refreshStations,
-                icon: const Icon(Icons.refresh),
+                icon: const WorkGlyph(WorkIcon.refresh),
                 label: Text(_refreshing ? '正在刷新…' : '刷新机位'),
               ),
           ],
@@ -570,15 +604,47 @@ class _TransferPageState extends State<TransferPage>
               alignment: Alignment.centerLeft,
               child: TextButton(onPressed: _load, child: const Text('重试读取机位')),
             ),
-        ] else
+        ] else if (stations.isEmpty)
           Text(
-            stations.isEmpty
-                ? _uploadsOnly
-                      ? '本机还没有绑定机位。申请或绑定后可导入照片。'
-                      : '这台电脑还没有绑定机位。申请或绑定后可选择收图文件夹。'
-                : _uploadsOnly
-                ? '已绑定 ${stations.length} 个机位 · $uploading 个上传中'
-                : '已绑定 ${stations.length} 个机位 · $active 个监听中 · $uploading 个上传中',
+            _uploadsOnly
+                ? '本机还没有绑定机位。申请或绑定后可导入照片。'
+                : '这台电脑还没有绑定机位。申请或绑定后可选择收图文件夹。',
+          )
+        else
+          DefaultTextStyle.merge(
+            style: const TextStyle(fontSize: 15, color: WorkstationStyle.muted),
+            child: Wrap(
+              spacing: 18,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('已绑定 ${stations.length} 个机位'),
+                if (!_uploadsOnly)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 7,
+                    children: [
+                      Icon(
+                        Icons.circle,
+                        size: 9,
+                        color: active > 0
+                            ? WorkstationStyle.ok
+                            : WorkstationStyle.muted,
+                      ),
+                      Text('$active 个监听中'),
+                    ],
+                  ),
+                Text(
+                  '$uploading 个上传中',
+                  style: uploading > 0
+                      ? const TextStyle(
+                          color: WorkstationStyle.brandText,
+                          fontWeight: FontWeight.w600,
+                        )
+                      : null,
+                ),
+              ],
+            ),
           ),
         const SizedBox(height: 16),
         if (api != null && _error == null)
@@ -610,87 +676,191 @@ class _TransferPageState extends State<TransferPage>
               child: const Text('停止其他景区监听'),
             ),
           ),
-        for (final station in stations)
-          Padding(
-            key: ValueKey(station.profile.stationId),
-            padding: const EdgeInsets.only(top: 12),
-            child: Material(
-              color: WorkstationStyle.card,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(WorkstationStyle.radius),
-                side: const BorderSide(color: WorkstationStyle.line),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: ListTile(
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 6,
-                ),
-                title: Text(_stationLabel(station)),
-                subtitle: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+
+        if (stations.isNotEmpty)
+          LayoutBuilder(
+            builder: (context, bounds) {
+              if (_uploadsOnly ||
+                  bounds.maxWidth < 820 ||
+                  MediaQuery.textScalerOf(context).scale(14) > 17) {
+                return Column(
                   children: [
-                    const SizedBox(height: 4),
-                    StatusTag(
-                      label: station.running ? '运行中' : '未运行',
-                      color: station.running
-                          ? WorkstationStyle.ok
-                          : WorkstationStyle.muted,
-                      soft: station.running
-                          ? WorkstationStyle.okSoft
-                          : WorkstationStyle.bg,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      [
-                        if (station.profile.scenicName case final String name)
-                          name,
-                        if (_removing.contains(station))
-                          '正在移除…'
-                        else if (!const {'监听中', '已暂停'}.contains(station.status))
-                          station.status,
-                        '待传 ${station.pending} · 异常 ${station.failures}',
-                        if (station.latestIngested case final DateTime time)
-                          '最近入库 ${formatWallClock(shanghaiWallClock(time)).substring(0, 16)}',
-                      ].join('  ·  '),
-                    ),
-                  ],
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    PopupMenuButton<String>(
-                      tooltip: '机位操作',
-                      enabled: !_removing.contains(station),
-                      position: PopupMenuPosition.under,
-                      onSelected: (action) {
-                        switch (action) {
-                          case 'updateKey':
-                            unawaited(_configure(station));
-                          case 'remove':
-                            unawaited(_removeStation(station));
-                        }
-                      },
-                      itemBuilder: (_) => [
-                        PopupMenuItem(
-                          value: 'updateKey',
-                          enabled: !station.busy,
-                          child: const Text('更新机位密钥'),
+                    for (final station in stations)
+                      Padding(
+                        key: ValueKey(station.profile.stationId),
+                        padding: const EdgeInsets.only(top: 12),
+                        child: Material(
+                          color: WorkstationStyle.card,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(
+                              WorkstationStyle.radius,
+                            ),
+                            side: const BorderSide(
+                              color: WorkstationStyle.line,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: ListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 6,
+                            ),
+                            title: Text(_stationLabel(station)),
+                            subtitle: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const SizedBox(height: 4),
+                                badge(station),
+                                const SizedBox(height: 4),
+                                Text(
+                                  [
+                                    if (station.profile.scenicName
+                                        case final String name)
+                                      name,
+                                    if (_removing.contains(station))
+                                      '正在移除…'
+                                    else if (!const {
+                                      '监听中',
+                                      '已暂停',
+                                    }.contains(station.status))
+                                      station.status,
+                                    '待传 ${station.pending} · 异常 ${station.failures}',
+                                    if (station.latestIngested
+                                        case final DateTime time)
+                                      '最近入库 ${formatWallClock(shanghaiWallClock(time)).substring(0, 16)}',
+                                  ].join('  ·  '),
+                                ),
+                              ],
+                            ),
+                            trailing: actions(station),
+                            onTap: _removing.contains(station)
+                                ? null
+                                : () => _selectStation(station),
+                          ),
                         ),
-                        const PopupMenuItem(
-                          value: 'remove',
-                          child: Text('从本机移除'),
-                        ),
-                      ],
-                    ),
-                    const Icon(Icons.chevron_right),
+                      ),
                   ],
+                );
+              }
+              const columns = [32, 13, 10, 10, 21, 12];
+              return Padding(
+                padding: const EdgeInsets.only(top: 20),
+                child: Material(
+                  color: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: const BorderSide(color: WorkstationStyle.line),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    children: [
+                      const WorkTableRow(
+                        header: true,
+                        flex: columns,
+                        cells: [
+                          Text('机位'),
+                          Text('状态'),
+                          Text('待传'),
+                          Text('异常'),
+                          Text('最近入库'),
+                          Text('操作'),
+                        ],
+                      ),
+                      for (final station in stations)
+                        InkWell(
+                          key: ValueKey(station.profile.stationId),
+                          hoverColor: WorkstationStyle.accentSoft,
+                          focusColor: WorkstationStyle.accentSoft,
+                          onTap: _removing.contains(station)
+                              ? null
+                              : () => _selectStation(station),
+                          child: WorkTableRow(
+                            flex: columns,
+                            cells: [
+                              Row(
+                                spacing: 12,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      color: WorkstationStyle.accentSoft,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: const WorkGlyph(
+                                      WorkIcon.camera,
+                                      color: WorkstationStyle.accent,
+                                      size: 24,
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      spacing: 3,
+                                      children: [
+                                        Text(
+                                          _stationLabel(station),
+                                          style: const TextStyle(
+                                            fontSize: 18,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        if (station.profile.scenicName
+                                            case final String name)
+                                          Text(
+                                            name,
+                                            style: const TextStyle(
+                                              color: WorkstationStyle.muted,
+                                            ),
+                                          ),
+                                        if (_removing.contains(station))
+                                          const Text('正在移除…')
+                                        else if (!const {
+                                          '监听中',
+                                          '已暂停',
+                                        }.contains(station.status))
+                                          Text(station.status),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: badge(station),
+                              ),
+                              Text(
+                                '${station.pending}',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 20,
+                                ),
+                              ),
+                              Text(
+                                '${station.failures}',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 20,
+                                  color: station.failures > 0
+                                      ? WorkstationStyle.bad
+                                      : null,
+                                ),
+                              ),
+                              Text(switch (station.latestIngested) {
+                                final DateTime time => formatWallClock(
+                                  shanghaiWallClock(time),
+                                ).substring(0, 16),
+                                null => '—',
+                              }),
+                              actions(station),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
-                onTap: _removing.contains(station)
-                    ? null
-                    : () => _selectStation(station),
-              ),
-            ),
+              );
+            },
           ),
       ],
     );
@@ -724,7 +894,7 @@ class _TransferPageState extends State<TransferPage>
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       foregroundColor: WorkstationStyle.muted,
                     ),
-                    icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                    icon: const WorkGlyph(WorkIcon.back, size: 18),
                     label: const Text('返回机位列表'),
                   ),
                 ),
@@ -780,7 +950,7 @@ class _TransferPageState extends State<TransferPage>
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    backgroundColor: Colors.transparent,
+    backgroundColor: widget.embedded ? Colors.transparent : WorkstationStyle.bg,
     appBar: widget.embedded
         ? null
         : AppBar(
@@ -792,9 +962,7 @@ class _TransferPageState extends State<TransferPage>
       child: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: _selected == null ? 1120 : 1320,
-          ),
+          constraints: const BoxConstraints(maxWidth: 1152),
           child: Padding(
             padding: EdgeInsets.fromLTRB(
               16,

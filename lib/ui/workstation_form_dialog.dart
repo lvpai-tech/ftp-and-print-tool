@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'design.dart';
+
 class WorkstationFormDialog extends StatelessWidget {
   const WorkstationFormDialog({
     super.key,
@@ -24,9 +26,7 @@ class WorkstationFormDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final buttonShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(6),
-    );
+    const buttonShape = WorkstationStyle.controlShape;
     const buttonPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 8);
 
     return Dialog(
@@ -36,7 +36,7 @@ class WorkstationFormDialog extends StatelessWidget {
       shadowColor: colors.shadow.withValues(alpha: 0.24),
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       constraints: BoxConstraints.tightFor(width: width),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       clipBehavior: Clip.antiAlias,
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -56,8 +56,9 @@ class WorkstationFormDialog extends StatelessWidget {
                     header: true,
                     child: Text(
                       title,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
@@ -67,7 +68,7 @@ class WorkstationFormDialog extends StatelessWidget {
                   onPressed: canClose
                       ? () => Navigator.of(context).maybePop()
                       : null,
-                  icon: const Icon(Icons.close_rounded, size: 20),
+                  icon: const WorkGlyph(WorkIcon.close),
                 ),
               ],
             ),

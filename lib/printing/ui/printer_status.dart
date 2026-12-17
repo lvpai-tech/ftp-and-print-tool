@@ -76,10 +76,10 @@ class PrinterQueueButton extends StatelessWidget {
             (r) => !const {'ready', 'busy'}.contains(r['status']),
           ) =>
         ('等待检测', WorkstationStyle.warn),
-      _ when bridge.printing => ('打印中', const Color(0xff245bdb)),
+      _ when bridge.printing => ('打印中', WorkstationStyle.brandText),
       _ when readings.any((r) => r['status'] == 'busy') => (
         '忙碌',
-        const Color(0xff245bdb),
+        WorkstationStyle.brandText,
       ),
       _ => ('', WorkstationStyle.ok),
     };
@@ -88,6 +88,12 @@ class PrinterQueueButton extends StatelessWidget {
           .map((r) => "${r['printer']} · ${_detail(r)}")
           .join('\n'),
       child: TextButton.icon(
+        style: TextButton.styleFrom(
+          foregroundColor: issues.isEmpty ? WorkstationStyle.ink : color,
+          backgroundColor: color.withValues(alpha: .08),
+          shape: WorkstationStyle.controlShape,
+          minimumSize: const Size(0, 40),
+        ),
         onPressed: () => showDialog<void>(
           context: context,
           builder: (_) => _PrinterQueues(

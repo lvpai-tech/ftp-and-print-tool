@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import '../branding.dart';
 import '../workstation_account.dart';
 import 'workstation_home.dart';
+import 'design.dart';
+import 'workstation_notice.dart';
 
 class WorkstationLogin extends StatefulWidget {
   const WorkstationLogin({
@@ -110,7 +112,11 @@ class _WorkstationLoginState extends State<WorkstationLogin> {
   Widget build(BuildContext context) {
     final sending = OutlinedButton(
       onPressed: _busy || _sending || _remaining > 0 ? null : _send,
-      style: OutlinedButton.styleFrom(minimumSize: const Size(116, 48)),
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(124, 48),
+        shape: WorkstationStyle.controlShape,
+        foregroundColor: WorkstationStyle.brandText,
+      ),
       child: Text(
         _sending
             ? '发送中…'
@@ -142,8 +148,17 @@ class _WorkstationLoginState extends State<WorkstationLogin> {
     );
     return WorkstationLoginFrame(
       children: [
-        Text(appBrandName, style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Image.asset(
+            'assets/branding/wordmark.png',
+            width: 124,
+            semanticLabel: appBrandName,
+          ),
+        ),
+        if (appBrandName != '帧集快拍')
+          Text(appBrandName, style: Theme.of(context).textTheme.labelMedium),
+        const SizedBox(height: 20),
         Text(
           '工作台登录',
           style: Theme.of(context).textTheme.headlineSmall
@@ -151,10 +166,7 @@ class _WorkstationLoginState extends State<WorkstationLogin> {
         ),
         const SizedBox(height: 24),
         if (widget.notice case final notice?) ...[
-          Text(
-            notice,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
+          WorkstationNotice(notice, tone: NoticeTone.warning),
           const SizedBox(height: 16),
         ],
         TextField(
@@ -183,7 +195,9 @@ class _WorkstationLoginState extends State<WorkstationLogin> {
         ),
         const SizedBox(height: 16),
         LayoutBuilder(
-          builder: (_, constraints) => constraints.maxWidth < 280
+          builder: (_, constraints) =>
+              constraints.maxWidth < 310 ||
+                  MediaQuery.textScalerOf(context).scale(14) > 17
               ? Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [codeField, const SizedBox(height: 8), sending],
@@ -199,12 +213,16 @@ class _WorkstationLoginState extends State<WorkstationLogin> {
         ),
         if (_feedback case final message?) ...[
           const SizedBox(height: 12),
-          Semantics(liveRegion: true, child: Text(message)),
+          WorkstationNotice(message, tone: NoticeTone.success),
         ],
         const SizedBox(height: 24),
         FilledButton(
           onPressed: _busy || _sending ? null : _login,
-          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+          style: FilledButton.styleFrom(
+            minimumSize: const Size.fromHeight(48),
+            textStyle: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
           child: Text(_busy ? '正在登录…' : '登录'),
         ),
       ],
@@ -231,16 +249,14 @@ class WorkstationLoginFrame extends StatelessWidget {
             ),
             child: Center(
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 420),
+                constraints: const BoxConstraints(maxWidth: 448),
                 child: Card(
                   margin: EdgeInsets.zero,
-                  elevation: 6,
+                  elevation: 0,
                   color: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(20),
-                  ),
+                  shape: WorkstationStyle.panelShape,
                   child: Padding(
-                    padding: const EdgeInsets.all(24),
+                    padding: EdgeInsets.all(bounds.maxWidth >= 480 ? 32 : 20),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       mainAxisSize: MainAxisSize.min,

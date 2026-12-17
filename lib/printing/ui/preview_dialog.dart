@@ -170,11 +170,13 @@ class _PreviewDialogState extends State<PreviewDialog> {
     return Dialog(
       backgroundColor: WorkstationStyle.card,
       elevation: 0,
-      insetPadding: _expanded ? EdgeInsets.zero : null,
+      insetPadding: _expanded
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       shape: _expanded
           ? const RoundedRectangleBorder()
           : RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(WorkstationStyle.radius),
               side: const BorderSide(color: WorkstationStyle.line),
             ),
       child: ConstrainedBox(
@@ -260,11 +262,9 @@ class _PreviewDialogState extends State<PreviewDialog> {
                       style: IconButton.styleFrom(
                         foregroundColor: WorkstationStyle.muted,
                         minimumSize: const Size(40, 40),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
+                        shape: WorkstationStyle.controlShape,
                       ),
-                      icon: const Icon(Icons.close_rounded, size: 22),
+                      icon: const WorkGlyph(WorkIcon.close),
                     ),
                   ],
                 ),
@@ -274,91 +274,92 @@ class _PreviewDialogState extends State<PreviewDialog> {
                   padding: const EdgeInsets.fromLTRB(28, 18, 28, 12),
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: const Color(0xfff4f6fa),
-                      borderRadius: BorderRadius.circular(14),
+                      color: WorkstationStyle.subtle,
+                      borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: WorkstationStyle.line),
                     ),
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(13),
+                      borderRadius: BorderRadius.circular(9),
                       child: _previewBody(),
                     ),
                   ),
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(28, 4, 28, 22),
-                child: Row(
-                  children: [
-                    OutlinedButton(
-                      onPressed:
-                          !widget.bridge.canSend ||
-                              widget.bridge.busy ||
-                              items.isEmpty ||
-                              trialPrintBusy ||
-                              zipBusy
-                          ? null
-                          : _trialPrint,
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: WorkstationStyle.ink,
-                        side: const BorderSide(color: WorkstationStyle.line),
-                        minimumSize: const Size(0, 42),
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      OutlinedButton(
+                        onPressed:
+                            !widget.bridge.canSend ||
+                                widget.bridge.busy ||
+                                items.isEmpty ||
+                                trialPrintBusy ||
+                                zipBusy
+                            ? null
+                            : _trialPrint,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: WorkstationStyle.ink,
+                          side: const BorderSide(color: WorkstationStyle.line),
+                          minimumSize: const Size(0, 40),
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          shape: WorkstationStyle.controlShape,
+                          textStyle: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                        textStyle: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                        child: Text(trialPrintBusy ? '正在试打印…' : '试打印当前张（实际出纸）'),
+                      ),
+                      _Pager(
+                        index: items.isEmpty ? 0 : index + 1,
+                        total: items.length,
+                        onPrevious: index == 0
+                            ? null
+                            : () {
+                                index--;
+                                showImage();
+                              },
+                        onNext: index >= items.length - 1
+                            ? null
+                            : () {
+                                index++;
+                                showImage();
+                              },
+                      ),
+                      FilledButton(
+                        onPressed:
+                            !widget.bridge.canSend ||
+                                widget.bridge.busy ||
+                                items.isEmpty ||
+                                trialPrintBusy ||
+                                zipBusy
+                            ? null
+                            : _downloadZip,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: WorkstationStyle.accent,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size(0, 40),
+                          padding: const EdgeInsets.symmetric(horizontal: 18),
+                          shape: WorkstationStyle.controlShape,
+                          textStyle: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        child: ListenableBuilder(
+                          listenable: widget.bridge,
+                          builder: (context, _) => Text(_zipButtonLabel),
                         ),
                       ),
-                      child: Text(trialPrintBusy ? '正在试打印…' : '试打印当前张（实际出纸）'),
-                    ),
-                    const Spacer(),
-                    _Pager(
-                      index: items.isEmpty ? 0 : index + 1,
-                      total: items.length,
-                      onPrevious: index == 0
-                          ? null
-                          : () {
-                              index--;
-                              showImage();
-                            },
-                      onNext: index >= items.length - 1
-                          ? null
-                          : () {
-                              index++;
-                              showImage();
-                            },
-                    ),
-                    const Spacer(),
-                    FilledButton(
-                      onPressed:
-                          !widget.bridge.canSend ||
-                              widget.bridge.busy ||
-                              items.isEmpty ||
-                              trialPrintBusy ||
-                              zipBusy
-                          ? null
-                          : _downloadZip,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: WorkstationStyle.accent,
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size(0, 42),
-                        padding: const EdgeInsets.symmetric(horizontal: 18),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        textStyle: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      child: ListenableBuilder(
-                        listenable: widget.bridge,
-                        builder: (context, _) => Text(_zipButtonLabel),
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -577,7 +578,10 @@ class _Pager extends StatelessWidget {
               minimumSize: const Size(36, 36),
               padding: EdgeInsets.zero,
             ),
-            icon: const Icon(Icons.chevron_left_rounded, size: 22),
+            icon: const RotatedBox(
+              quarterTurns: 2,
+              child: WorkGlyph(WorkIcon.chevR),
+            ),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -602,7 +606,7 @@ class _Pager extends StatelessWidget {
               minimumSize: const Size(36, 36),
               padding: EdgeInsets.zero,
             ),
-            icon: const Icon(Icons.chevron_right_rounded, size: 22),
+            icon: const WorkGlyph(WorkIcon.chevR),
           ),
         ],
       ),

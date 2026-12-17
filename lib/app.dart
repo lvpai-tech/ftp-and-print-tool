@@ -24,15 +24,51 @@ class PhotoFtpApp extends StatelessWidget {
         'PingFang SC',
         'sans-serif',
       ],
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: session == null
-            ? WorkstationStyle.accent
-            : const Color(0xff2056b9),
-        surface: WorkstationStyle.card,
+      colorScheme:
+          ColorScheme.fromSeed(
+            seedColor: WorkstationStyle.accent,
+            surface: WorkstationStyle.card,
+          ).copyWith(
+            primary: WorkstationStyle.accent,
+            onPrimary: Colors.white,
+            onSurface: WorkstationStyle.ink,
+            error: WorkstationStyle.bad,
+            outlineVariant: WorkstationStyle.line,
+          ),
+      scaffoldBackgroundColor: WorkstationStyle.bg,
+      filledButtonTheme: FilledButtonThemeData(
+        style:
+            FilledButton.styleFrom(
+              shape: WorkstationStyle.controlShape,
+              minimumSize: const Size(64, 40),
+            ).copyWith(
+              backgroundColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.disabled)) return null;
+                if (states.contains(WidgetState.pressed)) {
+                  return const Color(0xff973b0b);
+                }
+                if (states.contains(WidgetState.hovered)) {
+                  return WorkstationStyle.brandText;
+                }
+                return WorkstationStyle.accent;
+              }),
+            ),
       ),
-      scaffoldBackgroundColor: session == null
-          ? WorkstationStyle.bg
-          : const Color(0xfff4f7fb),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          shape: WorkstationStyle.controlShape,
+          minimumSize: const Size(64, 40),
+          foregroundColor: WorkstationStyle.ink,
+          backgroundColor: Colors.white,
+          side: const BorderSide(color: WorkstationStyle.controlBorder),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: WorkstationStyle.brandText,
+          shape: WorkstationStyle.controlShape,
+        ),
+      ),
       dividerColor: WorkstationStyle.line,
       appBarTheme: const AppBarTheme(
         backgroundColor: WorkstationStyle.card,
@@ -42,21 +78,21 @@ class PhotoFtpApp extends StatelessWidget {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: const Color(0xfff8fafc),
+        fillColor: WorkstationStyle.card,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 14,
           vertical: 14,
         ),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(8),
           borderSide: const BorderSide(color: WorkstationStyle.line),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(8),
           borderSide: const BorderSide(color: WorkstationStyle.line),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(8),
           borderSide: const BorderSide(
             color: WorkstationStyle.accent,
             width: 1.4,

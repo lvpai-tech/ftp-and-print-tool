@@ -10,6 +10,7 @@ import 'package:lvpai_ftp_client/profile_store.dart';
 import 'package:lvpai_ftp_client/ui/dropdown_field.dart';
 import 'package:lvpai_ftp_client/ui/transfer_page.dart';
 import 'package:lvpai_ftp_client/ui/workstation_shell.dart';
+import 'package:lvpai_ftp_client/ui/workstation_activity_icon.dart';
 import 'package:lvpai_ftp_client/workstation_account.dart';
 import 'package:lvpai_ftp_client/workstation_session.dart';
 import 'package:lvpai_ftp_client/workstation_storage.dart';
@@ -26,6 +27,10 @@ Finder keyed(String key) => find.byKey(ValueKey(key));
 Future<void> open(WidgetTester tester, String key) async {
   await tester.ensureVisible(keyed(key));
   await tester.tap(keyed(key));
+  await pumpTransition(tester);
+}
+
+Future<void> pumpTransition(WidgetTester tester) async {
   // 避免无尽动画导致 pumpAndSettle 超时（打印页/状态刷新可能持续重建）。
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 400));
@@ -596,10 +601,20 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('照片工作台'), findsOneWidget);
-      expect(find.text('帧集快拍'), findsOneWidget);
+      expect(
+        width >= 800 ? find.bySemanticsLabel('帧集快拍') : find.text('帧集快拍'),
+        findsOneWidget,
+      );
       final version = find.text('v2.3.4+57');
       expect(version, findsNothing);
-      expect(find.byType(Image), findsNothing);
+      expect(
+        find.image(const AssetImage('assets/icons/upload.png')),
+        findsOneWidget,
+      );
+      expect(
+        find.image(const AssetImage('assets/icons/printer.png')),
+        findsOneWidget,
+      );
       expect(tester.widget<Text>(keyed('status-upload')).data, '机位待配置');
       expect(tester.widget<Text>(keyed('status-print')).data, '自动打印已关闭');
       final upload = keyed('open-upload');
@@ -625,6 +640,7 @@ void main() {
       await tester.pumpAndSettle();
       await open(tester, 'open-print');
       expect(find.text('打印点'), findsOneWidget);
+      expect(find.text('打印点名称'), width >= 820 ? findsOneWidget : findsNothing);
       expect(find.text('#9007199254740993'), findsNothing);
       await open(tester, 'print-location-default');
       expect(find.text('#9007199254740993'), findsOneWidget);
@@ -661,6 +677,7 @@ void main() {
       await tester.pumpAndSettle();
       await open(tester, 'open-print');
       await open(tester, 'print-settings-button');
+      expect(find.text('打印参数'), findsOneWidget);
       final field = keyed('print-dpi-field');
       final save = find.text('保存打印设置');
       if (Platform.isMacOS) {
@@ -1297,6 +1314,58 @@ void main() {
     expect(tester.widget<Text>(keyed('status-print')).data, '自动打印已关闭');
   });
 
+  testWidgets('首页动效区分监听、执行、异常、关闭和减少动态效果', (tester) async {
+    final bridge = WorkstationBridge();
+    final session = WorkstationSession(bridge);
+    await tester.pumpWidget(PhotoFtpApp(session: session));
+    await tester.pumpAndSettle();
+    final icons = find.byType(WorkstationActivityIcon);
+    List<ModuleActivity> modes() => tester
+        .widgetList<WorkstationActivityIcon>(icons)
+        .map((i) => i.activity)
+        .toList();
+    final paints = find.descendant(
+      of: icons,
+      matching: find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter != null,
+      ),
+    );
+    final origin = tester.getTopLeft(keyed('open-upload'));
+    bridge.snapshot['state'] = {...bridge.state, 'autoPrint': true};
+    session.setTransferActive(true);
+    await pumpTransition(tester);
+    expect(modes(), [ModuleActivity.idle, ModuleActivity.idle]);
+    expect(paints, findsNWidgets(2));
+    expect(tester.binding.hasScheduledFrame, isTrue);
+    session.setTransferUploading(true);
+    bridge.setPrinting(true);
+    await pumpTransition(tester);
+    expect(modes(), [ModuleActivity.running, ModuleActivity.running]);
+    expect(tester.getTopLeft(keyed('open-upload')), origin);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpAndSettle();
+    expect(paints, findsNothing);
+    tester.platformDispatcher.clearAccessibilityFeaturesTestValue();
+    await pumpTransition(tester);
+    expect(paints, findsNWidgets(2));
+    session.setTransferIssue('上传异常');
+    bridge.systemPrinterIssue = '打印异常';
+    await tester.pumpAndSettle();
+    expect(modes(), [ModuleActivity.error, ModuleActivity.error]);
+    expect(paints, findsNothing);
+    session.setTransferUploading(false);
+    session.setTransferActive(false);
+    session.setTransferIssue(null);
+    bridge.systemPrinterIssue = null;
+    bridge.snapshot['state'] = {...bridge.state, 'autoPrint': false};
+    bridge.setPrinting(false);
+    await tester.pumpAndSettle();
+    expect(modes(), [ModuleActivity.off, ModuleActivity.off]);
+    expect(paints, findsNothing);
+  });
+
   test('退出检查分别保护上传与打印', () {
     final bridge = ControlledBridge();
     final session = WorkstationSession(bridge);
@@ -1421,7 +1490,7 @@ void main() {
 
     session.setTransferActive(true);
     final blocked = lifecycle.onTrayMenuItemClick(exit);
-    await tester.pumpAndSettle();
+    await pumpTransition(tester);
     expect(nativeCalls, [
       'window:isMinimized',
       'window:restore',
@@ -1493,14 +1562,14 @@ void main() {
     final bridge = WorkstationBridge();
     final session = WorkstationSession(bridge)..setTransferActive(true);
     await tester.pumpWidget(PhotoFtpApp(session: session));
-    await tester.pumpAndSettle();
+    await pumpTransition(tester);
 
     final uninstall = find.text('卸载客户端…');
     Future<void> openUninstall() async {
       await tester.tap(find.text('更多'));
-      await tester.pumpAndSettle();
+      await pumpTransition(tester);
       await tester.tap(uninstall);
-      await tester.pumpAndSettle();
+      await pumpTransition(tester);
     }
 
     expect(uninstall, findsNothing);
@@ -1508,12 +1577,12 @@ void main() {
     expect(find.text('卸载客户端'), findsOneWidget);
     expect(find.textContaining('请保留收图文件夹和照片'), findsOneWidget);
     await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
+    await pumpTransition(tester);
     expect(launched, isEmpty);
 
     await openUninstall();
     await tester.tap(find.text('打开程序文件夹'));
-    await tester.pumpAndSettle();
+    await pumpTransition(tester);
     expect(find.byType(AlertDialog), findsNothing);
     final folder = File(Platform.resolvedExecutable).parent.path;
     expect(launched.map((uri) => uri.toFilePath()), [folder]);
@@ -1521,11 +1590,11 @@ void main() {
     launchSucceeds = false;
     await openUninstall();
     await tester.tap(find.text('打开程序文件夹'));
-    await tester.pumpAndSettle();
+    await pumpTransition(tester);
     expect(find.text('无法打开程序文件夹'), findsOneWidget);
     expect(find.textContaining(folder), findsOneWidget);
     await tester.tap(find.text('知道了'));
-    await tester.pumpAndSettle();
+    await pumpTransition(tester);
     expect(session.transferActive, isTrue);
     expect(bridge.shutdownCount, 0);
     await open(tester, 'open-upload');

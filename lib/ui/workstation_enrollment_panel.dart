@@ -218,19 +218,51 @@ class WorkstationEnrollmentPanelState extends State<WorkstationEnrollmentPanel>
           valueListenable: _history,
           builder: (context, applications, _) => WorkstationFormDialog(
             title: '机位申请记录',
-            width: 580,
+            titleLeading: const WorkGlyph(
+              WorkIcon.history,
+              color: WorkstationStyle.accent,
+            ),
+            width: 820,
             content: applications.isEmpty
                 ? const Padding(
                     padding: EdgeInsets.symmetric(vertical: 20),
                     child: Center(child: Text('暂无机位申请记录')),
                   )
-                : Column(
-                    spacing: 12,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (final entry in applications)
-                        _row(entry.key, entry.value),
-                    ],
+                : LayoutBuilder(
+                    builder: (context, bounds) {
+                      final wide =
+                          bounds.maxWidth >= 700 &&
+                          MediaQuery.textScalerOf(context).scale(14) <= 16;
+                      final rows = Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: wide ? 0 : 12,
+                        children: [
+                          if (wide)
+                            const WorkTableRow(
+                              header: true,
+                              flex: _columns,
+                              cells: [
+                                Text('申请信息'),
+                                Text('绑定状态'),
+                                Text('机位编码'),
+                                Text('操作'),
+                              ],
+                            ),
+                          for (final entry in applications)
+                            _row(entry.key, entry.value, wide),
+                        ],
+                      );
+                      if (!wide) return rows;
+                      return Material(
+                        color: Colors.white,
+                        clipBehavior: Clip.antiAlias,
+                        shape: RoundedRectangleBorder(
+                          side: const BorderSide(color: WorkstationStyle.line),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: rows,
+                      );
+                    },
                   ),
             actions: [
               if (applications.isNotEmpty)
@@ -243,7 +275,7 @@ class WorkstationEnrollmentPanelState extends State<WorkstationEnrollmentPanel>
                       )
                       ? refreshApplications
                       : null,
-                  icon: const Icon(Icons.refresh),
+                  icon: const WorkGlyph(WorkIcon.refresh),
                   label: const Text('刷新全部申请'),
                 ),
               FilledButton(
@@ -259,7 +291,8 @@ class WorkstationEnrollmentPanelState extends State<WorkstationEnrollmentPanel>
     }
   }
 
-  Widget _row(String id, _Application app) {
+  static const _columns = [30, 17, 14, 39];
+  Widget _row(String id, _Application app, bool wide) {
     final status = app.result;
     final label = switch (status?.status) {
       'PENDING' => '待审核',
@@ -270,52 +303,111 @@ class WorkstationEnrollmentPanelState extends State<WorkstationEnrollmentPanel>
       'EXPIRED' => '已过期',
       _ => app.busy ? '正在提交' : '待提交',
     };
-    return DecoratedBox(
+
+    final actions = Wrap(
+      spacing: 8,
+      children: [
+        TextButton.icon(
+          icon: const WorkGlyph(WorkIcon.copy, size: 16),
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: id));
+            if (mounted) {
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(const SnackBar(content: Text('已复制申请编号')));
+            }
+          },
+          label: const Text('复制申请编号'),
+        ),
+        if (status?.terminal == true)
+          TextButton(
+            style: TextButton.styleFrom(
+              foregroundColor: WorkstationStyle.muted,
+            ),
+            onPressed: app.busy ? null : () => _dismiss(id, app),
+            child: const Text('移除记录'),
+          )
+        else
+          TextButton(
+            onPressed: app.busy ? null : () => _refresh(id, app),
+            child: const Text('刷新申请状态'),
+          ),
+      ],
+    );
+    final info = Text(
+      [app.scenic, app.location].join(' · '),
+      style: const TextStyle(fontWeight: FontWeight.w700),
+    );
+    final bound = status?.status == 'BOUND';
+    final rejected = status?.status == 'REJECTED';
+    final badge = StatusTag(
+      label: label,
+      color: bound
+          ? WorkstationStyle.ok
+          : rejected
+          ? WorkstationStyle.bad
+          : WorkstationStyle.muted,
+      soft: bound
+          ? WorkstationStyle.okSoft
+          : rejected
+          ? WorkstationStyle.badSoft
+          : WorkstationStyle.bg,
+    );
+    final code = status?.binding?['stationCode'];
+    final notes = <Widget>[
+      if (status?.reason case final String reason) Text(reason),
+      if (app.error case final String error)
+        Text(error, style: const TextStyle(color: WorkstationStyle.bad)),
+    ];
+    if (wide) {
+      return WorkTableRow(
+        key: ValueKey(id),
+        flex: _columns,
+        cells: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 4,
+            children: [
+              Text(
+                app.scenic,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              if (app.location.isNotEmpty)
+                Text(
+                  app.location,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    color: WorkstationStyle.muted,
+                  ),
+                ),
+              ...notes,
+            ],
+          ),
+          Align(alignment: Alignment.centerLeft, child: badge),
+          Text(
+            code is String ? code : '—',
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+          ),
+          actions,
+        ],
+      );
+    }
+    return Container(
       key: ValueKey(id),
       decoration: WorkstationStyle.surface(),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              [app.scenic, app.location].join(' · '),
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-            Text(label),
-            if (status?.binding?['stationCode'] case final String code)
-              Text('机位编码 $code'),
-            if (status?.reason case final String reason) Text(reason),
-            if (app.error case final String error)
-              Text(error, style: const TextStyle(color: WorkstationStyle.bad)),
-            Wrap(
-              spacing: 8,
-              children: [
-                TextButton(
-                  onPressed: () async {
-                    await Clipboard.setData(ClipboardData(text: id));
-                    if (mounted) {
-                      ScaffoldMessenger.of(
-                        context,
-                      ).showSnackBar(const SnackBar(content: Text('已复制申请编号')));
-                    }
-                  },
-                  child: const Text('复制申请编号'),
-                ),
-                if (status?.terminal == true)
-                  TextButton(
-                    onPressed: app.busy ? null : () => _dismiss(id, app),
-                    child: const Text('移除记录'),
-                  )
-                else
-                  TextButton(
-                    onPressed: app.busy ? null : () => _refresh(id, app),
-                    child: const Text('刷新申请状态'),
-                  ),
-              ],
-            ),
-          ],
-        ),
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 6,
+        children: [
+          info,
+          badge,
+          if (code is String) Text('机位编码 $code'),
+          ...notes,
+          actions,
+        ],
       ),
     );
   }
@@ -327,18 +419,21 @@ class WorkstationEnrollmentPanelState extends State<WorkstationEnrollmentPanel>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Wrap(
-          spacing: 8,
+          spacing: 12,
           runSpacing: 8,
           children: [
             FilledButton.icon(
               onPressed: _applying ? null : _apply,
-              icon: const Icon(Icons.add),
+              icon: const WorkGlyph(WorkIcon.plus),
               label: Text(_applying ? '正在提交…' : '申请机位'),
             ),
-            TextButton(onPressed: widget.onManual, child: const Text('手动绑定机位')),
+            OutlinedButton(
+              onPressed: widget.onManual,
+              child: const Text('手动绑定机位'),
+            ),
             TextButton.icon(
               onPressed: _openHistory,
-              icon: const Icon(Icons.history),
+              icon: const WorkGlyph(WorkIcon.history),
               label: Text('申请记录（${_applications.length}）'),
             ),
           ],
@@ -468,6 +563,10 @@ class _EnrollmentDialogState extends State<_EnrollmentDialog> {
     );
     return WorkstationFormDialog(
       title: '申请机位',
+      titleLeading: const WorkGlyph(
+        WorkIcon.camera,
+        color: WorkstationStyle.accent,
+      ),
       content: Form(
         key: _form,
         child: Column(

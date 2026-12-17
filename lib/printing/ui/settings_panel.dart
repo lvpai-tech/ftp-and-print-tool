@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../ui/app_dialogs.dart';
 import '../../ui/dropdown_field.dart';
+import '../../ui/design.dart';
 import '../../ui/workstation_form_dialog.dart';
 import '../../ui/workstation_selectable_text.dart';
 import '../../workstation_session.dart';
@@ -1170,7 +1171,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
   Widget _epsonDriverGuidance() {
     return Card(
       margin: const EdgeInsets.only(bottom: 16),
-      color: const Color(0xfffff7e6),
+      color: WorkstationStyle.warnSoft,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
         child: Column(
@@ -1236,7 +1237,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                 profile['id'] == activeId ? '当前激活' : '点击可激活',
                 style: TextStyle(
                   color: profile['id'] == activeId
-                      ? const Color(0xff389e0d)
+                      ? WorkstationStyle.ok
                       : muted,
                 ),
               ),
@@ -1245,7 +1246,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                     ? Icons.radio_button_checked
                     : Icons.radio_button_off,
                 color: profile['id'] == activeId
-                    ? const Color(0xff1677ff)
+                    ? WorkstationStyle.accent
                     : muted,
               ),
               trailing: Wrap(
@@ -1261,6 +1262,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                         : () async {
                             final yes = await showAppConfirm(
                               context,
+                              destructive: true,
                               title: '删除景区档案',
                               message:
                                   '确定删除「${profile['scenicName'] ?? profile['id']}」？',
@@ -1346,6 +1348,11 @@ class _SettingsPanelState extends State<SettingsPanel> {
                       if (!widget.embedded) const SizedBox(height: 28),
                       Row(
                         children: [
+                          const WorkGlyph(
+                            WorkIcon.printer,
+                            color: WorkstationStyle.accent,
+                          ),
+                          const SizedBox(width: 8),
                           const Expanded(
                             child: Text(
                               '打印机',
@@ -1359,7 +1366,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                             onPressed: loadingPrinters
                                 ? null
                                 : () => loadPrinters(refreshResolution: true),
-                            icon: const Icon(Icons.refresh, size: 18),
+                            icon: const WorkGlyph(WorkIcon.refresh),
                             label: Text(loadingPrinters ? '读取中…' : '刷新打印机'),
                           ),
                         ],
@@ -1377,7 +1384,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                           padding: const EdgeInsets.only(top: 12),
                           child: Text(
                             printerError!,
-                            style: const TextStyle(color: Colors.red),
+                            style: const TextStyle(color: WorkstationStyle.bad),
                           ),
                         ),
                       if (!loadingPrinters &&
@@ -1400,77 +1407,145 @@ class _SettingsPanelState extends State<SettingsPanel> {
                         ),
                       if (widget.bridge.config['photoPrinters'] is List)
                         for (final device in managedPrinters)
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            selected: printer == device['printer'],
-                            title: Text('${device['printer']}'),
-                            subtitle: Text(
-                              [
-                                if ('${device['location']}'.isNotEmpty)
-                                  '${device['location']}',
-                                if (device['printer'] ==
-                                    widget.bridge.config['printer'])
-                                  '手动及试印默认',
-                                if ((widget.bridge.state['occupiedPrinters']
-                                            as List? ??
-                                        const [])
-                                    .contains(device['printer']))
-                                  '正在处理',
-                                if (widget
-                                        .bridge
-                                        .state['printerErrors']?[device['printer']]
-                                    case final String error)
-                                  error,
-                                device['autoPrint'] == true
-                                    ? '参与自动派单'
-                                    : '自动派单已停用',
-                              ].join(' · '),
-                            ),
-                            onTap: widget.bridge.busy
-                                ? null
-                                : () => setState(
-                                    () => selectPrinter(
-                                      device['printer'] as String,
+                          Padding(
+                            padding: const EdgeInsets.only(top: 10),
+                            child: Material(
+                              color: printer == device['printer']
+                                  ? WorkstationStyle.accentSoft
+                                  : WorkstationStyle.card,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                side: BorderSide(
+                                  color: printer == device['printer']
+                                      ? WorkstationStyle.accent
+                                      : WorkstationStyle.line,
+                                ),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: ListTile(
+                                contentPadding: const EdgeInsets.fromLTRB(
+                                  12,
+                                  4,
+                                  4,
+                                  4,
+                                ),
+                                selectedColor: WorkstationStyle.brandText,
+                                titleTextStyle: Theme.of(context)
+                                    .textTheme
+                                    .titleMedium
+                                    ?.copyWith(
+                                      color: WorkstationStyle.ink,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w700,
                                     ),
-                                  ),
-                            trailing: Wrap(
-                              children: [
-                                if (Platform.isWindows)
-                                  IconButton(
-                                    tooltip: '打印机参数 · ${device['printer']}',
-                                    icon: const Icon(Icons.settings_outlined),
-                                    onPressed: widget.bridge.busy
-                                        ? null
-                                        : () {
-                                            final name =
-                                                device['printer'] as String;
-                                            setState(() => selectPrinter(name));
-                                            openPhotoParameters(name);
-                                          },
-                                  ),
-                                IconButton(
-                                  tooltip: '移出工作台 · ${device['printer']}',
-                                  icon: const Icon(Icons.remove_circle_outline),
-                                  onPressed: widget.bridge.busy
-                                      ? null
-                                      : () => removePrinter(
+                                subtitleTextStyle: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
+                                      color: WorkstationStyle.muted,
+                                      fontSize: 13,
+                                      height: 1.5,
+                                    ),
+                                selected: printer == device['printer'],
+                                title: Text('${device['printer']}'),
+                                subtitle: Text(
+                                  [
+                                    if ('${device['location']}'.isNotEmpty)
+                                      '${device['location']}',
+                                    if (device['printer'] ==
+                                        widget.bridge.config['printer'])
+                                      '手动及试印默认',
+                                    if ((widget.bridge.state['occupiedPrinters']
+                                                as List? ??
+                                            const [])
+                                        .contains(device['printer']))
+                                      '正在处理',
+                                    if (widget
+                                            .bridge
+                                            .state['printerErrors']?[device['printer']]
+                                        case final String error)
+                                      error,
+                                    device['autoPrint'] == true
+                                        ? '参与自动派单'
+                                        : '自动派单已停用',
+                                  ].join(' · '),
+                                ),
+                                onTap: widget.bridge.busy
+                                    ? null
+                                    : () => setState(
+                                        () => selectPrinter(
                                           device['printer'] as String,
                                         ),
+                                      ),
+                                trailing: Wrap(
+                                  children: [
+                                    if (Platform.isWindows)
+                                      IconButton(
+                                        tooltip: '打印机参数 · ${device['printer']}',
+                                        icon: const WorkGlyph(WorkIcon.sliders),
+                                        onPressed: widget.bridge.busy
+                                            ? null
+                                            : () {
+                                                final name =
+                                                    device['printer'] as String;
+                                                setState(
+                                                  () => selectPrinter(name),
+                                                );
+                                                openPhotoParameters(name);
+                                              },
+                                      ),
+                                    IconButton(
+                                      tooltip: '移出工作台 · ${device['printer']}',
+                                      icon: const Icon(
+                                        Icons.remove_circle_outline,
+                                      ),
+                                      onPressed: widget.bridge.busy
+                                          ? null
+                                          : () => removePrinter(
+                                              device['printer'] as String,
+                                            ),
+                                    ),
+                                  ],
                                 ),
-                              ],
+                              ),
                             ),
                           ),
+                      const SizedBox(height: 10),
                       Align(
                         alignment: Alignment.centerLeft,
                         child: TextButton.icon(
+                          style: TextButton.styleFrom(
+                            backgroundColor: WorkstationStyle.accentSoft,
+                            minimumSize: const Size(0, 40),
+                          ),
                           onPressed: widget.bridge.busy || loadingPrinters
                               ? null
                               : _openAddPrinter,
-                          icon: const Icon(Icons.add),
+                          icon: const WorkGlyph(WorkIcon.plus),
                           label: const Text('添加打印机'),
                         ),
                       ),
                       const SizedBox(height: 16),
+                      const Divider(height: 1, color: WorkstationStyle.line),
+                      const SizedBox(height: 16),
+                      const Row(
+                        spacing: 8,
+                        children: [
+                          WorkGlyph(
+                            WorkIcon.sliders,
+                            color: WorkstationStyle.accent,
+                          ),
+                          Text(
+                            '打印参数',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                              color: WorkstationStyle.ink,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
                       _printerFields(
                         options: widget.bridge.config['photoPrinters'] is List
                             ? managedPrinters
@@ -1566,7 +1641,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
           else if (macPhotoOptions?.isNotEmpty == true)
             const Text('照片参数：自定义'),
         ],
-        const SizedBox(height: 24),
+        const SizedBox(height: 8),
         Align(
           alignment: Alignment.centerLeft,
           child: TextButton.icon(
@@ -1776,7 +1851,7 @@ class _PrinterDropdown extends StatelessWidget {
             ? '打印机参数'
             : '打开系统打印偏好设置',
         onPressed: onOpenPreferences,
-        icon: const Icon(Icons.settings_outlined, size: 18),
+        icon: const WorkGlyph(WorkIcon.sliders),
       ),
     ],
   );

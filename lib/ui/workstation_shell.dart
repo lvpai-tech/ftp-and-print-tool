@@ -11,6 +11,7 @@ import '../workstation_account.dart';
 import '../workstation_session.dart';
 import 'app_dialogs.dart';
 import 'dropdown_field.dart';
+import 'design.dart';
 import 'transfer_page.dart';
 import 'update_button.dart';
 import 'workstation_home.dart';
@@ -39,27 +40,38 @@ class _WorkstationShellState extends State<WorkstationShell> {
   bool _openedPickupCards = false;
   bool _uploadDetailOpen = false;
 
-  String get _uploadStatus {
+  ModuleStatus get _uploadStatus {
     final session = widget.session;
-    if (session.transferIssue case final issue?) return issue;
-    if (session.transferUploading) return '上传中';
-    if (session.transferActive) return '上传任务运行中';
-    return switch (session.transferConfigured) {
+    if (session.transferIssue case final issue?) {
+      return (issue, ModuleActivity.error);
+    }
+    if (session.transferUploading) return ('上传中', ModuleActivity.running);
+    if (session.transferActive) return ('上传任务运行中', ModuleActivity.idle);
+    final label = switch (session.transferConfigured) {
       true => '自动上传未开启',
       false => '机位待配置',
       null => '正在读取机位配置',
     };
+    return (label, ModuleActivity.off);
   }
 
-  String get _printStatus {
+  ModuleStatus get _printStatus {
     final bridge = widget.session.printBridge;
-    if (bridge.storageUnavailable) return '打印存储需要处理';
-    if (!bridge.connected) return bridge.error == null ? '连接中' : '暂不可用';
-    if (bridge.printing) return '打印中';
-    if (bridge.systemPrinterIssue != null) return '系统打印机需要检查';
-    if (bridge.state['autoPrint'] == true) return '自动打印已开启';
-    if (bridge.busy) return '正在处理';
-    return bridge.configured ? '自动打印已关闭' : '景区待配置';
+    if (bridge.storageUnavailable) return ('打印存储需要处理', ModuleActivity.error);
+    if (!bridge.connected) {
+      return bridge.error == null
+          ? ('连接中', ModuleActivity.off)
+          : ('暂不可用', ModuleActivity.error);
+    }
+    if (bridge.systemPrinterIssue != null) {
+      return ('系统打印机需要检查', ModuleActivity.error);
+    }
+    if (bridge.printing) return ('打印中', ModuleActivity.running);
+    if (bridge.state['autoPrint'] == true) {
+      return ('自动打印已开启', ModuleActivity.idle);
+    }
+    if (bridge.busy) return ('正在处理', ModuleActivity.off);
+    return (bridge.configured ? '自动打印已关闭' : '景区待配置', ModuleActivity.off);
   }
 
   void _open(WorkModule module) {
@@ -131,13 +143,23 @@ class _WorkstationShellState extends State<WorkstationShell> {
     if (scenics.length < 2 || change == null) {
       return Tooltip(
         message: '当前工作景区：${scenic.name}',
-        child: Chip(label: label),
+        child: Chip(
+          shape: WorkstationStyle.controlShape,
+          backgroundColor: Colors.white,
+          side: const BorderSide(color: WorkstationStyle.controlBorder),
+          avatar: const WorkGlyph(WorkIcon.pin, size: 16),
+          label: label,
+        ),
       );
     }
     return Tooltip(
       message: '切换工作景区',
       child: SizedBox(
-        width: width < 520 ? 144 : 184,
+        width: width < 520
+            ? 144
+            : width >= 900
+            ? 224
+            : 184,
         child: DropdownField<WorkstationScenic>(
           label: '切换工作景区',
           showLabel: false,
@@ -146,12 +168,12 @@ class _WorkstationShellState extends State<WorkstationShell> {
           options: scenics,
           labelFor: (option) => option.name,
           value: scenics.where((option) => option.id == scenic.id).firstOrNull,
-          icon: Icons.location_on_outlined,
+          leading: const WorkGlyph(WorkIcon.pin, size: 18),
           menuWidth: 240,
           buttonStyle: OutlinedButton.styleFrom(
-            minimumSize: const Size(0, 36),
+            minimumSize: const Size(0, 40),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            shape: const StadiumBorder(),
+            shape: WorkstationStyle.controlShape,
           ),
           onChanged: (target) {
             if (target.id != scenic.id) {
@@ -174,10 +196,17 @@ class _WorkstationShellState extends State<WorkstationShell> {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: workstationInk),
+            style: const TextStyle(
+              color: workstationInk,
+              fontSize: 15,
+              fontWeight: FontWeight.w500,
+            ),
           ),
         ),
-        const Icon(Icons.expand_more, size: 17, color: workstationInk),
+        const RotatedBox(
+          quarterTurns: 1,
+          child: WorkGlyph(WorkIcon.chevR, size: 16, color: workstationInk),
+        ),
       ],
     ),
   );
@@ -265,28 +294,35 @@ class _WorkstationShellState extends State<WorkstationShell> {
                   : AppBar(
                       backgroundColor: Colors.white,
                       surfaceTintColor: Colors.transparent,
-                      toolbarHeight: home ? 72 : 68,
+                      toolbarHeight: 64,
                       titleSpacing: headerInset,
                       shape: const Border(
-                        bottom: BorderSide(color: Color(0xffe1e7f0)),
+                        bottom: BorderSide(color: WorkstationStyle.line),
                       ),
                       leading: module == null
                           ? null
                           : IconButton(
                               tooltip: '返回工作台',
-                              icon: const Icon(Icons.arrow_back),
+                              icon: const WorkGlyph(WorkIcon.back, size: 22),
                               onPressed: _showHome,
                             ),
-                      title: Text(
-                        module?.label ?? appBrandName,
-                        style: TextStyle(
-                          color: workstationInk,
-                          fontSize: home && width >= workstationWideWidth
-                              ? 26
-                              : null,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
+                      title:
+                          home &&
+                              width >= workstationWideWidth &&
+                              appBrandName == '帧集快拍'
+                          ? Image.asset(
+                              'assets/branding/wordmark.png',
+                              width: 120,
+                              semanticLabel: appBrandName,
+                            )
+                          : Text(
+                              module?.label ?? appBrandName,
+                              style: TextStyle(
+                                color: workstationInk,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
                       actions: [
                         if (uploadList || module == WorkModule.pickupCards)
                           UpdateButton(
@@ -294,7 +330,12 @@ class _WorkstationShellState extends State<WorkstationShell> {
                             session: session,
                           ),
                         if (scenic != null && (home || uploadList))
-                          _scenicButton(scenic, width),
+                          Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: width >= 800 ? 8 : 0,
+                            ),
+                            child: _scenicButton(scenic, width),
+                          ),
                         if (session.identity case final identity?
                             when home && widget.onLogout != null)
                           PopupMenuButton<String>(
@@ -341,14 +382,13 @@ class _WorkstationShellState extends State<WorkstationShell> {
                         index: module == null ? 0 : module.index + 1,
                         sizing: StackFit.expand,
                         children: [
-                          WorkstationHome(
-                            uploadStatus: _uploadStatus,
-                            printStatus: _printStatus,
-                            uploadActive: session.transferActive,
-                            printActive:
-                                session.printBridge.busy ||
-                                session.printBridge.state['autoPrint'] == true,
-                            onOpen: _open,
+                          TickerMode(
+                            enabled: module == null,
+                            child: WorkstationHome(
+                              uploadStatus: _uploadStatus,
+                              printStatus: _printStatus,
+                              onOpen: _open,
+                            ),
                           ),
                           TransferPage(
                             embedded: true,

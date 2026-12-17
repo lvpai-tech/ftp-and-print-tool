@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/design.dart';
+
 import 'a4_layout.dart';
 import 'layout.dart';
 import 'preview_marks.dart';
@@ -38,6 +40,8 @@ class PickupA4Preview extends StatelessWidget {
     final current = pages == 0 ? 0 : page.clamp(1, pages);
     final error = draft?.error ?? draft?.pageError;
     return Card.outlined(
+      color: WorkstationStyle.card,
+      shape: WorkstationStyle.panelShape,
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -71,7 +75,7 @@ class PickupA4Preview extends StatelessWidget {
           ),
           const Divider(height: 1),
           ColoredBox(
-            color: colors.surfaceContainerLow,
+            color: WorkstationStyle.subtle,
             child: Padding(
               padding: const EdgeInsets.all(14),
               child: Center(

@@ -142,7 +142,8 @@ void main() {
         'scenicName': '景区乙',
         'location': '$longestName · 东门观景台',
       });
-      expect(find.text('景区乙 · $longestName · 东门观景台'), findsOneWidget);
+      expect(find.text('景区乙'), findsOneWidget);
+      expect(find.text('$longestName · 东门观景台'), findsOneWidget);
       expect(find.text('待审核'), findsOneWidget);
       expect(
         find.widgetWithText(WorkstationFormDialog, '机位申请记录'),
@@ -368,7 +369,8 @@ void main() {
       expect(submissions, 1);
       expect(session.scenic, current);
       final history = find.text('申请记录（1）');
-      final row = find.text('蓝月谷 · 张三 · 观景台');
+      final row = find.text('张三 · 观景台');
+      expect(find.text('蓝月谷'), findsOneWidget);
       expect(row, findsOneWidget);
 
       await tester.tap(find.text('关闭'));

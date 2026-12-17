@@ -154,7 +154,7 @@ void main() {
     await tester.pumpAndSettle();
     final requests = List.of(bridge.previewRequests);
     final viewer = find.byType(InteractiveViewer);
-    final photo = find.byType(RawImage);
+    final photo = find.descendant(of: viewer, matching: find.byType(RawImage));
     final originalSize = tester.getSize(viewer);
     final photoSize = tester.getSize(photo);
 

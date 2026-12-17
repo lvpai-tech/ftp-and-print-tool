@@ -248,8 +248,9 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
             color: WorkstationStyle.accentSoft,
             borderRadius: BorderRadius.circular(12),
           ),
-          child: const Icon(
-            Icons.photo_camera_outlined,
+          child: const WorkGlyph(
+            WorkIcon.camera,
+            size: 24,
             color: WorkstationStyle.accent,
           ),
         ),
@@ -287,7 +288,7 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
                   name,
                   style: const TextStyle(
                     color: WorkstationStyle.muted,
-                    fontSize: 13,
+                    fontSize: 14,
                   ),
                 ),
             ],
@@ -299,14 +300,19 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
       onPressed: working || !supported || !station.canImport
           ? null
           : _importPhotos,
-      style: _dragging && _canDrop
-          ? secondaryAction.copyWith(
-              backgroundColor: const WidgetStatePropertyAll(
-                WorkstationStyle.accentSoft,
-              ),
+      style: desktop
+          ? OutlinedButton.styleFrom(
+              foregroundColor: Colors.white,
+              backgroundColor: _dragging && _canDrop
+                  ? WorkstationStyle.brandText
+                  : WorkstationStyle.accent,
+              disabledBackgroundColor: WorkstationStyle.bg,
+              side: BorderSide.none,
+              minimumSize: const Size(152, 44),
+              shape: actionShape,
             )
           : secondaryAction,
-      icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+      icon: const WorkGlyph(WorkIcon.addPhoto),
       label: Text(_picking ? '正在处理…' : '导入照片'),
     );
     final VoidCallback? toggleListening =
@@ -326,7 +332,7 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
             : WorkstationStyle.accent,
         foregroundColor: WorkstationStyle.card,
       ),
-      icon: Icon(uploader.running ? Icons.pause : Icons.play_arrow, size: 20),
+      icon: WorkGlyph(uploader.running ? WorkIcon.pause : WorkIcon.play),
       label: Text(
         uploader.running
             ? '暂停监听'
@@ -343,51 +349,35 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        if (showMonitoringControl)
+        if (showMonitoringControl) ...[
           Container(
-            padding: const EdgeInsetsDirectional.fromSTEB(12, 5, 5, 5),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
               color: WorkstationStyle.okSoft,
-              borderRadius: BorderRadius.circular(13),
+              borderRadius: BorderRadius.circular(8),
               border: Border.all(color: monitoringBorder),
             ),
-            child: Wrap(
-              spacing: 16,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 6,
               children: [
-                const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 6,
-                  children: [
-                    Icon(Icons.circle, size: 8, color: WorkstationStyle.ok),
-                    Text(
-                      '正在监听',
-                      style: TextStyle(
-                        color: WorkstationStyle.ok,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ],
-                ),
-                OutlinedButton.icon(
-                  onPressed: toggleListening,
-                  style: secondaryAction.copyWith(
-                    backgroundColor: const WidgetStatePropertyAll(
-                      WorkstationStyle.card,
-                    ),
-                    side: WidgetStatePropertyAll(
-                      BorderSide(color: monitoringBorder),
-                    ),
-                    minimumSize: const WidgetStatePropertyAll(Size(0, 40)),
-                  ),
-                  icon: const Icon(Icons.pause, size: 16),
-                  label: const Text('暂停监听'),
+                Icon(Icons.circle, size: 8, color: WorkstationStyle.ok),
+                Text(
+                  '正在监听',
+                  style: TextStyle(color: WorkstationStyle.ok, fontSize: 14),
                 ),
               ],
             ),
-          )
-        else
+          ),
+          OutlinedButton.icon(
+            onPressed: toggleListening,
+            style: secondaryAction.copyWith(
+              minimumSize: const WidgetStatePropertyAll(Size(0, 40)),
+            ),
+            icon: const WorkGlyph(WorkIcon.pause, size: 18),
+            label: const Text('暂停监听'),
+          ),
+        ] else
           listeningButton,
         if (!desktop) importButton,
         if (failed > 0)
@@ -399,40 +389,51 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
               foregroundColor: WorkstationStyle.bad,
               side: const BorderSide(color: WorkstationStyle.line),
             ),
-            icon: const Icon(Icons.refresh, size: 18),
+            icon: const WorkGlyph(WorkIcon.refresh, size: 18),
             label: const Text('重试失败任务'),
           ),
       ],
     );
-    final folderPath = Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 8,
-      children: [
-        const Icon(
-          Icons.folder_outlined,
-          size: 20,
-          color: WorkstationStyle.accent,
-        ),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 3,
-            children: [
-              const Text(
-                '收图文件夹',
-                style: TextStyle(fontWeight: FontWeight.w700),
+    const folderTitle = Text(
+      '收图文件夹',
+      style: TextStyle(fontWeight: FontWeight.w700),
+    );
+    final pathLabel = station.hasFolder
+        ? Tooltip(
+            message: _folder,
+            waitDuration: const Duration(milliseconds: 600),
+            child: WorkstationSelectableText(
+              _folder,
+              style: const TextStyle(
+                color: WorkstationStyle.muted,
+                fontSize: 14,
               ),
-              if (station.hasFolder)
-                WorkstationSelectableText(
-                  _folder,
-                  style: const TextStyle(
-                    color: WorkstationStyle.muted,
-                    fontSize: 13,
-                  ),
-                )
-              else
-                const Text('选择相机照片的导出目录。'),
-            ],
+            ),
+          )
+        : const Text('选择相机照片的导出目录。');
+    final folderPath = Row(
+      spacing: 12,
+      children: [
+        const WorkGlyph(WorkIcon.folder, color: WorkstationStyle.accent),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, bounds) {
+              if (bounds.maxWidth >= 460 &&
+                  MediaQuery.textScalerOf(context).scale(14) <= 18) {
+                return Row(
+                  spacing: 12,
+                  children: [
+                    folderTitle,
+                    Expanded(child: pathLabel),
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 3,
+                children: [folderTitle, pathLabel],
+              );
+            },
           ),
         ),
       ],
@@ -448,7 +449,7 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
                 tooltip: '文件夹操作',
                 focusNode: focus,
                 onPressed: supported && !working ? toggle : null,
-                icon: const Icon(Icons.more_horiz, size: 20),
+                icon: const WorkGlyph(WorkIcon.moreH),
               ),
             ),
             menuBuilder: (context, close) => SingleChildScrollView(
@@ -562,7 +563,7 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
                         decoration: BoxDecoration(
                           color: _dragging && _canDrop
                               ? WorkstationStyle.accentSoft
-                              : WorkstationStyle.bg.withValues(alpha: .65),
+                              : WorkstationStyle.subtle,
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Column(
@@ -734,37 +735,52 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
           ),
         ),
         const SliverToBoxAdapter(child: SizedBox(height: 20)),
-        UploadTaskList(
-          folder: _folder,
-          waiting: uploader.waitingSources,
-          needingOrder: uploader.sourcesNeedingOrder,
-          jobs: jobs,
-          batchTimeline: widget.batchTimeline,
-          onDiscard: uploader.running ? uploader.discardWaitingSource : null,
-          onConfirmNext: uploader.running ? uploader.confirmNextSource : null,
-          confirmingNext: uploader.confirmingNextSource,
-          onReview: (job) => showCardTailDialog(
-            context,
-            readPhoto: job.readPhotoForReview,
-            sourcePath: job.source,
-            onRecognized: (length, tail) =>
-                station.reportCardTail(job, length, tail),
-            guidance: [
-              if (job.captureMetadata != null) job.captureMetadata!.description,
-              '候选尾号随上传任务上报，供后台复核。自动归集由服务端识别结束照。',
-            ].join('\n'),
-          ),
-        ),
-        const SliverToBoxAdapter(
-          child: Padding(
-            padding: EdgeInsets.only(top: 12),
-            child: Text(
-              '支持 JPEG、PNG、MPO、HEIF、RAW / DNG、TIFF、WebP 和 AVIF。按发现顺序排队，前一张入库后继续。',
-              style: TextStyle(
-                fontSize: 12,
-                color: WorkstationStyle.muted,
-                height: 1.4,
-              ),
+        DecoratedSliver(
+          decoration: WorkstationStyle.surface(),
+          sliver: SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            sliver: SliverMainAxisGroup(
+              slivers: [
+                UploadTaskList(
+                  folder: _folder,
+                  waiting: uploader.waitingSources,
+                  needingOrder: uploader.sourcesNeedingOrder,
+                  jobs: jobs,
+                  batchTimeline: widget.batchTimeline,
+                  onDiscard: uploader.running
+                      ? uploader.discardWaitingSource
+                      : null,
+                  onConfirmNext: uploader.running
+                      ? uploader.confirmNextSource
+                      : null,
+                  confirmingNext: uploader.confirmingNextSource,
+                  onReview: (job) => showCardTailDialog(
+                    context,
+                    readPhoto: job.readPhotoForReview,
+                    sourcePath: job.source,
+                    onRecognized: (length, tail) =>
+                        station.reportCardTail(job, length, tail),
+                    guidance: [
+                      if (job.captureMetadata != null)
+                        job.captureMetadata!.description,
+                      '候选尾号随上传任务上报，供后台复核。自动归集由服务端识别结束照。',
+                    ].join('\n'),
+                  ),
+                ),
+                const SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.only(top: 12),
+                    child: Text(
+                      '支持 JPEG、PNG、MPO、HEIF、RAW / DNG、TIFF、WebP 和 AVIF。按发现顺序排队，前一张入库后继续。',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: WorkstationStyle.muted,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -822,13 +838,13 @@ class _Stat extends StatelessWidget {
     children: [
       Text(
         label,
-        style: const TextStyle(color: WorkstationStyle.muted, fontSize: 12),
+        style: const TextStyle(color: WorkstationStyle.muted, fontSize: 14),
       ),
       Text(
         '$value',
         style: TextStyle(
           color: value == 0 ? WorkstationStyle.ink : color,
-          fontSize: 21,
+          fontSize: 23,
           fontWeight: FontWeight.w700,
           fontFeatures: const [FontFeature.tabularFigures()],
         ),

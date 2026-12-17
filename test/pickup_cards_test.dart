@@ -742,8 +742,10 @@ void main() {
       await tester.tap(find.text('打开'));
       await tester.pumpAndSettle();
       expect(
-        tester.widget<Image>(find.byType(Image)).image,
-        const AssetImage('assets/printing/wechat-mini-program-demo-code.png'),
+        find.image(
+          const AssetImage('assets/printing/wechat-mini-program-demo-code.png'),
+        ),
+        findsOneWidget,
       );
       final paperWidth = find.widgetWithText(TextField, '纸张宽度');
       await tester.enterText(paperWidth, '83');

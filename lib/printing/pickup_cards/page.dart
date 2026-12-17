@@ -4,11 +4,13 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+
 import 'package:path/path.dart' as path;
 
+import '../../ui/design.dart';
 import '../../ui/dropdown_field.dart';
 import '../../ui/workstation_form_dialog.dart';
-import '../../ui/workstation_selectable_text.dart';
+import '../../ui/workstation_notice.dart';
 import '../../workstation_account.dart';
 import '../../workstation_session.dart';
 import 'a4_layout.dart';
@@ -638,6 +640,8 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   }
 
   Widget _toolbar(BuildContext context) => Card.outlined(
+    color: WorkstationStyle.card,
+    shape: WorkstationStyle.panelShape,
     margin: EdgeInsets.zero,
     child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -703,11 +707,10 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     BuildContext context,
     PickupExportRequest pending,
   ) => [
-    _notice(
-      context,
+    WorkstationNotice(
       '上一笔提交待确认。重试将沿用本次提交的 '
       '${(pending.layout?.outputPaper ?? PickupPaper.legacy).label} 排版。',
-      icon: Icons.info_outline,
+      tone: NoticeTone.warning,
     ),
     Wrap(
       spacing: 8,
@@ -773,6 +776,8 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     final backgroundError = _a4WithBackground ? draft?.backgroundError : null;
     final submitted = pending == null ? null : draft;
     return Card.outlined(
+      color: WorkstationStyle.card,
+      shape: WorkstationStyle.panelShape,
       margin: EdgeInsets.zero,
       child: Padding(
         padding: const EdgeInsets.all(20),
@@ -821,7 +826,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
                     pageError ??
                     (pending == null ? backgroundError : null))
                 case final message?)
-              _notice(context, message, icon: Icons.error_outline, error: true),
+              WorkstationNotice(message, tone: NoticeTone.error),
             if (pending != null) ...[
               Text('本次提交 ${pending.quantity} 个 · ${draft!.pages} 页 A4'),
               Text(pending.codesOnly ? '仅打印识别码' : '打印黑白底图'),
@@ -857,7 +862,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
                           editable && layout != null && backgroundError == null
                           ? () => _testA4(layout)
                           : null,
-                      icon: const Icon(Icons.print_outlined, size: 18),
+                      icon: const WorkGlyph(WorkIcon.printer, size: 18),
                       label: const Text('试打一页样张'),
                     ),
                 ],
@@ -870,6 +875,8 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   }
 
   Widget _a4SettingsPanel(BuildContext context) => Card.outlined(
+    color: WorkstationStyle.card,
+    shape: WorkstationStyle.panelShape,
     margin: EdgeInsets.zero,
     child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
@@ -900,6 +907,8 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
         !_busy &&
         !_refreshing;
     return Card.outlined(
+      color: WorkstationStyle.card,
+      shape: WorkstationStyle.panelShape,
       margin: EdgeInsets.zero,
       child: Padding(
         padding: const EdgeInsets.all(20),
@@ -965,6 +974,8 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
   Widget _settingsPanel(BuildContext context) {
     final theme = Theme.of(context);
     return Card.outlined(
+      color: WorkstationStyle.card,
+      shape: WorkstationStyle.panelShape,
       margin: EdgeInsets.zero,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 18, 20, 10),
@@ -1053,41 +1064,6 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
           ),
           TextButton(onPressed: onPressed, child: Text(action)),
         ],
-      ),
-    );
-  }
-
-  Widget _notice(
-    BuildContext context,
-    String text, {
-    required IconData icon,
-    bool error = false,
-  }) {
-    final colors = Theme.of(context).colorScheme;
-    final foreground = error ? colors.onErrorContainer : colors.onSurface;
-    return Semantics(
-      liveRegion: true,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: error ? colors.errorContainer : colors.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Row(
-            spacing: 10,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(icon, size: 18, color: foreground),
-              Expanded(
-                child: WorkstationSelectableText(
-                  text,
-                  style: TextStyle(color: foreground),
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -1183,11 +1159,10 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
       ],
     );
     final kind = _ExportType.of(batch);
-    final dark = theme.brightness == Brightness.dark;
+
     final typeColor = switch (kind) {
-      _ExportType.a4 => dark ? Colors.blue.shade200 : Colors.blue.shade800,
-      _ExportType.card =>
-        dark ? Colors.orange.shade200 : Colors.orange.shade900,
+      _ExportType.a4 => WorkstationStyle.ink,
+      _ExportType.card => WorkstationStyle.brandText,
       _ => colors.onSurfaceVariant,
     };
     final type = _badge(context, kind.label, switch (kind) {
@@ -1213,9 +1188,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
               context,
               printed ? '已打印' : '已打印 $count/${batch.partCount} 卷',
               printed ? Icons.check : Icons.print_outlined,
-              printed
-                  ? (dark ? Colors.teal.shade200 : Colors.teal.shade800)
-                  : colors.primary,
+              printed ? WorkstationStyle.ok : colors.primary,
             ),
           ),
         if (!batch.ready || count == 0)
@@ -1224,9 +1197,9 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
             batch.ready ? '已生成' : batch.statusLabel,
             Icons.circle,
             batch.ready
-                ? colors.tertiary
+                ? WorkstationStyle.ok
                 : batch.status == 'FAILED'
-                ? colors.error
+                ? WorkstationStyle.bad
                 : colors.onSurfaceVariant,
           ),
         if (batch.error case final error? when batch.status == 'FAILED')
@@ -1241,7 +1214,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
         if (batch.ready) ...[
           TextButton.icon(
             onPressed: _busy ? null : () => _openExport(batch, printing: false),
-            icon: const Icon(Icons.download_outlined, size: 18),
+            icon: const WorkGlyph(WorkIcon.download, size: 18),
             label: const Text('下载'),
           ),
           if (batch.format == PickupFormat.pdf && _supportsPrinting)
@@ -1249,7 +1222,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
               onPressed: _busy
                   ? null
                   : () => _openExport(batch, printing: true),
-              icon: const Icon(Icons.print_outlined, size: 18),
+              icon: const WorkGlyph(WorkIcon.printer, size: 18),
               label: Text(printed ? '重新打印' : '打印'),
             ),
         ],
@@ -1302,6 +1275,13 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
       children: [
         for (final value in [_ExportType.all, _ExportType.a4, _ExportType.card])
           ChoiceChip(
+            selectedColor: WorkstationStyle.accentSoft,
+            shape: WorkstationStyle.controlShape,
+            labelStyle: TextStyle(
+              color: _filter == value
+                  ? WorkstationStyle.brandText
+                  : WorkstationStyle.ink,
+            ),
             label: Text(value.label),
             selected: _filter == value,
             showCheckmark: false,
@@ -1316,6 +1296,8 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
       color: theme.colorScheme.onSurfaceVariant,
     );
     return Card.outlined(
+      color: WorkstationStyle.card,
+      shape: WorkstationStyle.panelShape,
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -1335,7 +1317,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
                           setState(() => _error = null);
                           unawaited(_refresh());
                         },
-                  icon: const Icon(Icons.refresh, size: 18),
+                  icon: const WorkGlyph(WorkIcon.refresh, size: 18),
                   label: const Text('刷新'),
                 ),
               ],
@@ -1349,12 +1331,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
           if (_listError case final listError?)
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
-              child: _notice(
-                context,
-                listError,
-                icon: Icons.error_outline,
-                error: true,
-              ),
+              child: WorkstationNotice(listError, tone: NoticeTone.error),
             ),
           if (visible.isEmpty && _listError == null)
             Padding(
@@ -1368,7 +1345,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
             ),
           if (wide && visible.isNotEmpty)
             ColoredBox(
-              color: theme.colorScheme.surfaceContainerLow,
+              color: WorkstationStyle.subtle,
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 18,
@@ -1398,7 +1375,7 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
     children: [
       Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1040),
+          constraints: const BoxConstraints(maxWidth: 1120),
           child: LayoutBuilder(
             builder: (context, constraints) {
               final wide = constraints.maxWidth >= 768;
@@ -1447,16 +1424,15 @@ class _ScenicPickupCardsPageState extends State<_ScenicPickupCardsPage> {
                     generate,
                     settings,
                   ],
-                  if (_busy || _refreshing) const LinearProgressIndicator(),
+                  SizedBox(
+                    height: 2,
+                    child: _busy || _refreshing
+                        ? const LinearProgressIndicator()
+                        : null,
+                  ),
                   if (_error case final error?)
-                    _notice(
-                      context,
-                      error,
-                      icon: Icons.error_outline,
-                      error: true,
-                    ),
-                  if (_message case final message?)
-                    _notice(context, message, icon: Icons.check_circle_outline),
+                    WorkstationNotice(error, tone: NoticeTone.error),
+                  if (_message case final message?) WorkstationNotice(message),
                   _recentExports(context, wide: constraints.maxWidth >= 910),
                 ],
               );

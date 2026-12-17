@@ -113,6 +113,15 @@ void main() {
     });
     addTearDown(client.close);
     await showUpload(tester, batchClient: client);
+    expect(find.text('最近入库'), findsOneWidget);
+    expect(find.text('异常'), findsOneWidget);
+    tester.view.physicalSize = const Size(680, 720);
+    await tester.pumpAndSettle();
+    expect(find.text('最近入库'), findsNothing);
+    expect(find.textContaining('待传 0 · 异常 0'), findsOneWidget);
+    expect(find.byTooltip('机位操作'), findsOneWidget);
+    tester.view.physicalSize = const Size(1280, 900);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('A08'));
     await tester.pumpAndSettle();
     if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
@@ -420,6 +429,10 @@ void main() {
 
   testWidgets('刷新机位领取审核通过的申请并直接更新列表', (tester) async {
     const store = ProfileStore();
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     const id = 'approved-station';
     const terminalId = 'completed-station';
     final token = 'a' * 64;
@@ -478,6 +491,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已绑定'), findsOneWidget);
       expect(find.text('已驳回'), findsOneWidget);
+      expect(find.text('机位编码'), findsOneWidget);
+      final scenic = find.text('测试景区').first;
+      final location = find.text('点位甲');
+      expect(
+        tester.getTopLeft(location).dy,
+        greaterThan(tester.getTopLeft(scenic).dy),
+      );
+      expect(tester.getTopLeft(location).dx, tester.getTopLeft(scenic).dx);
+      expect(find.text('复制申请编号'), findsNWidgets(2));
       await tester.pumpWidget(const SizedBox.shrink());
     }, () => client);
   });

@@ -254,6 +254,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           alignment: Alignment.centerLeft,
           child: TextButton(
             onPressed: _stopPrinting,
+            style: TextButton.styleFrom(foregroundColor: WorkstationStyle.bad),
             child: const Text('停止打印服务'),
           ),
         )
@@ -533,7 +534,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               ),
               leading: IconButton(
                 tooltip: showQueue ? '返回打印点列表' : '返回工作台',
-                icon: const Icon(Icons.arrow_back),
+                icon: const WorkGlyph(WorkIcon.back, size: 22),
                 onPressed: () {
                   _scaffoldKey.currentState?.closeEndDrawer();
                   if (showQueue) {
@@ -547,6 +548,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               title: const Text(
                 '打印照片',
                 style: TextStyle(
+                  fontSize: 18,
                   color: WorkstationStyle.ink,
                   fontWeight: FontWeight.w700,
                 ),
@@ -566,7 +568,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                         ? (check) => IconButton(
                             tooltip: check == null ? '正在检查…' : '检查更新',
                             onPressed: check,
-                            icon: const Icon(Icons.system_update_alt),
+                            icon: const WorkGlyph(WorkIcon.download),
                           )
                         : null,
                   ),
@@ -579,12 +581,18 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         key: _scaffoldKey,
         backgroundColor: Colors.transparent,
         endDrawer: Drawer(
+          shape: const RoundedRectangleBorder(),
           width: MediaQuery.sizeOf(context).width.clamp(280, 560),
           backgroundColor: WorkstationStyle.card,
           child: SafeArea(
             child: Column(
               children: [
                 ListTile(
+                  leading: const WorkGlyph(
+                    WorkIcon.sliders,
+                    color: WorkstationStyle.accent,
+                    size: 24,
+                  ),
                   title: const Text(
                     '打印设置',
                     style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
@@ -593,7 +601,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                     tooltip: '关闭打印设置',
                     onPressed: () =>
                         _scaffoldKey.currentState?.closeEndDrawer(),
-                    icon: const Icon(Icons.close),
+                    icon: const WorkGlyph(WorkIcon.close),
                   ),
                 ),
                 const Divider(height: 1, color: WorkstationStyle.line),
@@ -717,7 +725,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     key: const ValueKey('print-settings-button'),
     onPressed: openConfig,
     style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-    icon: const Icon(Icons.tune_outlined, size: 18),
+    icon: const WorkGlyph(WorkIcon.sliders),
     label: const Text('打印设置'),
   );
 
@@ -826,7 +834,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             Icon(
               bridge.connected ? Icons.check_circle_outline : Icons.sync,
               size: 18,
-              color: bridge.connected ? accent : muted,
+              color: bridge.connected ? WorkstationStyle.ok : muted,
             ),
             const SizedBox(width: 6),
             Text(
@@ -888,11 +896,11 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 MediaQuery.textScalerOf(context).scale(14) <= 17;
             final header = table && jobs.isNotEmpty
                 ? ColoredBox(
-                    color: WorkstationStyle.bg,
+                    color: WorkstationStyle.subtle,
                     child: DefaultTextStyle.merge(
                       style: const TextStyle(
                         color: WorkstationStyle.muted,
-                        fontSize: 12,
+                        fontSize: 14,
                         fontWeight: FontWeight.w600,
                       ),
                       child: _queueColumns(
@@ -963,14 +971,40 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                   Expanded(
                     child: jobs.isEmpty
                         ? Center(
-                            child: Text(
-                              _emptyQueueMessage(
-                                generating,
-                                loading,
-                                listError,
-                              ),
-                              style: const TextStyle(
-                                color: WorkstationStyle.muted,
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.all(16),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                spacing: 12,
+                                children: [
+                                  if (!loading &&
+                                      (listError == null || listError.isEmpty))
+                                    WorkGlyph(
+                                      generating
+                                          ? WorkIcon.image
+                                          : WorkIcon.printer,
+                                      size: 48,
+                                      color: const Color(0xffa7aeb8),
+                                    ),
+                                  Text(
+                                    _emptyQueueMessage(
+                                      generating,
+                                      loading,
+                                      listError,
+                                    ),
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                      color:
+                                          !loading &&
+                                              listError != null &&
+                                              listError.isNotEmpty
+                                          ? WorkstationStyle.bad
+                                          : WorkstationStyle.muted,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           )
@@ -1008,7 +1042,10 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                           onPressed: number > 1 && !bridge.queryBusy
                               ? () => query(number: number - 1)
                               : null,
-                          icon: const Icon(Icons.chevron_left),
+                          icon: const RotatedBox(
+                            quarterTurns: 2,
+                            child: WorkGlyph(WorkIcon.chevR),
+                          ),
                         ),
                         IconButton(
                           tooltip: '下一页',
@@ -1016,7 +1053,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                               number * pageSize < total && !bridge.queryBusy
                               ? () => query(number: number + 1)
                               : null,
-                          icon: const Icon(Icons.chevron_right),
+                          icon: const WorkGlyph(WorkIcon.chevR),
                         ),
                       ],
                     ),
@@ -1094,14 +1131,19 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 onPressed: bridge.queryBusy
                     ? null
                     : () => query(number: pageNumber),
-                icon: const Icon(Icons.refresh, size: 20),
+                style: IconButton.styleFrom(
+                  foregroundColor: WorkstationStyle.brandText,
+                  backgroundColor: WorkstationStyle.accentSoft,
+                  shape: WorkstationStyle.controlShape,
+                ),
+                icon: const WorkGlyph(WorkIcon.refresh),
               ),
             ],
             if (widget.embedded && bridge.canSend)
               TextButton.icon(
                 style: _queueButtonStyle(),
                 onPressed: _openLogs,
-                icon: const Icon(Icons.history, size: 18),
+                icon: const WorkGlyph(WorkIcon.history, size: 18),
                 label: const Text('打印记录'),
               ),
           ],
@@ -1116,12 +1158,18 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         child: TextButton(
           style: _queueButtonStyle(
             foreground: active
-                ? WorkstationStyle.accent
+                ? WorkstationStyle.brandText
                 : WorkstationStyle.muted,
             background: active ? WorkstationStyle.accentSoft : null,
           ),
           onPressed: bridge.queryBusy ? null : onPressed,
-          child: Text(label),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+              fontSize: 15,
+            ),
+          ),
         ),
       );
 
@@ -1364,7 +1412,16 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           },
     };
     final statuses = {for (final job in jobs) '${job['id']}': job['status']};
-    final attempts = {for (final job in jobs) '${job['id']}': job['attempt']};
+    final interrupted = {
+      for (final job in jobs)
+        if (action == _JobAction.confirm && job['status'] == 'RECOVERY_REQUIRED')
+          '${job['id']}': job['attempt'],
+    };
+    final attempts = {
+      for (final job in jobs)
+        if (!interrupted.containsKey('${job['id']}'))
+          '${job['id']}': job['attempt'],
+    };
     if (action == _JobAction.resume &&
         !await confirm('续打剩余照片', '补纸后请先核对纸面和打印队列。照片未出齐且队列无待出作业时再续打。', '续打')) {
       return;
@@ -1381,6 +1438,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         if (queuedCounts.isNotEmpty)
           '待打印 ${queuedCounts.length} 单，共 ${queuedCounts.values.reduce((a, b) => a + b)} 张，按整单登记。',
         '打印任务 ${ids.map((id) => "#$id").join("、")}',
+        if (interrupted.isNotEmpty)
+          '待核对 ${interrupted.length} 单将按整单出齐登记，不补印，也不会取消系统队列中的作业。',
       ].join('\n');
       final minimum = <String, int>{
         for (final job in jobs)
@@ -1403,8 +1462,15 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       return;
     }
     if (mounted) {
+      if (interrupted.isNotEmpty) {
+        if (!await perform('confirmInterrupted', [interrupted]) ||
+            !mounted ||
+            attempts.isEmpty) {
+          return;
+        }
+      }
       await perform(action.method, [
-        ids,
+        interrupted.isEmpty ? ids : attempts.keys.toList(),
         if (action == _JobAction.confirm || action == _JobAction.reset)
           attempts,
         if (action == _JobAction.reset) statuses,
@@ -1885,7 +1951,13 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         mainAxisSize: MainAxisSize.min,
         children: [
           OutlinedButton(
-            style: _rowButtonStyle(WorkstationStyle.accent),
+            style: _rowButtonStyle(WorkstationStyle.brandText).copyWith(
+              backgroundColor: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.disabled)
+                    ? null
+                    : WorkstationStyle.accentSoft,
+              ),
+            ),
             onPressed: bridge.busy
                 ? null
                 : canResume
@@ -1937,7 +2009,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
 
   static const _jobMeta = TextStyle(
     color: WorkstationStyle.muted,
-    fontSize: 12,
+    fontSize: 13,
     fontFeatures: [FontFeature.tabularFigures()],
   );
 
@@ -1974,6 +2046,7 @@ enum _JobAction {
       _JobAction.print => status == 'QUEUED',
       _JobAction.resume => _canResume(job),
       _JobAction.confirm =>
+        status == 'RECOVERY_REQUIRED' ||
         status == 'FAILED' ||
             status == 'UNKNOWN' ||
             (status == 'QUEUED' &&
@@ -2003,22 +2076,22 @@ class StatusBadge extends StatelessWidget {
       'QUEUED' => ('待打印', WorkstationStyle.muted, WorkstationStyle.bg),
       _generatingFilter => (
         'AI 创意生成中',
-        WorkstationStyle.accent,
+        WorkstationStyle.brandText,
         WorkstationStyle.accentSoft,
       ),
       'CLAIMED' => (
         '已领取',
-        WorkstationStyle.accent,
+        WorkstationStyle.brandText,
         WorkstationStyle.accentSoft,
       ),
       'PRINTING' => (
         '打印中',
-        WorkstationStyle.accent,
+        WorkstationStyle.brandText,
         WorkstationStyle.accentSoft,
       ),
       'PREPARING' => (
         '准备打印',
-        WorkstationStyle.accent,
+        WorkstationStyle.brandText,
         WorkstationStyle.accentSoft,
       ),
       'CANCELLING' => (
@@ -2028,7 +2101,7 @@ class StatusBadge extends StatelessWidget {
       ),
       'REPORTING' => (
         '正在回写',
-        WorkstationStyle.accent,
+        WorkstationStyle.brandText,
         WorkstationStyle.accentSoft,
       ),
       'CANCELLED' => ('已取消', WorkstationStyle.muted, WorkstationStyle.bg),

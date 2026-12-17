@@ -60,36 +60,38 @@ class _JobCreatedRangeFieldState extends State<JobCreatedRangeField> {
         child: Material(
           key: _fieldKey,
           color: WorkstationStyle.card,
-          borderRadius: BorderRadius.circular(4),
+          borderRadius: BorderRadius.circular(8),
           child: InkWell(
             onTap: widget.enabled ? _toggle : null,
-            borderRadius: BorderRadius.circular(4),
+            borderRadius: BorderRadius.circular(8),
             child: Container(
-              height: 32,
+              constraints: const BoxConstraints(minHeight: 40),
               padding: const EdgeInsets.only(left: 10, right: 8),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: BorderRadius.circular(8),
                 border: Border.all(
                   color: _portal.isShowing
                       ? WorkstationStyle.accent
-                      : const Color(0xffdcdfe6),
+                      : WorkstationStyle.controlBorder,
                 ),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: maxLabel),
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: value == null
-                            ? WorkstationStyle.muted
-                            : WorkstationStyle.ink,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                  Flexible(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: maxLabel),
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: value == null
+                              ? WorkstationStyle.muted
+                              : WorkstationStyle.ink,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ),
                   ),
@@ -803,8 +805,8 @@ class _ClockField extends StatelessWidget {
         decoration: InputDecoration(
           isDense: true,
           contentPadding: const EdgeInsets.symmetric(vertical: 6),
-          border: _border(const Color(0xffdcdfe6)),
-          enabledBorder: _border(const Color(0xffdcdfe6)),
+          border: _border(WorkstationStyle.controlBorder),
+          enabledBorder: _border(WorkstationStyle.controlBorder),
           focusedBorder: _border(WorkstationStyle.accent),
         ),
         onChanged: (value) {
@@ -819,7 +821,7 @@ class _ClockField extends StatelessWidget {
   }
 
   OutlineInputBorder _border(Color color) => OutlineInputBorder(
-    borderRadius: BorderRadius.circular(4),
+    borderRadius: BorderRadius.circular(8),
     borderSide: BorderSide(color: color),
   );
 }

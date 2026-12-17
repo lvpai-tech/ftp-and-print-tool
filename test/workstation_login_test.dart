@@ -101,6 +101,10 @@ void main() {
       ),
     );
     await tester.pump();
+    expect(
+      find.image(const AssetImage('assets/branding/wordmark.png')),
+      findsOneWidget,
+    );
     final fields = find.byType(TextField);
     final send = find.widgetWithText(OutlinedButton, '获取验证码');
     await tester.ensureVisible(send);

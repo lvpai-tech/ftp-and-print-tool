@@ -1,7 +1,6 @@
-import 'package:material_ui/material_ui.dart';
+import '../../ui/design.dart';
 
-const ink = Color(0xff172b35);
-const accent = Color(0xff167769);
-const muted = Color(0xff63747c);
-
+const ink = WorkstationStyle.ink;
+const accent = WorkstationStyle.accent;
+const muted = WorkstationStyle.muted;
 typedef Perform = Future<bool> Function(String method, [List<dynamic> args]);

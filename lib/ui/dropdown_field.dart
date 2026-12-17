@@ -14,6 +14,7 @@ class DropdownField<T extends Object> extends StatelessWidget {
     this.errorText,
     this.searchHint,
     this.icon,
+    this.leading,
     this.showLabel = true,
     this.buttonStyle,
     this.menuWidth,
@@ -26,6 +27,7 @@ class DropdownField<T extends Object> extends StatelessWidget {
   final ValueChanged<T>? onChanged;
   final String? errorText, searchHint;
   final IconData? icon;
+  final Widget? leading;
   final bool showLabel;
   final ButtonStyle? buttonStyle;
   final double? menuWidth;
@@ -99,8 +101,8 @@ class DropdownField<T extends Object> extends StatelessWidget {
                       .merge(buttonStyle),
               child: Row(
                 children: [
-                  if (icon case final leading?) ...[
-                    Icon(leading, size: 17),
+                  if (leading != null || icon != null) ...[
+                    leading ?? Icon(icon, size: 17),
                     const SizedBox(width: 8),
                   ],
                   Expanded(

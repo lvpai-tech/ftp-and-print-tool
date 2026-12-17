@@ -66,7 +66,7 @@ class PrintLocationsPage extends StatelessWidget {
                             '打印点',
                             style: TextStyle(
                               color: WorkstationStyle.ink,
-                              fontSize: 26,
+                              fontSize: 28,
                               fontWeight: FontWeight.w800,
                             ),
                           ),
@@ -74,6 +74,7 @@ class PrintLocationsPage extends StatelessWidget {
                           Text(
                             '本机已开通 ${profiles.length} 个打印点',
                             style: const TextStyle(
+                              fontSize: 15,
                               color: WorkstationStyle.muted,
                             ),
                           ),
@@ -112,18 +113,7 @@ class PrintLocationsPage extends StatelessWidget {
                                     ),
                                   ),
                                 ),
-                              for (final profile in profiles)
-                                _locationCard(
-                                  context,
-                                  profile,
-                                  location: locations[profile['id']],
-                                  current: profile['id'] == activeId,
-                                  canRemove:
-                                      bridge.canSend &&
-                                      profiles.length > 1 &&
-                                      !locked,
-                                  locked: locked,
-                                ),
+                              _locations(profiles, locations, activeId, locked),
                             ],
                           ),
                   ),
@@ -141,10 +131,10 @@ class PrintLocationsPage extends StatelessWidget {
     padding: const EdgeInsets.all(28),
     child: Column(
       children: [
-        const Icon(
-          Icons.print_outlined,
-          size: 36,
-          color: WorkstationStyle.accent,
+        const WorkGlyph(
+          WorkIcon.printer,
+          size: 48,
+          color: WorkstationStyle.muted,
         ),
         const SizedBox(height: 12),
         const Text(
@@ -165,9 +155,58 @@ class PrintLocationsPage extends StatelessWidget {
     ),
   );
 
+  Widget _locations(
+    List<Json> profiles,
+    Map<String, String> locations,
+    Object? activeId,
+    bool locked,
+  ) => LayoutBuilder(
+    builder: (context, bounds) {
+      final wide =
+          bounds.maxWidth >= 680 &&
+          MediaQuery.textScalerOf(context).scale(14) <= 17;
+      final list = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (wide)
+            const WorkTableRow(
+              header: true,
+              flex: _columns,
+              cells: [
+                Text('打印点名称'),
+                Text('状态'),
+                Align(alignment: Alignment.centerRight, child: Text('操作')),
+              ],
+            ),
+          for (final profile in profiles)
+            _locationCard(
+              context,
+              profile,
+              wide: wide,
+              location: locations[profile['id']],
+              current: profile['id'] == activeId,
+              canRemove: bridge.canSend && profiles.length > 1 && !locked,
+              locked: locked,
+            ),
+        ],
+      );
+      if (!wide) return list;
+      return Material(
+        color: WorkstationStyle.card,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(WorkstationStyle.radius),
+          side: const BorderSide(color: WorkstationStyle.line),
+        ),
+        child: list,
+      );
+    },
+  );
+  static const _columns = [55, 28, 17];
   Widget _locationCard(
     BuildContext context,
     Json profile, {
+    required bool wide,
     required String? location,
     required bool current,
     required bool canRemove,
@@ -190,78 +229,111 @@ class PrintLocationsPage extends StatelessWidget {
         : bridge.state['autoPrint'] == true
         ? '自动打印已开启'
         : '当前使用';
+
+    final key = ValueKey('print-location-$id');
+    final onTap = current || !locked ? () => onOpen(id) : null;
+    final leading = Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: current ? WorkstationStyle.accentSoft : WorkstationStyle.bg,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: WorkGlyph(
+        WorkIcon.printer,
+        size: 24,
+        color: current ? WorkstationStyle.accent : WorkstationStyle.muted,
+      ),
+    );
+    final identity = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 4,
+      children: [
+        Text(
+          title,
+          style: TextStyle(
+            color: WorkstationStyle.ink,
+            fontSize: wide ? 18 : 16,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        if (location != null)
+          Text(
+            scenic,
+            style: const TextStyle(color: WorkstationStyle.muted, fontSize: 14),
+          ),
+      ],
+    );
+    final active = current && bridge.canSend;
+    final badge = StatusTag(
+      label: status,
+      color: active ? WorkstationStyle.ok : WorkstationStyle.muted,
+      soft: active ? WorkstationStyle.okSoft : WorkstationStyle.bg,
+    );
+    final actions = Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        if (!current)
+          PopupMenuButton<String>(
+            tooltip: '打印点操作',
+            icon: const WorkGlyph(WorkIcon.moreH),
+            enabled: canRemove,
+            onSelected: (_) => _remove(context, id, title),
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'remove', child: Text('从本机移除')),
+            ],
+          ),
+        if (onTap == null)
+          const Icon(
+            Icons.lock_outline,
+            size: 20,
+            color: WorkstationStyle.muted,
+          )
+        else
+          const WorkGlyph(WorkIcon.chevR, color: WorkstationStyle.muted),
+      ],
+    );
+    if (wide) {
+      return InkWell(
+        key: key,
+        onTap: onTap,
+        hoverColor: WorkstationStyle.accentSoft,
+        child: WorkTableRow(
+          flex: _columns,
+          cells: [
+            Row(
+              spacing: 12,
+              children: [
+                leading,
+                Expanded(child: identity),
+              ],
+            ),
+            Align(alignment: Alignment.centerLeft, child: badge),
+            actions,
+          ],
+        ),
+      );
+    }
     return Padding(
-      key: ValueKey('print-location-$id'),
+      key: key,
       padding: const EdgeInsets.only(bottom: 10),
       child: Material(
         color: WorkstationStyle.card,
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(WorkstationStyle.radius),
-          side: BorderSide(
-            color: current ? WorkstationStyle.accent : WorkstationStyle.line,
-          ),
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: WorkstationStyle.line),
         ),
         child: ListTile(
-          contentPadding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
-          leading: Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: current
-                  ? WorkstationStyle.accentSoft
-                  : WorkstationStyle.bg,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(
-              Icons.print_outlined,
-              color: current ? WorkstationStyle.accent : WorkstationStyle.muted,
-            ),
+          contentPadding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+          leading: leading,
+          title: identity,
+          subtitle: Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Align(alignment: Alignment.centerLeft, child: badge),
           ),
-          title: Text(
-            title,
-            style: const TextStyle(
-              color: WorkstationStyle.ink,
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          subtitle: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (location != null)
-                Text(
-                  scenic,
-                  style: const TextStyle(color: WorkstationStyle.muted),
-                ),
-              const SizedBox(height: 4),
-              StatusTag(
-                label: status,
-                color: current ? WorkstationStyle.ok : WorkstationStyle.muted,
-                soft: current ? WorkstationStyle.okSoft : WorkstationStyle.bg,
-              ),
-            ],
-          ),
-          onTap: current || !locked ? () => onOpen(id) : null,
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (!current)
-                PopupMenuButton<String>(
-                  tooltip: '打印点操作',
-                  enabled: canRemove,
-                  onSelected: (_) => _remove(context, id, title),
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'remove', child: Text('从本机移除')),
-                  ],
-                ),
-              Icon(
-                current || !locked ? Icons.chevron_right : Icons.lock_outline,
-                size: 20,
-                color: WorkstationStyle.muted,
-              ),
-            ],
-          ),
+          onTap: onTap,
+          trailing: actions,
         ),
       ),
     );
@@ -270,6 +342,7 @@ class PrintLocationsPage extends StatelessWidget {
   Future<void> _remove(BuildContext context, String id, String title) async {
     final agreed = await showAppConfirm(
       context,
+      destructive: true,
       title: '从本机移除打印点？',
       message: '将从本机列表移除「$title」。景区的工单和打印记录会保留。',
       action: '移除',

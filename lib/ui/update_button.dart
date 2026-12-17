@@ -10,6 +10,9 @@ import '../release/desktop_update.dart';
 import '../release/update_service.dart';
 import '../workstation_session.dart';
 import 'app_dialogs.dart';
+import 'design.dart';
+import 'workstation_form_dialog.dart';
+import 'workstation_notice.dart';
 import 'workstation_selectable_text.dart';
 
 class UpdateButton extends StatefulWidget {
@@ -82,7 +85,7 @@ class _UpdateButtonState extends State<UpdateButton> {
     return widget.builder?.call(check) ??
         TextButton.icon(
           onPressed: check,
-          icon: const Icon(Icons.system_update_alt, size: 20),
+          icon: const WorkGlyph(WorkIcon.download),
           label: Text(_busy ? '正在检查…' : '检查更新'),
         );
   }
@@ -104,6 +107,7 @@ class _UpdateDialog extends StatefulWidget {
 class _UpdateDialogState extends State<_UpdateDialog> {
   bool _busy = false;
   double _progress = 0;
+  bool _failed = false;
   String _message = '';
   File? _file;
 
@@ -111,6 +115,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     setState(() {
       _busy = true;
       _message = '';
+      _failed = false;
+      if (_file == null) _progress = 0;
     });
     try {
       if (widget.release.platform == 'ios') {
@@ -140,11 +146,10 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       }
     } catch (error) {
       if (mounted) {
-        setState(
-          () => _message = error is StateError
-              ? error.message
-              : '下载失败，请检查网络及存储空间',
-        );
+        setState(() {
+          _failed = true;
+          _message = error is StateError ? error.message : '下载失败，请检查网络及存储空间';
+        });
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -160,7 +165,12 @@ class _UpdateDialogState extends State<_UpdateDialog> {
         throw StateError('无法打开更新包，请按显示路径手动打开');
       }
     } catch (_) {
-      if (mounted) setState(() => _message = '无法打开更新包，请按显示路径手动打开');
+      if (mounted) {
+        setState(() {
+          _failed = true;
+          _message = '无法打开更新包，请按显示路径手动打开';
+        });
+      }
     }
   }
 
@@ -176,46 +186,86 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     };
     return PopScope(
       canPop: !_busy,
-      child: AlertDialog(
-        title: Text('发现新版本 ${release.version}'),
-        content: SizedBox(
-          width: 440,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '${release.platform} · ${release.channel} · code ${release.code}',
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  ios
-                      ? '前往官方安装入口完成更新。'
-                      : widget.install != null
-                      ? '下载校验后，等待当前上传和打印完成，再覆盖安装并重启。'
-                      : '更新包 ${(release.size / 1048576).toStringAsFixed(1)} MiB，下载后校验完整性。'
-                            '$manualInstallHint',
-                ),
-                if (_busy)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: LinearProgressIndicator(
-                      value: ios ? null : _progress,
-                    ),
-                  ),
-                if (_message.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Text(_message),
-                  ),
-                if (_file != null) WorkstationSelectableText(_file!.path),
-              ],
+      child: WorkstationFormDialog(
+        title: '发现新版本 ${release.version}',
+        titleLeading: const WorkGlyph(
+          WorkIcon.download,
+          color: WorkstationStyle.accent,
+        ),
+        canClose: !_busy,
+        width: 500,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${release.platform} · ${release.channel} · code ${release.code}',
+              style: const TextStyle(
+                color: WorkstationStyle.muted,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
             ),
-          ),
+            const SizedBox(height: 12),
+            Text(
+              ios
+                  ? '前往官方安装入口完成更新。'
+                  : widget.install != null
+                  ? '下载校验后，等待当前上传和打印完成，再覆盖安装并重启。'
+                  : '更新包 ${(release.size / 1048576).toStringAsFixed(1)} MiB，下载后校验完整性。'
+                        '$manualInstallHint',
+            ),
+            if (_busy)
+              Padding(
+                padding: const EdgeInsets.only(top: 16),
+                child: Row(
+                  spacing: 12,
+                  children: [
+                    Expanded(
+                      child: LinearProgressIndicator(
+                        value: ios || _file != null ? null : _progress,
+                        minHeight: 6,
+                        borderRadius: BorderRadius.circular(4),
+                        semanticsLabel: '更新进度',
+                      ),
+                    ),
+                    if (!ios && _file == null)
+                      Text(
+                        '${(_progress * 100).floor()}%',
+                        style: const TextStyle(
+                          fontFeatures: [FontFeature.tabularFigures()],
+                          color: WorkstationStyle.brandText,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            if (_message.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: WorkstationNotice(
+                  _message,
+                  tone: _failed
+                      ? NoticeTone.error
+                      : _busy
+                      ? NoticeTone.info
+                      : NoticeTone.success,
+                ),
+              ),
+            if (_file != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: WorkstationSelectableText(
+                  _file!.path,
+                  style: const TextStyle(
+                    color: WorkstationStyle.muted,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+          ],
         ),
         actions: [
-          TextButton(
+          OutlinedButton(
             onPressed: _busy ? null : () => Navigator.pop(context),
             child: const Text('关闭'),
           ),

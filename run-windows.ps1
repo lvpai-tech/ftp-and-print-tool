@@ -57,6 +57,7 @@ if (-not $PSCmdlet.ShouldProcess($PSScriptRoot, "运行 $Flutter run -d windows 
 Push-Location -LiteralPath $PSScriptRoot
 try {
     Write-Host 'Flutter 调试键：r 热重载，R 热重启，q 退出。'
+    Write-Host '修改 Windows 标题栏图标或原生代码后，请按 q 退出，再运行 .\run-windows.ps1 重新编译。'
     & $Flutter run -d windows --debug
     if ($LASTEXITCODE -ne 0) {
         throw "Flutter 启动命令失败，退出码 $LASTEXITCODE。请查看上面的日志。"

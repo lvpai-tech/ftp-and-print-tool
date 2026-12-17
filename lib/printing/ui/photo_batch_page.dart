@@ -692,7 +692,20 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                         leading: SizedBox(
                           width: 72,
                           height: 48,
-                          child: _thumbnail(photo),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              _thumbnail(photo),
+                              if (_selected.contains(photo['id']))
+                                IgnorePointer(
+                                  child: ColoredBox(
+                                    color: WorkstationStyle.accent.withValues(
+                                      alpha: .12,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                         title: Text('${_photoType(photo)} ${_time(photo)}'),
                         onTap: () => Navigator.pop(context, photo),
@@ -815,9 +828,13 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         onChanged: (value) => setState(() => _cardTailQuery = value.trim()),
         decoration: InputDecoration(
           labelText: '搜索取片码尾号',
+          contentPadding: const EdgeInsets.symmetric(
+            vertical: 10,
+            horizontal: 12,
+          ),
           isDense: true,
           constraints: const BoxConstraints(minHeight: 44),
-          prefixIcon: const Icon(Icons.search, size: 18),
+          prefixIcon: const WorkGlyph(WorkIcon.search, size: 18),
           prefixIconConstraints: const BoxConstraints(minWidth: 36),
           suffixIcon: _cardTailController.text.isEmpty
               ? null
@@ -868,7 +885,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         backgroundColor: WorkstationStyle.accentSoft,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       ),
-      icon: const Icon(Icons.refresh_rounded, size: 20),
+      icon: const WorkGlyph(WorkIcon.refresh),
     );
     final selection = OutlinedButton.icon(
       onPressed:
@@ -888,7 +905,10 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
       label: Text(_selecting ? '退出批量归集' : '批量归集'),
     );
     final controls = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      padding: EdgeInsets.symmetric(
+        horizontal: widget.inline ? 0 : 14,
+        vertical: 8,
+      ),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final heading = Column(
@@ -912,10 +932,34 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
               ),
             ],
           );
+          final readOnly =
+              widget.inline && !_uploadCanWrite && !_loading && _error == null;
+          const notice = Text('仅查看 · 请用有景区维护权限的工作台账号登录');
+          if (widget.inline &&
+              constraints.maxWidth >= 820 &&
+              MediaQuery.textScalerOf(context).scale(14) <= 17) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 8,
+              children: [
+                Row(
+                  spacing: 12,
+                  children: [
+                    Expanded(child: cardTailSearch),
+                    dateFilter,
+                    statusFilter,
+                    refresh,
+                    if (_canWrite) selection,
+                  ],
+                ),
+                if (readOnly) notice,
+              ],
+            );
+          }
           final filters = Wrap(
             spacing: 8,
             runSpacing: 6,
-            alignment: widget.inline ? WrapAlignment.end : WrapAlignment.start,
+            alignment: WrapAlignment.start,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               if (!widget.inline && stations.isNotEmpty)
@@ -947,15 +991,11 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
               refresh,
               if (_canWrite) selection,
               if (!widget.inline) cardTailSearch,
-              if (widget.inline &&
-                  !_uploadCanWrite &&
-                  !_loading &&
-                  _error == null)
-                const Text('仅查看 · 请用有景区维护权限的工作台账号登录'),
+              if (readOnly) notice,
             ],
           );
           if (widget.inline) {
-            return Align(alignment: Alignment.centerRight, child: filters);
+            return Align(alignment: Alignment.centerLeft, child: filters);
           }
           return constraints.maxWidth >= 600
               ? Row(
@@ -980,7 +1020,9 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
       ),
     );
     final header = DecoratedBox(
-      decoration: WorkstationStyle.surface(),
+      decoration: widget.inline
+          ? const BoxDecoration()
+          : WorkstationStyle.surface(),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(WorkstationStyle.radius),
         child: Column(
@@ -1113,6 +1155,35 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
           : _directory == 'all'
           ? '当天暂无收图'
           : '当天没有符合所选状态的批次';
+      if (widget.inline && !_loading) {
+        return _timelineMessage(
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 10,
+              children: [
+                Transform.rotate(
+                  angle: -.12,
+                  child: const WorkGlyph(
+                    WorkIcon.image,
+                    size: 64,
+                    color: Color(0xffa7aeb8),
+                  ),
+                ),
+                Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
       return _timelineMessage(
         Padding(
           padding: const EdgeInsets.all(20),
@@ -1263,13 +1334,13 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
       'INVALID_END' ||
       'REVIEW' => (WorkstationStyle.warn, WorkstationStyle.warnSoft),
       _ when label == '已人工调整' => (
-        WorkstationStyle.accent,
+        WorkstationStyle.brandText,
         WorkstationStyle.accentSoft,
       ),
       _ => (WorkstationStyle.muted, WorkstationStyle.bg),
     };
     final textScaler = MediaQuery.textScalerOf(context);
-    final captionLines = textScaler.scale(11) <= 11 ? 1 : 2;
+    final captionLines = textScaler.scale(12) <= 12 ? 1 : 2;
     final hasEstimatedTime = photos.any(
       (photo) => photo['estimatedReceivedAt'] == true,
     );
@@ -1281,7 +1352,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
           color: hovering
               ? WorkstationStyle.accent
               : pending
-              ? const Color(0xffedd7ae)
+              ? WorkstationStyle.warn.withValues(alpha: .32)
               : WorkstationStyle.line,
         ),
         borderRadius: BorderRadius.circular(WorkstationStyle.radius),
@@ -1309,7 +1380,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                           _label(batch),
                           style: const TextStyle(
                             color: WorkstationStyle.ink,
-                            fontSize: 16,
+                            fontSize: 17,
                             fontWeight: FontWeight.w700,
                             fontFeatures: [FontFeature.tabularFigures()],
                           ),
@@ -1399,8 +1470,8 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                 max(
                   26.0,
                   8 +
-                      textScaler.scale(11) * 1.3 * captionLines +
-                      (hasEstimatedTime ? textScaler.scale(10) * 1.3 : 0),
+                      textScaler.scale(12) * 1.3 * captionLines +
+                      (hasEstimatedTime ? textScaler.scale(11) * 1.3 : 0),
                 ),
             child: ListView.separated(
               key: PageStorageKey(batch['id']),
@@ -1451,8 +1522,10 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
             borderRadius: BorderRadius.circular(8),
             side: BorderSide(
               width: checked ? 2 : 1,
-              color: ending || checked
+              color: checked
                   ? WorkstationStyle.accent
+                  : ending
+                  ? WorkstationStyle.warn
                   : WorkstationStyle.line,
             ),
           ),
@@ -1587,11 +1660,13 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
             maxLines: captionLines,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 12,
               height: 1.3,
               fontWeight: ending ? FontWeight.w600 : FontWeight.w400,
               fontFeatures: const [FontFeature.tabularFigures()],
-              color: ending ? WorkstationStyle.accent : WorkstationStyle.muted,
+              color: ending
+                  ? WorkstationStyle.brandText
+                  : WorkstationStyle.muted,
             ),
           ),
           if (photo['estimatedReceivedAt'] == true)
@@ -1601,7 +1676,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: WorkstationStyle.muted,
-                fontSize: 10,
+                fontSize: 11,
                 height: 1.3,
               ),
             ),
@@ -1632,7 +1707,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
             style: IconButton.styleFrom(
               padding: EdgeInsets.zero,
               foregroundColor: over
-                  ? const Color(0xffaa7900)
+                  ? WorkstationStyle.warn
                   : WorkstationStyle.muted,
               side: const BorderSide(color: WorkstationStyle.line),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,

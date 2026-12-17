@@ -101,7 +101,7 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
         if (!expired)
           OutlinedButton.icon(
             onPressed: pending.length == printers.length ? null : _refresh,
-            icon: const Icon(Icons.refresh_rounded, size: 18),
+            icon: const WorkGlyph(WorkIcon.refresh, size: 18),
             label: Text(pending.isEmpty ? '刷新' : '读取中…'),
           ),
         TextButton(
@@ -139,12 +139,15 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
                             IconButton(
                               tooltip: '向左查看',
                               onPressed: () => _slide(-step),
-                              icon: const Icon(Icons.chevron_left),
+                              icon: const RotatedBox(
+                                quarterTurns: 2,
+                                child: WorkGlyph(WorkIcon.chevR),
+                              ),
                             ),
                             IconButton(
                               tooltip: '向右查看',
                               onPressed: () => _slide(step),
-                              icon: const Icon(Icons.chevron_right),
+                              icon: const WorkGlyph(WorkIcon.chevR),
                             ),
                           ],
                         ],
@@ -233,11 +236,13 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
     final failed = result?['failed'] == true;
     final jobs = (result?['jobs'] as List?)?.cast<Json>();
     final issue = failed || result != null && _hasIssue(result);
-    final color = issue
+    final color = const {'offline', 'fault'}.contains(result?['status'])
+        ? WorkstationStyle.bad
+        : issue
         ? WorkstationStyle.warn
         : result?['status'] == 'ready'
         ? WorkstationStyle.ok
-        : const Color(0xff245bdb);
+        : WorkstationStyle.brandText;
     final location = result?['location'] as String? ?? printers[name]!;
     final status = result == null
         ? '读取中…'
@@ -256,7 +261,7 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
             padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
             child: Row(
               children: [
-                Icon(Icons.print_outlined, color: color, size: 24),
+                WorkGlyph(WorkIcon.printer, color: color, size: 24),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -267,7 +272,7 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
                         child: Text(
                           name,
                           style: const TextStyle(
-                            fontSize: 15,
+                            fontSize: 16,
                             fontWeight: FontWeight.bold,
                           ),
                           maxLines: 1,
@@ -404,7 +409,7 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
                       ? WorkstationStyle.warn
                       : status == '等待中'
                       ? WorkstationStyle.muted
-                      : const Color(0xff245bdb),
+                      : WorkstationStyle.brandText,
                 ),
               ),
             ],
@@ -417,7 +422,7 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
               if (job['submittedAt'] case final String time)
                 '提交 ${_stamp(time).substring(11)}',
             ].join('  ·  '),
-            style: const TextStyle(fontSize: 12, color: WorkstationStyle.muted),
+            style: const TextStyle(fontSize: 13, color: WorkstationStyle.muted),
           ),
         ],
       ),

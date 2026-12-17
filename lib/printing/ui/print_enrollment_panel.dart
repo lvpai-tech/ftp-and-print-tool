@@ -128,6 +128,10 @@ class _PrintEnrollmentPanelState extends State<PrintEnrollmentPanel> {
           listenable: Listenable.merge([_history, _activity, widget.bridge]),
           builder: (context, _) => WorkstationFormDialog(
             title: '打印申请记录',
+            titleLeading: const WorkGlyph(
+              WorkIcon.history,
+              color: WorkstationStyle.accent,
+            ),
             width: 580,
             content: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -215,19 +219,19 @@ class _PrintEnrollmentPanelState extends State<PrintEnrollmentPanel> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Wrap(
-          spacing: 8,
+          spacing: 12,
           runSpacing: 8,
           children: [
             FilledButton.icon(
               onPressed: busy || widget.bridge.busy || !widget.bridge.canSend
                   ? null
                   : _apply,
-              icon: const Icon(Icons.add),
+              icon: const WorkGlyph(WorkIcon.plus),
               label: const Text('申请打印权限'),
             ),
             OutlinedButton.icon(
               onPressed: busy ? null : _openHistory,
-              icon: const Icon(Icons.history),
+              icon: const WorkGlyph(WorkIcon.history),
               label: Text('申请记录（${records.length}）'),
             ),
           ],
@@ -288,6 +292,10 @@ class _PrintApplicationDialogState extends State<_PrintApplicationDialog> {
     );
     return WorkstationFormDialog(
       title: '申请打印权限',
+      titleLeading: const WorkGlyph(
+        WorkIcon.printer,
+        color: WorkstationStyle.accent,
+      ),
       content: Form(
         key: _form,
         child: Column(

@@ -1324,6 +1324,69 @@ void main() {
     expect(state()['recoveryJobs'], isEmpty);
   });
 
+  test('中断单直接标记出齐，包含尚未送打的照片且不追加打印', () async {
+    await start();
+    await runtime.call('refreshJobs', []);
+    device.stopAtSubmission = 1;
+    await expectLater(
+      runtime.call('printJobs', [
+        ['1'],
+      ]),
+      throwsA(isA<StateError>()),
+    );
+    await waitFor(
+      () => state()['listBusy'] == false && state()['printBusy'] == false,
+    );
+    final attempt = state()['recoveryJobs'].single['attempt'] as int;
+    await expectLater(
+      runtime.call('confirmInterrupted', [
+        {'1': attempt + 1},
+      ]),
+      throwsA(isA<StateError>()),
+    );
+    expect(backend.reported, isEmpty);
+    await waitFor(() => state()['printBusy'] == false);
+    backend.status['1'] = 'UNKNOWN';
+    await runtime.call('confirmInterrupted', [
+      {'1': attempt},
+    ]);
+    expect(backend.status['1'], 'PRINTED');
+    expect(backend.reported.single['completedSheets'], 2);
+    expect(state()['recoveryJobs'], isEmpty);
+    expect(device.submitted, ['A']);
+  });
+
+  test('中断单人工确认后回写断网，保留整单结果并在刷新时重试', () async {
+    await start();
+    await runtime.call('refreshJobs', []);
+    device.stopAtSubmission = 1;
+    await expectLater(
+      runtime.call('printJobs', [
+        ['1'],
+      ]),
+      throwsA(isA<StateError>()),
+    );
+    await waitFor(
+      () => state()['listBusy'] == false && state()['printBusy'] == false,
+    );
+    backend.rejectResult = true;
+    await expectLater(
+      runtime.call('confirmInterrupted', [
+        {'1': state()['recoveryJobs'].single['attempt']},
+      ]),
+      throwsA(isA<StateError>()),
+    );
+    await waitFor(() => state()['printBusy'] == false);
+    expect(state()['recoveryJobs'].single['completedSheets'], 2);
+    expect(backend.reported, isEmpty);
+    backend.rejectResult = false;
+    await runtime.call('refreshJobs', []);
+    await waitFor(() => state()['printBusy'] == false);
+    expect(backend.reported.single['status'], 'PRINTED');
+    expect(state()['recoveryJobs'], isEmpty);
+    expect(device.submitted, ['A']);
+  });
+
   test('跨设备续打保留原队列进度，活动作业阻止重复送打', () async {
     await start();
     await runtime.call('refreshJobs', []);

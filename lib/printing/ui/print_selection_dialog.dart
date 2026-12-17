@@ -173,6 +173,10 @@ class _PrintSelectionDialogState extends State<PrintSelectionDialog> {
       canPop: !_sending,
       child: WorkstationFormDialog(
         title: title,
+        titleLeading: const WorkGlyph(
+          WorkIcon.printer,
+          color: WorkstationStyle.accent,
+        ),
         width: 1040,
         canClose: !_sending,
         scrollContent: false,
@@ -194,7 +198,11 @@ class _PrintSelectionDialogState extends State<PrintSelectionDialog> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(error, textAlign: TextAlign.center),
+                        Text(
+                          error,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: WorkstationStyle.bad),
+                        ),
                         TextButton(onPressed: _load, child: const Text('重新加载')),
                       ],
                     ),
@@ -258,7 +266,7 @@ class _PrintSelectionDialogState extends State<PrintSelectionDialog> {
                         shape: RoundedRectangleBorder(
                           side: BorderSide(
                             color: checked
-                                ? WorkstationStyle.accent.withValues(alpha: .55)
+                                ? WorkstationStyle.accent
                                 : WorkstationStyle.line,
                           ),
                           borderRadius: BorderRadius.circular(9),
@@ -336,6 +344,14 @@ class _PrintSelectionDialogState extends State<PrintSelectionDialog> {
                                 ),
                                 child: Text(
                                   sheet.label,
+                                  style: TextStyle(
+                                    fontWeight: checked
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: checked
+                                        ? WorkstationStyle.brandText
+                                        : WorkstationStyle.ink,
+                                  ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
@@ -356,7 +372,13 @@ class _PrintSelectionDialogState extends State<PrintSelectionDialog> {
             Text(
               '已选 $size / ${_sheets.length} 张'
               '${size == 0 ? ' · 请选择照片' : (skipped > 0 ? ' · 本单跳过 $skipped 张' : '')}',
-              style: const TextStyle(color: WorkstationStyle.accent),
+              style: TextStyle(
+                color: size == 0
+                    ? WorkstationStyle.warn
+                    : WorkstationStyle.brandText,
+                fontWeight: FontWeight.w600,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           OutlinedButton(
             onPressed: _sending ? null : () => Navigator.of(context).pop(),
@@ -366,6 +388,7 @@ class _PrintSelectionDialogState extends State<PrintSelectionDialog> {
             onPressed: _loading || _error != null || size == 0 || _sending
                 ? null
                 : _submit,
+            style: FilledButton.styleFrom(minimumSize: const Size(120, 40)),
             child: Text(_sending ? '提交中…' : '打印 $size 张'),
           ),
         ],

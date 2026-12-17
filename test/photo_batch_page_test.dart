@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lvpai_ftp_client/printing/ui/photo_batch_page.dart';
 import 'package:lvpai_ftp_client/printing/ui/photo_batch_split_dialog.dart';
+import 'package:lvpai_ftp_client/ui/design.dart' show WorkstationStyle;
 import 'package:lvpai_ftp_client/ui/upload_task_list.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -667,7 +668,7 @@ void main() {
       expect(interval.tooltip, '间隔 2 分 5 秒，超过 120 秒阈值');
       expect(
         interval.style!.foregroundColor!.resolve({}),
-        const Color(0xffaa7900),
+        WorkstationStyle.warn,
       );
       await tester.tap(find.byKey(const ValueKey('photo-interval-1-3')));
       await tester.pumpAndSettle();
@@ -1036,7 +1037,8 @@ void main() {
 
     expect(find.byType(Draggable), findsNothing);
     expect(find.byIcon(Icons.lock_outline), findsNothing);
-    final photos = find.byType(Image);
+    final photos = find.image(thumbnail);
+    expect(photos, findsNWidgets(2));
     final dialog = find.byType(AlertDialog);
     final displayed = find.descendant(
       of: dialog,
