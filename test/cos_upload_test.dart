@@ -230,6 +230,38 @@ void main() {
     });
   });
 
+  test('Windows 结束照写完后被锁，解锁后先上报再上传且只传一次', () async {
+    final fixture = await _QueueFixture.open();
+    final uploader = fixture.uploader();
+    await fixture.run(() async {
+      await uploader.start(fixture.inbox, null, cosProfile: fixture.profile);
+      final file = await samples.photo(
+        fixture.inbox,
+        '锁定 01',
+        secret: 'ABCD12345678',
+      );
+      final handle = await file.open(mode: FileMode.append);
+      try {
+        await handle.lock(FileLock.exclusive, 0, await handle.length());
+        await _until(() => uploader.issues.isNotEmpty, '文件被锁定，等待重新读取');
+        expect(fixture.noticeAttempts, 0);
+        expect(fixture.prepared, isEmpty);
+      } finally {
+        await handle.close();
+      }
+      await _until(
+        () => uploader.jobs.singleOrNull?.state == 'accepted',
+        '解锁后上传',
+      );
+      final id = uploader.jobs.single.id;
+      expect(fixture.notices, {id: 'ABCD12345678'});
+      fixture.ingested.add(id);
+      await _until(() => uploader.queueDrained, '解锁后队列清空');
+      expect(fixture.noticeAttempts, 1);
+      expect(fixture.prepared, [id]);
+    });
+  }, skip: !Platform.isWindows);
+
   test('提前上报接口失败时仍正式上传结束照', () async {
     final fixture = await _QueueFixture.open();
     final uploader = fixture.uploader();
@@ -649,14 +681,17 @@ void main() {
       );
       await station.changeFolder(selection);
       expect(station.legacy, isTrue);
+      expect(station.message, contains('再更换目录'));
       await _until(() => fixture.notices.length == 1, '失败的结束照上报恢复');
       expect(fixture.notices.values.single, 'ABCD12345678');
       expect(fixture.prepared, [original.id]);
       fixture.ingested.add(original.id);
       await _until(() => fixture.prepared.length == 2, '旧目录结束照按序上传');
       expect(fixture.prepared.last, fixture.notices.keys.single);
+      expect(station.message, isNotNull);
       fixture.ingested.add(fixture.prepared.last);
       await _until(() => station.uploader.canFinishMigration, '旧队列全部入库');
+      expect(station.message, isNull);
       await station.changeFolder(selection);
       expect(station.legacy, isFalse);
       expect(station.folder, newFolder.path);

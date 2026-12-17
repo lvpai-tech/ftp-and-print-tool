@@ -106,6 +106,7 @@ class StationUpload extends ChangeNotifier {
   bool _needsFolderConfirmation = false;
   bool get needsFolderConfirmation => enabled && _needsFolderConfirmation;
   static const folderConfirmationPrompt = '请重新确认收图目录';
+  static const _queueBlocked = '请停止向原目录投递，并处理完待传、待确认及失败照片后再更换目录';
   bool _importWritable = true;
   bool enabled;
   bool _closed = false;
@@ -135,6 +136,8 @@ class StationUpload extends ChangeNotifier {
   bool get active => busy || uploader.requiresStop;
   bool get running =>
       uploader.directoryReadable && !uploader.authorizationPaused;
+  bool get _canSwitchFolder =>
+      !uploader.authorizationPaused && uploader.canFinishMigration;
   bool get uploading => uploader.jobs.any((job) => job.state == 'uploading');
   int get pending =>
       uploader.settling +
@@ -370,9 +373,7 @@ class StationUpload extends ChangeNotifier {
         if (!same && previous != null) {
           if (restart) {
             await uploader.scanNow();
-            if (uploader.authorizationPaused || !uploader.canFinishMigration) {
-              throw StateError('请停止向原目录投递，并处理完待传、待确认及失败照片后再更换目录');
-            }
+            if (!_canSwitchFolder) throw StateError(_queueBlocked);
           } else {
             await uploader.checkQueueForChange(previous, profile);
           }
@@ -667,6 +668,7 @@ class StationUpload extends ChangeNotifier {
   }
 
   void _changed() {
+    if (message == _queueBlocked && _canSwitchFolder) message = null;
     if (_waitingForOriginal && uploader.directoryReadable) {
       _waitingForOriginal = false;
       message = null;

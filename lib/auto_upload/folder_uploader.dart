@@ -203,6 +203,7 @@ class FolderUploader extends ChangeNotifier {
   final Map<String, String> _noticeBaseline = {}, _noticeChecked = {};
   final _noticePending = <String, ({String signature, String? requestId})>{};
   static const _noticeFailed = '结束照上传状态上报失败，稍后重试';
+  static const _copyFailed = '照片不可读取或磁盘写入失败，等待重试';
   final Map<String, String> _legacyNoticeSignatures = {};
   final Set<String> _reportedEndingRequests = {};
   final Map<String, String> _duplicateSources = {};
@@ -1215,8 +1216,16 @@ class FolderUploader extends ChangeNotifier {
         if (!running) return;
         if (!copied || _signature(await file.stat()) != signature) continue;
       } catch (_) {
-        // 结束照预识别失败时，正式上传队列仍处理该文件。
         if (_signature(await file.stat()) != signature) continue;
+        // 未取得稳定副本时不能写 noticeChecked，解锁后由下一轮扫描重试。
+        // 已正式上传的上报重试不新增待准备错误，以免入库后仍阻塞换目录。
+        if (!copied) {
+          if (_waiting.any((group) => group.contains(source))) {
+            issues[source] = _copyFailed;
+          }
+          continue;
+        }
+        // 副本已就绪但预识别失败，仍允许正式上传。
       } finally {
         if (await snapshot.exists()) await snapshot.delete();
       }
@@ -1438,7 +1447,7 @@ class FolderUploader extends ChangeNotifier {
     } on HttpException {
       issues[file.path] = '无法查询照片上传记录，等待重试';
     } on FileSystemException {
-      issues[file.path] = '照片不可读取或磁盘写入失败，等待重试';
+      issues[file.path] = _copyFailed;
     } on StateError catch (e) {
       issues[file.path] = '${e.message}，等待重新检测';
     } finally {
