@@ -11,6 +11,8 @@ import 'package:lvpai_ftp_client/auto_upload/station_upload.dart';
 import 'package:lvpai_ftp_client/auto_upload/upload_folders.dart';
 import 'package:lvpai_ftp_client/auto_upload/upload_slots.dart';
 import 'package:lvpai_ftp_client/profile_store.dart';
+import 'package:lvpai_ftp_client/ui/auto_upload_panel.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import 'support/mock_workstation_credentials.dart';
@@ -713,6 +715,66 @@ void main() {
     }, skip: !Platform.isMacOS);
   }
 
+  testWidgets('旧目录可直接确认，取消后保留入口，确认后恢复监听', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    late StationUpload value;
+    await tester.runAsync(() async {
+      final camera = await Directory(p.join(root.path, 'camera')).create();
+      await store.saveCos(first);
+      await store.saveWatch(first, {'folder': camera.path, 'enabled': true});
+      value = await station(first, access: _VolumeAccess());
+      await value.restore();
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: value,
+            builder: (_, _) => AutoUploadPanel(station: value),
+          ),
+        ),
+      ),
+    );
+    final button = find.text('确认收图目录');
+    for (final size in const [
+      Size(375, 812),
+      Size(1920, 1080),
+      Size(1440, 900),
+      Size(1280, 720),
+    ]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      expect(find.text('请重新确认收图目录'), findsOneWidget);
+      expect(button.hitTestable(), findsOneWidget);
+      expect(find.text('继续监听'), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+    for (final action in ['取消', '确认是原目录']) {
+      await tester.runAsync(() async => tester.tap(button));
+      for (var i = 0; i < 80 && find.text(action).evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      expect(find.textContaining(value.folder), findsWidgets);
+      await tester.runAsync(() async {
+        await tester.tap(find.text(action));
+        for (var i = 0; i < 80 && value.busy; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(value.running, action != '取消');
+    }
+    expect(button, findsNothing);
+    expect(find.text('暂停监听'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   test('旧目录首次记录卷和文件标识，换盘后运行中和重启都停止收图', () async {
     final a = await Directory(p.join(root.path, 'camera')).create();
     await store.saveCos(first);
@@ -721,7 +783,7 @@ void main() {
     final value = await station(first, access: access);
     await value.restore();
     expect(value.running, isFalse);
-    expect(value.message, contains('确认原收图目录'));
+    expect(value.message, '请重新确认收图目录');
     expect((await store.loadWatch(first))?['directoryId'], isNull);
     await value.changeFolder((
       path: a.path,
@@ -738,6 +800,7 @@ void main() {
     await restarted.restore();
     expect(restarted.running, isFalse);
     expect(restarted.message, contains('已被替换'));
+    expect(restarted.status, '收图目录不可用');
     access.id = '1:0:42';
     await restarted.restore();
     expect(restarted.running, isTrue);

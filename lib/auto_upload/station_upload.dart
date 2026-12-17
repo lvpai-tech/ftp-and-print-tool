@@ -103,6 +103,9 @@ class StationUpload extends ChangeNotifier {
   bool _folderAcquired = false;
   bool _folderAccessFailed = false;
   bool _waitingForOriginal = false;
+  bool _needsFolderConfirmation = false;
+  bool get needsFolderConfirmation => enabled && _needsFolderConfirmation;
+  static const folderConfirmationPrompt = '请重新确认收图目录';
   bool _importWritable = true;
   bool enabled;
   bool _closed = false;
@@ -172,6 +175,7 @@ class StationUpload extends ChangeNotifier {
   String get status {
     if (busy) return '处理中';
     if (uploader.authorizationPaused) return '授权失效';
+    if (needsFolderConfirmation) return folderConfirmationPrompt;
     if (folderUnavailable) return '收图目录不可用';
     if (uploader.fatalError != null || message != null) return '需要处理';
     if (uploader.sourcesNeedingOrder.isNotEmpty) return '待确认顺序';
@@ -306,6 +310,7 @@ class StationUpload extends ChangeNotifier {
   Future<void> changeFolder(
     PickedUploadFolder picked, {
     Future<bool> Function(String path)? confirmOriginal,
+    bool originalOnly = false,
   }) => _run(
     () => _folders.change(() async {
       if (!p.isAbsolute(picked.path)) throw StateError('请选择有效的收图文件夹');
@@ -339,6 +344,9 @@ class StationUpload extends ChangeNotifier {
             !verified &&
             _directoryId == null &&
             (id != null || (_access.apple && Platform.isMacOS));
+        if (originalOnly && !upgrading) {
+          throw StateError('收图目录已变化，请检查原目录后重试。');
+        }
         if (upgrading) {
           if (confirmOriginal == null) {
             throw StateError('请确认原收图目录后再恢复监听，原队列已保留。');
@@ -417,6 +425,7 @@ class StationUpload extends ChangeNotifier {
         _folderIdentity = resolved;
         _bookmark = picked.bookmark;
         _directoryId = id;
+        _needsFolderConfirmation = false;
         if (upgrading) _scanExisting = false;
         _recoverOriginal = settings['recoverOriginal'] == true;
         _selectionId = settings['selectionId'] as int?;
@@ -446,6 +455,7 @@ class StationUpload extends ChangeNotifier {
     if (!hasFolder) return;
     final managed = !legacy && !custom;
     _folderAccessFailed = false;
+    _needsFolderConfirmation = false;
     _importWritable = true;
     try {
       if (managed) await _ensureManaged();
@@ -484,7 +494,8 @@ class StationUpload extends ChangeNotifier {
         final newId = id != null && _directoryId == null;
         if (newId && !_folderAcquired) {
           _folderAccessFailed = true;
-          throw StateError('旧版未保存目录标识，请从文件夹菜单重新选择并确认原收图目录。');
+          _needsFolderConfirmation = true;
+          throw StateError(folderConfirmationPrompt);
         }
         if (newId || _folderIdentity == null) {
           await store.saveWatch(profile, {

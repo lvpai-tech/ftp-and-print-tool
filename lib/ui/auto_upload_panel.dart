@@ -144,13 +144,16 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
     }
   }
 
-  Future<void> _pickFolder() async {
+  Future<void> _pickFolder({bool confirmCurrent = false}) async {
     setState(() => _picking = true);
     try {
-      final picked = await station.chooseFolder();
+      final picked = confirmCurrent
+          ? (path: station.folder, bookmark: null)
+          : await station.chooseFolder();
       if (picked == null || !mounted) return;
       await station.changeFolder(
         picked,
+        originalOnly: confirmCurrent,
         confirmOriginal: (path) async {
           if (!mounted) return false;
           return showAppConfirm(
@@ -224,6 +227,7 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
     final status = station.status;
     final (statusColor, statusBackground) = switch (status) {
       '授权失效' => (WorkstationStyle.bad, WorkstationStyle.badSoft),
+      StationUpload.folderConfirmationPrompt ||
       '需要处理' ||
       '待确认顺序' ||
       '有异常' => (WorkstationStyle.warn, WorkstationStyle.warnSoft),
@@ -315,9 +319,12 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
       icon: const WorkGlyph(WorkIcon.addPhoto),
       label: Text(_picking ? '正在处理…' : '导入照片'),
     );
+    final confirmFolder = station.needsFolderConfirmation;
     final VoidCallback? toggleListening =
         working || !supported || !station.hasFolder
         ? null
+        : confirmFolder
+        ? () => _pickFolder(confirmCurrent: true)
         : () => station.setEnabled(
             !uploader.running,
             scanExisting: _scanExisting,
@@ -332,9 +339,17 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
             : WorkstationStyle.accent,
         foregroundColor: WorkstationStyle.card,
       ),
-      icon: WorkGlyph(uploader.running ? WorkIcon.pause : WorkIcon.play),
+      icon: WorkGlyph(
+        confirmFolder
+            ? WorkIcon.folder
+            : uploader.running
+            ? WorkIcon.pause
+            : WorkIcon.play,
+      ),
       label: Text(
-        uploader.running
+        confirmFolder
+            ? '确认收图目录'
+            : uploader.running
             ? '暂停监听'
             : station.legacy
             ? '恢复旧目录监听'
@@ -492,7 +507,10 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
             ),
             child: const Text('选择收图文件夹'),
           );
-    final showScan = (station.legacy || station.custom) && !uploader.running;
+    final showScan =
+        !confirmFolder &&
+        (station.legacy || station.custom) &&
+        !uploader.running;
     final scanOption = FilterChip(
       label: const Text('补扫目录已有照片'),
       selected: _scanExisting ?? station.scanExisting,
