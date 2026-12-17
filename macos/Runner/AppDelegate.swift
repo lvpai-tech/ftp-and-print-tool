@@ -5,7 +5,8 @@ import FlutterMacOS
 class AppDelegate: FlutterAppDelegate {
   private var lifecycleChannel: FlutterMethodChannel?
   private var updateReadyToQuit: (() -> Bool)?
-  private var quitPending = false
+  private enum QuitState { case idle, preparing, ready }
+  private var quitState = QuitState.idle
 
   func connectLifecycle(messenger: FlutterBinaryMessenger, updateReadyToQuit: @escaping () -> Bool) {
     let channel = FlutterMethodChannel(name: "ai.lvpai.ftp/desktop-lifecycle", binaryMessenger: messenger)
@@ -22,18 +23,23 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   override func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    if quitPending { return .terminateLater }
-    // Sparkle has already drained the workstation in its prepare callback.
-    if updateReadyToQuit?() == true { return .terminateNow }
-    guard let channel = lifecycleChannel else { return .terminateCancel }
-    quitPending = true
+    // terminateLater runs a modal loop that can block Flutter's main-queue reply.
+    // Cancel this attempt and retry only after Dart has drained the workstation.
+    if quitState == .ready || updateReadyToQuit?() == true { return .terminateNow }
+    guard quitState == .idle, let channel = lifecycleChannel else { return .terminateCancel }
+    quitState = .preparing
     channel.invokeMethod("prepareQuit", arguments: nil) { [weak self] result in
       DispatchQueue.main.async {
-        self?.quitPending = false
-        sender.reply(toApplicationShouldTerminate: (result as? Bool) == true)
+        guard let self else { return }
+        guard (result as? Bool) == true else {
+          self.quitState = .idle
+          return
+        }
+        self.quitState = .ready
+        sender.terminate(nil)
       }
     }
-    return .terminateLater
+    return .terminateCancel
   }
 
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
