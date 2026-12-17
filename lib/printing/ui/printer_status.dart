@@ -36,6 +36,31 @@ String? _readTime(Json reading) {
       : null;
 }
 
+// 只决定先提示哪一项，送打检查仍使用全部系统标志。
+String _primaryReason(String reason) {
+  if (!reason.contains('、')) return reason;
+  final flags = reason.split('、');
+  for (final label in const [
+    '卡纸',
+    '盖板打开',
+    '出纸托盘已满',
+    '缺纸',
+    '等待手动进纸',
+    '纸张异常',
+    '缺墨',
+    '已暂停',
+    '内存不足',
+    '离线',
+    '拒收作业',
+    '需要人工处理',
+    '不可用',
+    '故障',
+  ]) {
+    if (flags.contains(label)) return label;
+  }
+  return reason;
+}
+
 String _detail(Json reading) {
   final status = _label(reading['status']);
   final reason = reading['reason'];
@@ -43,7 +68,9 @@ String _detail(Json reading) {
   return [
     if (reading['location'] case final String location when location.isNotEmpty)
       location,
-    if (reason is String && reason.isNotEmpty && reason != status)
+    if (const {'offline', 'fault'}.contains(reading['status']))
+      _primaryReason(_reason(reading))
+    else if (reason is String && reason.isNotEmpty && reason != status)
       '$status（$reason）'
     else
       status,
@@ -59,13 +86,18 @@ class PrinterQueueButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final readings = bridge.printerStates.toList();
-    if (!bridge.connected || readings.isEmpty) return const SizedBox.shrink();
+    if (!bridge.connected || (readings.isEmpty && !bridge.showPrinting)) {
+      return const SizedBox.shrink();
+    }
     final issues = readings.where(_hasIssue).toList();
     final fault = issues.any(
       (r) => const {'offline', 'fault'}.contains(r['status']),
     );
     final (suffix, color) = switch (issues) {
-      [final r] when fault => (_reason(r), WorkstationStyle.bad),
+      [final r] when fault => (
+        _primaryReason(_reason(r)),
+        WorkstationStyle.bad,
+      ),
       [_] => ('状态未知', WorkstationStyle.warn),
       [_, _, ...] => (
         '${issues.length} 台异常',
@@ -76,17 +108,19 @@ class PrinterQueueButton extends StatelessWidget {
             (r) => !const {'ready', 'busy'}.contains(r['status']),
           ) =>
         ('等待检测', WorkstationStyle.warn),
-      _ when bridge.printing => ('打印中', WorkstationStyle.brandText),
+      _ when bridge.showPrinting => ('打印中', WorkstationStyle.brandText),
       _ when readings.any((r) => r['status'] == 'busy') => (
         '忙碌',
         WorkstationStyle.brandText,
       ),
       _ => ('', WorkstationStyle.ok),
     };
+    final printing = suffix == '打印中';
     return Tooltip(
-      message: readings
-          .map((r) => "${r['printer']} · ${_detail(r)}")
-          .join('\n'),
+      message: [
+        if (bridge.showPrinting) '正在打印，请勿关闭设备',
+        for (final r in readings) "${r['printer']} · ${_detail(r)}",
+      ].join('\n'),
       child: TextButton.icon(
         style: TextButton.styleFrom(
           foregroundColor: issues.isEmpty ? WorkstationStyle.ink : color,
@@ -101,7 +135,27 @@ class PrinterQueueButton extends StatelessWidget {
             profile: bridge.config['activeScenicProfileId'],
           ),
         ),
-        icon: Icon(Icons.circle, size: 10, color: color),
+        icon: SizedBox.square(
+          dimension: 16,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              if (printing && !MediaQuery.disableAnimationsOf(context))
+                Positioned.fill(
+                  child: CircularProgressIndicator(
+                    color: color,
+                    strokeWidth: 2,
+                  ),
+                )
+              else
+                Icon(Icons.circle, size: 10, color: color),
+              if (!printing &&
+                  (bridge.pollingForJobs ||
+                      bridge.state['quietListing'] == true))
+                Positioned.fill(child: _QueueRefreshIndicator(color: color)),
+            ],
+          ),
+        ),
         label: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 168),
           child: Text(
@@ -114,6 +168,44 @@ class PrinterQueueButton extends StatelessWidget {
       ),
     );
   }
+}
+
+// 短请求在指示器出现前就已完成，避免状态点每隔几秒闪一下。
+class _QueueRefreshIndicator extends StatefulWidget {
+  const _QueueRefreshIndicator({required this.color});
+  final Color color;
+
+  @override
+  State<_QueueRefreshIndicator> createState() => _QueueRefreshIndicatorState();
+}
+
+class _QueueRefreshIndicatorState extends State<_QueueRefreshIndicator> {
+  late final Timer delay;
+  bool visible = false;
+
+  @override
+  void initState() {
+    super.initState();
+    delay = Timer(const Duration(milliseconds: 350), () {
+      setState(() => visible = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    delay.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => visible
+      ? CircularProgressIndicator(
+          semanticsLabel: '正在刷新打印队列',
+          color: widget.color,
+          strokeWidth: 1.5,
+          value: MediaQuery.disableAnimationsOf(context) ? .75 : null,
+        )
+      : const SizedBox.shrink();
 }
 
 Future<void> showPrinterNotReady(
@@ -328,134 +420,11 @@ class _PrinterNotReadyDialogState extends State<_PrinterNotReadyDialog> {
   );
 }
 
-class PrinterWarnings extends StatefulWidget {
-  const PrinterWarnings({
-    required this.bridge,
-    required this.errors,
-    super.key,
-  });
-  final PrintBridge bridge;
-  final Map errors;
-
-  @override
-  State<PrinterWarnings> createState() => _PrinterWarningsState();
-}
-
-class _PrinterWarningsState extends State<PrinterWarnings> {
-  final checking = <String>{};
-
-  Future<void> _check(String printer) async {
-    setState(() => checking.add(printer));
-    try {
-      final reading = await widget.bridge.refreshPrinterStatus(printer);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$printer · ${_detail(reading)}')),
-        );
-      }
-    } catch (error) {
-      if (mounted) {
-        await showAppMessage(context, message: appErrorMessage(error));
-      }
-    } finally {
-      if (mounted) setState(() => checking.remove(printer));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final bridge = widget.bridge;
-    final state = bridge.state;
-    final unready = state['unreadyPrinters'] as List? ?? const [];
-    final readings = bridge.printerStates.toList();
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxHeight: 112),
-      child: SingleChildScrollView(
-        primary: false,
-        child: Column(
-          children: [
-            for (final r in readings)
-              if (state['autoPrint'] == true &&
-                  r['autoPrint'] != false &&
-                  _hasIssue(r) &&
-                  !widget.errors.containsKey(r['printer']))
-                _row(
-                  r['printer'] as String,
-                  _reason(r),
-                  true,
-                  readings.length == 1,
-                  state['autoPrint'] == true,
-                ),
-            for (final entry in widget.errors.entries)
-              _row(
-                entry.key as String,
-                appErrorMessage(entry.value),
-                unready.contains(entry.key),
-                readings.length == 1 && readings.single['printer'] == entry.key,
-                state['autoPrint'] == true,
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _row(
-    String printer,
-    String reason,
-    bool device,
-    bool single,
-    bool auto,
-  ) {
-    final message = device ? _hint(reason) : reason;
-    final text = single && device ? message : '$printer · $message';
-    final busy = checking.contains(printer);
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      child: Row(
-        children: [
-          const Icon(
-            Icons.info_outline,
-            size: 18,
-            color: WorkstationStyle.warn,
-          ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Tooltip(
-              message: text,
-              child: Text(
-                text,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: WorkstationStyle.warn),
-              ),
-            ),
-          ),
-          if (device && widget.bridge.canSend)
-            Tooltip(
-              message: auto ? '设备就绪后将恢复自动派单' : '更新打印机状态',
-              child: TextButton(
-                onPressed: busy ? null : () => _check(printer),
-                child: Text(busy ? '检测中…' : '重新检测'),
-              ),
-            ),
-          if (device && widget.bridge.canSend)
-            TextButton(
-              onPressed: () =>
-                  _showDiagnostics(context, widget.bridge, printer),
-              child: const Text('故障详情'),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-String _hint(String reason) {
-  final faults = reason.split('、');
-  if (faults.contains('离线')) return '请检查打印机电源和连接';
-  if (faults.contains('卡纸')) return '请清除卡纸后重新检测';
-  if (faults.contains('缺纸')) return '请补充纸张后重新检测';
+String _hint(String reported) {
+  final reason = _primaryReason(reported);
+  if (reason == '离线') return '请检查打印机电源和连接';
+  if (reason == '卡纸') return '请清除卡纸后重新检测';
+  if (reason == '缺纸') return '请补充纸张后重新检测';
   if (reason == '故障') return '打印机未就绪，请查看设备面板或系统打印队列';
   return '$reason，请检查打印机状态';
 }

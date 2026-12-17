@@ -52,11 +52,17 @@ class PrintBridge extends ChangeNotifier {
       .map((e) => Map<String, dynamic>.from(e as Map))
       .toList();
   bool get printing => snapshot['state']?['printBusy'] == true;
+  bool get pollingForJobs => snapshot['state']?['pollingForJobs'] == true;
+  bool get showPrinting => printing && !pollingForJobs;
+  bool get queueBusy => working || showPrinting;
+  bool get showProgress => queueBusy && !backgroundPrinting;
   bool get busy => working || printing;
+  bool get canSwitchQueueTab =>
+      !working || snapshot['state']?['manualPrintBusy'] == true;
   bool get backgroundPrinting =>
       snapshot['state']?['backgroundPrintBusy'] == true;
   bool get queryBusy =>
-      working || printing && !readOnly && !backgroundPrinting;
+      working || showPrinting && !readOnly && !backgroundPrinting;
   Iterable<Json> get printerStates =>
       (state['printerStates'] as List? ?? const []).whereType<Json>();
 
@@ -299,6 +305,7 @@ class PrintBridge extends ChangeNotifier {
 
   Future<dynamic> run(String method, [List<dynamic> args = const []]) async {
     if (method == 'cancelPrintJob' ||
+        method == 'queryJobs' && printing && canSwitchQueueTab ||
         backgroundPrinting &&
             (NativePrintRuntime.queryCommands.contains(method) ||
                 method == 'autoPrint')) {

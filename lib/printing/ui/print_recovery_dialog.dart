@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../ui/app_dialogs.dart';
 import '../../ui/design.dart';
+import '../../ui/workstation_form_dialog.dart';
 import '../../ui/dropdown_field.dart';
 import '../print_bridge.dart';
 import 'design.dart';
@@ -24,7 +25,10 @@ class PrintRecoveryDialog extends StatefulWidget {
 
 class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
   late final _details = widget.bridge.call('recoveryDetails', [widget.jobId]);
-  final _missing = <int>{};
+  final _choices = <int, bool>{};
+  bool _selected(Map sheet) =>
+      _choices[sheet['index']] ?? (sheet['state'] == 'READY');
+
   bool _verified = false;
   bool _sending = false;
   String? _target;
@@ -54,8 +58,7 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
       final sheets = (details?['sheets'] as List? ?? const []).cast<Map>();
       final indexes = [
         for (final sheet in sheets)
-          if (sheet['state'] == 'READY' || _missing.contains(sheet['index']))
-            sheet['index'] as int,
+          if (_selected(sheet)) sheet['index'] as int,
       ];
       final conflict = details?['resultConflict'] as Map?;
       final awaitingResult = details?['resultPending'] == true;
@@ -76,86 +79,120 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
           : (options.containsKey(original) ? original as String : null);
       return PopScope(
         canPop: !_sending,
-        child: AlertDialog(
-          title: Text('核对打印 · #${widget.jobId}'),
-          content: SizedBox(
-            width: 500,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * .53,
-              ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: WorkstationFormDialog(
+          width: 744,
+          canClose: !_sending,
+          title: '核对打印 · #${widget.jobId}',
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (snapshot.hasError)
+                Text(appErrorMessage(snapshot.error!))
+              else if (details == null)
+                const LinearProgressIndicator()
+              else if (conflict != null) ...[
+                Text(
+                  '本机已完成 ${details['completedSheets']} 张，'
+                  '服务端记录为${conflict['status'] == 'PRINTED' ? '已打印' : '打印失败'}'
+                  '（${conflict['completedSheets']} 张）。',
+                ),
+                const Text('归档只保留本机记录，不更改服务端进度或出纸。请回到工单列表按实物处理，避免重复打印。'),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('已核对纸面和系统打印队列'),
+                  value: _verified,
+                  onChanged: _sending
+                      ? null
+                      : (value) => setState(() => _verified = value == true),
+                ),
+              ] else if (awaitingResult)
+                const Text('打印结果已记录，可重试回写。')
+              else ...[
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 12,
+                  runSpacing: 4,
                   children: [
-                    if (snapshot.hasError)
-                      Text(appErrorMessage(snapshot.error!))
-                    else if (details == null)
-                      const LinearProgressIndicator()
-                    else if (conflict != null) ...[
-                      Text(
-                        '本机已完成 ${details['completedSheets']} 张，'
-                        '服务端记录为${conflict['status'] == 'PRINTED' ? '已打印' : '打印失败'}'
-                        '（${conflict['completedSheets']} 张）。',
+                    Text(
+                      '选择需要补印的照片（共 ${sheets.length} 张）',
+                      style: WorkText.action,
+                    ),
+                    Text(
+                      '已选 ${indexes.length} 张补印',
+                      style: WorkText.action.copyWith(
+                        color: WorkstationStyle.brandText,
                       ),
-                      const Text('归档只保留本机记录，不更改服务端进度或出纸。请回到工单列表按实物处理，避免重复打印。'),
-                      CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('已核对纸面和系统打印队列'),
-                        value: _verified,
-                        onChanged: _sending
-                            ? null
-                            : (value) =>
-                                  setState(() => _verified = value == true),
-                      ),
-                    ] else if (awaitingResult)
-                      const Text('打印结果已记录，可重试回写。')
-                    else ...[
-                      const Text('核对系统打印队列和纸面，勾选缺少的照片。尚未送打的照片已自动选中。'),
-                      const SizedBox(height: 12),
-                      SizedBox(
-                        height: (sheets.length * 75.0)
-                            .clamp(75, 270)
-                            .toDouble(),
-                        child: ListView.builder(
-                          primary: false,
-                          itemCount: sheets.length,
-                          itemBuilder: (context, index) =>
-                              _sheetTile(sheets[index]),
-                        ),
-                      ),
-                      const Divider(),
-                      if (devices != null && indexes.isNotEmpty) ...[
-                        DropdownField<String>(
-                          label: '续打打印机',
-                          placeholder: options.isEmpty
-                              ? '暂无空闲打印机'
-                              : '选择原机或其他打印机',
-                          options: options.keys.toList(),
-                          labelFor: (name) => options[name]!,
-                          value: printer,
-                          onChanged: _sending
-                              ? null
-                              : (name) => setState(() => _target = name),
-                        ),
-                        const SizedBox(height: 8),
-                      ],
-                      CheckboxListTile(
-                        value: _verified,
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('已核对纸面和系统打印队列'),
-                        subtitle: const Text('未勾选的照片均已出纸，待补印照片没有仍在排队的作业。'),
-                        onChanged: _sending
-                            ? null
-                            : (value) =>
-                                  setState(() => _verified = value == true),
-                      ),
-                    ],
+                    ),
                   ],
                 ),
-              ),
-            ),
+                const SizedBox(height: 10),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final columns =
+                        constraints.maxWidth >= 600 &&
+                            MediaQuery.textScalerOf(context).scale(14) <= 18
+                        ? 2
+                        : 1;
+                    return ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: (MediaQuery.sizeOf(context).height - 334)
+                            .clamp(178.0, 340.0),
+                      ),
+                      child: ListView.separated(
+                        primary: false,
+                        shrinkWrap: true,
+                        itemCount: (sheets.length + columns - 1) ~/ columns,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (context, row) => Row(
+                          children: [
+                            for (var col = 0; col < columns; col++) ...[
+                              if (col > 0) const SizedBox(width: 10),
+                              Expanded(
+                                child: row * columns + col < sheets.length
+                                    ? _sheetTile(sheets[row * columns + col])
+                                    : const SizedBox.shrink(),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 16),
+                if (devices != null && indexes.isNotEmpty) ...[
+                  DropdownField<String>(
+                    label: '续打打印机',
+                    icon: Icons.print_outlined,
+                    placeholder: options.isEmpty ? '暂无空闲打印机' : '选择原机或其他打印机',
+                    options: options.keys.toList(),
+                    labelFor: (name) => options[name]!,
+                    value: printer,
+                    onChanged: _sending
+                        ? null
+                        : (name) => setState(() => _target = name),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                CheckboxListTile(
+                  value: _verified,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  activeColor: WorkstationStyle.accent,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('已核对纸面和系统打印队列'),
+                  subtitle: Text(
+                    '未选照片将记为已出纸。请确认所选照片已不在队列中。',
+                    style: WorkText.detail.copyWith(
+                      color: WorkstationStyle.muted,
+                    ),
+                  ),
+                  onChanged: _sending
+                      ? null
+                      : (value) => setState(() => _verified = value == true),
+                ),
+              ],
+            ],
           ),
           actions: [
             TextButton(
@@ -209,31 +246,80 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
     };
     final printer = sheet['printer'];
     final spoolId = sheet['spoolId'];
-    final queue = state == 'UNCERTAIN' && printer is String
-        ? '\n$printer${spoolId == null ? '' : ' · 队列作业 #$spoolId'}'
-        : '';
-    return CheckboxListTile(
+    final selected = _selected(sheet);
+    final enabled = !_sending && const {'READY', 'UNCERTAIN'}.contains(state);
+    void toggle() => setState(() {
+      _choices[index] = !selected;
+      _verified = false;
+    });
+    return Material(
       key: ValueKey(index),
-      value: state == 'READY' || _missing.contains(index),
-      contentPadding: EdgeInsets.zero,
-      title: Text('第 ${index + 1} 张 · ${sheet['label']}'),
-      subtitle: Text('$status$queue'),
-      secondary: _RecoveryThumbnail(
-        bridge: widget.bridge,
-        url: '${sheet['fileUrl']}',
+      color: WorkstationStyle.card,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(
+          color: selected
+              ? WorkstationStyle.accent.withValues(alpha: .55)
+              : WorkstationStyle.line,
+        ),
       ),
-      onChanged: _sending || state != 'UNCERTAIN'
-          ? null
-          : (value) {
-              setState(() {
-                if (value == true) {
-                  _missing.add(index);
-                } else {
-                  _missing.remove(index);
-                }
-                _verified = false;
-              });
-            },
+      clipBehavior: Clip.antiAlias,
+      child: MergeSemantics(
+        child: InkWell(
+          onTap: enabled ? toggle : null,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(9, 9, 3, 9),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: ColoredBox(
+                    color: WorkstationStyle.bg,
+                    child: _RecoveryThumbnail(
+                      bridge: widget.bridge,
+                      url: '${sheet['fileUrl']}',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '第 ${index + 1} 张 · ${sheet['label']}',
+                        style: WorkText.action,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        status,
+                        style: WorkText.detail.copyWith(
+                          color: state == 'UNCERTAIN'
+                              ? WorkstationStyle.warn
+                              : WorkstationStyle.muted,
+                        ),
+                      ),
+                      if (state == 'UNCERTAIN' && printer is String)
+                        Text(
+                          '$printer${spoolId == null ? '' : ' · #$spoolId'}',
+                          style: WorkText.caption.copyWith(
+                            color: WorkstationStyle.muted,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Checkbox(
+                  value: selected,
+                  activeColor: WorkstationStyle.accent,
+                  onChanged: enabled ? (_) => toggle() : null,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -259,15 +345,15 @@ class _RecoveryThumbnailState extends State<_RecoveryThumbnail> {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-    width: 52,
-    height: 42,
+    width: 76,
+    height: 88,
     child: FutureBuilder<String>(
       future: _image,
       builder: (context, snapshot) => snapshot.hasData
           ? Image.network(
               snapshot.data!,
               fit: BoxFit.contain,
-              cacheWidth: 104,
+              cacheWidth: 180,
               errorBuilder: (_, _, _) => const Icon(
                 Icons.photo_outlined,
                 color: WorkstationStyle.muted,

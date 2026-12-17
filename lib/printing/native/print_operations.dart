@@ -40,6 +40,7 @@ extension _PrintOperations on NativePrintRuntime {
   }
 
   void _clearPage() {
+    _hasListResult = false;
     _page = {
       'list': [],
       'total': 0,
@@ -189,6 +190,7 @@ extension _PrintOperations on NativePrintRuntime {
     } finally {
       await exceptions;
       if (version == _queryVersion) {
+        _hasListResult = true;
         _listing = false;
         _startReconcile();
         _emit();

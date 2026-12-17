@@ -629,8 +629,8 @@ int PrintPhoto(std::ostream& output, const wchar_t* name, const wchar_t* file, c
                 bool high, const PhotoOptions& options, bool layoutOnly, bool& submissionAttempted) {
   const PhotoComApartment apartment;
   const Imaging imaging;
-  // Honor embedded ICC profiles before rasterizing every photo kind to RGB.
-  Gdiplus::Image image(file, TRUE);
+  // Keep the original RGB values for the printer driver, including P3 photos.
+  Gdiplus::Image image(file, FALSE);
   if (image.GetLastStatus() != Gdiplus::Ok || !image.GetWidth() || !image.GetHeight()) {
     throw std::runtime_error("Could not decode the image");
   }

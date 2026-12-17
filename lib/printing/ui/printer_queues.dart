@@ -246,7 +246,7 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
         ? '读取中…'
         : failed
         ? '队列读取失败'
-        : _reason(result);
+        : _primaryReason(_reason(result));
     return DecoratedBox(
       decoration: BoxDecoration(
         border: Border.all(color: WorkstationStyle.line),
@@ -377,7 +377,7 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
 
   Widget _job(Json job) {
     final linked = job['order'] != null;
-    final status = job['status'] as String;
+    final status = _primaryReason(job['status'] as String);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 13),
       child: Column(

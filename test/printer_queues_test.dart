@@ -25,15 +25,15 @@ class _QueueBridge extends PrintBridge {
     if (args.first == 'B') throw StateError('failure');
     return {
       'printer': args.first,
-      'status': args.first == 'A' ? 'fault' : 'ready',
-      'reason': args.first == 'A' ? '缺纸' : '',
+      'status': args.first == 'A' ? 'offline' : 'ready',
+      'reason': args.first == 'A' ? '缺纸、离线、故障' : '',
       'checkedAt': 123456789,
       'jobs': <Json>[
         if (args.first == 'A')
           for (var i = 0; i < 24; i++)
             {
               'id': i + 1,
-              'status': '等待中',
+              'status': i == 0 ? '缺纸、故障、离线' : '等待中',
               if (i == 1) 'submittedAt': '2023-11-14T22:13:20.000Z',
             },
       ],
@@ -63,10 +63,19 @@ void main() {
     await show('打印队列 · 状态未知');
     devices.first['status'] = 'busy';
     await show('打印队列 · 忙碌');
+    expect(find.byType(CircularProgressIndicator), findsNothing);
     bridge.snapshot['state']['printBusy'] = true;
     await show('打印队列 · 打印中');
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
     devices.last.addAll({'status': 'fault', 'reason': '缺纸'});
     await show('打印队列 · 缺纸');
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    devices.last.addAll({'status': 'offline', 'reason': '故障、离线、缺纸'});
+    await show('打印队列 · 缺纸');
+    devices.last['reason'] = '缺纸、离线、卡纸';
+    await show('打印队列 · 卡纸');
+    devices.last['reason'] = '故障、离线';
+    await show('打印队列 · 离线');
     devices.first['status'] = 'offline';
     await show('打印队列 · 2 台异常');
   });
@@ -86,12 +95,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(bridge.calls, List.filled(4, 'readSystemPrintQueue'));
       expect(find.text('24 个作业'), findsOneWidget);
+      expect(find.text('缺纸'), findsNWidgets(2));
+      expect(find.textContaining('缺纸、故障、离线'), findsNothing);
+      expect(find.textContaining('缺纸、离线、故障'), findsNothing);
       expect(find.textContaining('提交 06:13:20'), findsOneWidget);
       expect(find.text('队列读取失败'), findsOneWidget);
       expect(find.text('0 个作业'), findsNWidgets(2));
       await tester.tap(find.text('故障详情'));
       await tester.pumpAndSettle();
       expect(find.text('请补充纸张后重新检测'), findsOneWidget);
+      expect(find.textContaining('缺纸、离线、故障'), findsNothing);
+      await tester.ensureVisible(find.text('技术信息'));
+      await tester.tap(find.text('技术信息'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('系统报告　缺纸、离线、故障'), findsOneWidget);
       await tester.tap(find.text('关闭').last);
       await tester.pumpAndSettle();
       await tester.drag(find.text('作业 #1'), const Offset(0, -210));

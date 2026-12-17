@@ -155,6 +155,7 @@ class TestPrintServer {
   bool rejectResult = false;
   PrintJson? resultOverride;
   Future<void> Function()? beforePrintLink;
+  void Function()? onClaim;
   String get base => 'http://127.0.0.1:${server.port}/api/operation';
 
   PrintJson job(String id, {bool preview = false}) => {
@@ -301,6 +302,7 @@ class TestPrintServer {
       status['1'] = 'PRINTED';
       data = [job('1')];
     } else if (path == '/jobs/claim') {
+      onClaim?.call();
       await request.drain<void>();
       final id = status.keys.where((id) => status[id] == 'QUEUED').firstOrNull;
       if (id != null) {
@@ -504,6 +506,26 @@ void main() {
       expect(snapshot['config']['listRefreshMs'], 100);
     });
   }
+
+  test('空领单保留互斥且不额外查询列表', () async {
+    final raw = jsonDecode(await config.readAsString()) as PrintJson;
+    await savePrintJson(config, {...raw, 'listRefreshMs': 30000});
+    backend.status.updateAll((_, _) => 'PRINTED');
+    await start();
+    await waitFor(() => state()['listBusy'] == false);
+    backend.calls.clear();
+    backend.onClaim = () {
+      expect(state()['pollingForJobs'], isTrue);
+      expect(state()['printBusy'], isTrue);
+    };
+    await runtime.call('autoPrint', [true]);
+    await waitFor(() => backend.calls.contains('/jobs/claim'));
+    await waitFor(() => state()['printBusy'] == false);
+    expect(state()['pollingForJobs'], isFalse);
+    expect(state()['listBusy'], isFalse);
+    expect(backend.calls, contains('/jobs/claim'));
+    expect(backend.calls, isNot(contains('/jobs')));
+  });
 
   test('自动领单空闲后下一轮能领取新任务', () async {
     backend.status.updateAll((_, _) => 'PRINTED');
@@ -1167,6 +1189,11 @@ void main() {
     final printing = runtime.call('printJobs', [['1']]);
     await waitFor(() => device.jobs['A'] != null);
     try {
+      await runtime.call('queryJobs', [
+        {'printStatus': 'PRINTED'},
+      ]);
+      expect(state()['manualPrintBusy'], isTrue);
+      expect(state()['jobQuery']['printStatus'], 'PRINTED');
       final job = device.jobs['A']!;
       job['status'] = 'Printing';
       final own = (await queue('A')).single as PrintJson;
@@ -1197,6 +1224,12 @@ void main() {
     expect(state()['printerErrors'], isEmpty, reason: '${backend.calls}');
     expect(device.submitted.toSet(), hasLength(2));
     expect(state()['occupiedPrinters'], containsAll(['A', 'B']));
+    await runtime.call('queryJobs', [
+      {'printStatus': 'PRINTED'},
+    ]);
+    expect(state()['jobQuery']['printStatus'], 'PRINTED');
+    expect(state()['occupiedPrinters'], containsAll(['A', 'B']));
+    await expectLater(runtime.call('printJobs', [['1']]), throwsStateError);
     device.blocking['B']!.complete();
     await waitFor(() => backend.reported.length == 2);
     expect(backend.status['1'], 'CLAIMED');
@@ -1365,6 +1398,11 @@ void main() {
     await waitFor(
       () => state()['listBusy'] == false && state()['printBusy'] == false,
     );
+    // 刷新列表会触发后台核对，此时仍持有写入锁，但不能显示为出纸。
+    await runtime.call('refreshJobs', []);
+    expect(state()['printBusy'], isTrue);
+    expect(state()['pollingForJobs'], isTrue);
+    await waitFor(() => state()['printBusy'] == false);
     final attempt = state()['recoveryJobs'].single['attempt'] as int;
     await expectLater(
       runtime.call('confirmInterrupted', [
@@ -1414,6 +1452,33 @@ void main() {
     expect(state()['recoveryJobs'], isEmpty);
     expect(device.submitted, ['A']);
   });
+
+  for (final selection in const [<int>[], [0]]) {
+    test('取消尚未送打的照片，仅补印 ${selection.length} 张', () async {
+      await start();
+      await runtime.call('refreshJobs', []);
+      device.stopAtSubmission = 1;
+      await expectLater(
+        runtime.call('printJobs', [
+          ['1'],
+        ]),
+        throwsA(isA<StateError>()),
+      );
+      await waitFor(
+        () => state()['listBusy'] == false && state()['printBusy'] == false,
+      );
+      final review = await runtime.call('recoveryDetails', ['1']) as PrintJson;
+      expect((review['sheets'] as List).last['state'], 'READY');
+      device.jobs.remove('A');
+      await runtime.call('recoverPrintJob', [
+        '1',
+        selection,
+        selection.isEmpty ? null : 'B',
+      ]);
+      expect(device.submitted, ['A', if (selection.isNotEmpty) 'B']);
+      expect(backend.reported.single['completedSheets'], 2);
+    });
+  }
 
   test('跨设备续打保留原队列进度，活动作业阻止重复送打', () async {
     await start();

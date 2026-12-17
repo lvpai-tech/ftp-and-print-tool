@@ -579,7 +579,6 @@ extension _PrintExecution on NativePrintRuntime {
       if (active) throw StateError('有照片仍在系统打印队列，请等出纸或确认已取消后再核对');
       if (_sheets(current).indexed.any(
         (entry) =>
-            entry.$2['state'] == 'READY' && !selection.contains(entry.$1) ||
             entry.$2['state'] == 'DONE' && selection.contains(entry.$1),
       )) {
         throw StateError('已核对进度有变化，请重新打开工单确认照片');
@@ -1357,6 +1356,7 @@ extension _PrintExecution on NativePrintRuntime {
     final token = _token;
     final eligible = _devices.where((row) => row['autoPrint'] == true).toList();
     var claimGate = Future<void>.value();
+    var refreshAfterDispatch = false;
     bool active() =>
         _auto &&
         !_locked &&
@@ -1400,6 +1400,7 @@ extension _PrintExecution on NativePrintRuntime {
                     _printerErrors.remove(printer);
                     break;
                   }
+                  refreshAfterDispatch = true;
                   job = printObject(response, '自动领单响应不完整');
                   _validateClaim(job, printId(job['id']));
                   _assertStorage([printId(job['id'])]);
@@ -1419,6 +1420,7 @@ extension _PrintExecution on NativePrintRuntime {
                 }
               }
             } catch (error) {
+              refreshAfterDispatch = true;
               _printerErrors[printer] = (
                 message: error is _PrintNotReady
                     ? error.faults.join('、')
@@ -1460,7 +1462,9 @@ extension _PrintExecution on NativePrintRuntime {
           _retryAutoPrinter = null;
           _dispatching = null;
           _emit();
-          _refreshLater();
+          if (refreshAfterDispatch || _store?.records.isNotEmpty == true) {
+            _refreshLater();
+          }
           _scheduleAuto();
         });
     _dispatching = next;

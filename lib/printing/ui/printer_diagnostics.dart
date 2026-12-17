@@ -21,7 +21,9 @@ String _stamp(Object? value) {
 }
 
 String _eventText(Json row) {
-  final status = row['action'] == '试打印' ? row['status'] : _reason(row);
+  final status = row['action'] == '试打印'
+      ? row['status']
+      : _primaryReason(_reason(row));
   final time = _stamp(row['at']);
   return [
     time.length > 5 ? time.substring(5) : time,
@@ -164,7 +166,8 @@ class _PrinterDiagnosticsState extends State<_PrinterDiagnostics> {
     }
     final issue = _hasIssue(r);
     final auto = bridge.state['autoPrint'] == true && r['autoPrint'] != false;
-    final reason = _reason(r);
+    final reported = _reason(r);
+    final reason = _primaryReason(reported);
     final facts = <String>[
       '打印机　${widget.printer}',
       '自动打印　${auto ? '已开启' : '已关闭'}',
@@ -176,6 +179,7 @@ class _PrinterDiagnosticsState extends State<_PrinterDiagnostics> {
       ],
     ];
     final technical = [
+      if (reported != reason) '系统报告　$reported',
       '工作台 $version · ${Platform.operatingSystem}',
       for (final e in {
         'driver': Platform.isMacOS ? 'CUPS 机型与驱动' : '驱动',

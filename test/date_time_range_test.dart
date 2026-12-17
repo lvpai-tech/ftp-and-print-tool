@@ -165,6 +165,8 @@ void main() {
     final month = now.month.toString().padLeft(2, '0');
     expect(bridge.arguments['queryJobs'], [
       {
+        'printPointId': '',
+        'search': '',
         'printStatus': 'UNPRINTED',
         'pageNum': 1,
         'pageSize': 20,
@@ -179,6 +181,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(bridge.arguments['queryJobs'], [
       {
+        'printPointId': '',
+        'search': '',
         'printStatus': 'UNPRINTED',
         'pageNum': 1,
         'pageSize': 20,

@@ -472,8 +472,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     children: [
       if ((page == 0 && bridge.configured) || page != 0) header(),
       if (page == 0 && !bridge.canSend) _serviceStatus(),
-      if (bridge.busy && !bridge.backgroundPrinting)
-        const LinearProgressIndicator(minHeight: 2),
+      if (bridge.showProgress) const LinearProgressIndicator(minHeight: 2),
       if (bridge.error != null && bridge.canSend)
         Container(
           color: const Color(0xfffff0e8),
@@ -703,16 +702,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 _printSettingsButton(),
               ],
             ),
-          if (bridge.canSend && bridge.printing)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 6),
-              child: Text(
-                '正在打印，请勿关闭设备',
-                style: TextStyle(color: WorkstationStyle.muted),
-              ),
-            ),
-          if (bridge.busy && !bridge.backgroundPrinting)
-            const LinearProgressIndicator(minHeight: 2),
           if (bridge.error case final error? when bridge.canSend)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
@@ -804,7 +793,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             ),
           ),
         ),
-        if (bridge.printing && !enabled && !bridge.backgroundPrinting)
+        if (bridge.showPrinting && !enabled && !bridge.backgroundPrinting)
           TextButton(
             onPressed: () => perform('autoPrint', [false]),
             child: const Text('当前单结束后停止'),
@@ -832,7 +821,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             const SizedBox(height: 6),
             Text(
               bridge.configured
-                  ? '${bridge.config['scenicName']}${bridge.printing ? ' · 正在打印，请勿关闭设备' : ''}'
+                  ? '${bridge.config['scenicName']}${bridge.showPrinting ? ' · 正在打印，请勿关闭设备' : ''}'
                   : '连接景区，配置打印机后开始工作',
               style: const TextStyle(color: muted),
             ),
@@ -849,7 +838,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             ),
             const SizedBox(width: 6),
             Text(
-              bridge.printing
+              bridge.showPrinting
                   ? '打印中'
                   : bridge.connected
                   ? '打印服务已连接'
@@ -886,7 +875,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final jobPage = matchesFilter ? state['jobPage'] : null;
     final listError = matchesFilter ? state['listError'] as String? : null;
     final recoveryError = state['recoveryError'] as String? ?? '';
-    final loading = state['listBusy'] == true || bridge.working;
+    final loading =
+        (state['listBusy'] == true && state['quietListing'] != true) ||
+        bridge.working;
     final total = (jobPage?['total'] as num?)?.toInt() ?? 0;
     final number = (jobPage?['pageNum'] as num?)?.toInt() ?? 1;
     if (jobPage != null) _queuePage = number;
@@ -954,11 +945,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                     ),
                   )
                 else ...[
-                  if (pending && bridge.canSend)
-                    PrinterWarnings(
-                      bridge: bridge,
-                      errors: state['printerErrors'] as Map? ?? const {},
-                    ),
                   if (pending && matchesFilter && _points.isNotEmpty)
                     _pointTabs(),
                   if (pending && recoveryError.isNotEmpty)
@@ -1318,7 +1304,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 : WorkstationStyle.muted,
             background: active ? WorkstationStyle.accentSoft : null,
           ),
-          onPressed: bridge.queryBusy ? null : onPressed,
+          onPressed: bridge.canSwitchQueueTab ? onPressed : null,
           child: Text(
             label,
             style: WorkText.action.copyWith(
@@ -1363,7 +1349,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     if (error.isNotEmpty) {
       return TextButton.icon(
         style: _queueButtonStyle(foreground: WorkstationStyle.warn),
-        onPressed: bridge.busy
+        onPressed: bridge.queueBusy
             ? null
             : () => query(number: queuePage, issuePage: number),
         icon: const Icon(Icons.warning_amber_outlined, size: 18),
@@ -1378,14 +1364,14 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         Text('打印异常 $total 单 · 第 $number 页'),
         IconButton(
           tooltip: '上一页打印异常',
-          onPressed: number > 1 && !bridge.busy
+          onPressed: number > 1 && !bridge.queueBusy
               ? () => query(number: queuePage, issuePage: number - 1)
               : null,
           icon: const Icon(Icons.chevron_left),
         ),
         IconButton(
           tooltip: '下一页打印异常',
-          onPressed: number * size < total && !bridge.busy
+          onPressed: number * size < total && !bridge.queueBusy
               ? () => query(number: queuePage, issuePage: number + 1)
               : null,
           icon: const Icon(Icons.chevron_right),
@@ -1467,7 +1453,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                       borderRadius: BorderRadius.all(Radius.circular(8)),
                     ),
                   ),
-                  onPressed: bridge.busy
+                  onPressed: bridge.queueBusy
                       ? null
                       : () => _applyJobAction(action, ids, jobs),
                   icon: const Icon(Icons.print_outlined, size: 18),
@@ -1481,7 +1467,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 OutlinedButton.icon(
                   icon: const Icon(Icons.done_all, size: 18),
                   label: Text('标记已打印（${eligible.length} 单）'),
-                  onPressed: bridge.busy
+                  onPressed: bridge.queueBusy
                       ? null
                       : () => _applyJobAction(
                           action,
@@ -1493,7 +1479,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               else
                 TextButton(
                   style: _queueButtonStyle(foreground: WorkstationStyle.ink),
-                  onPressed: bridge.busy
+                  onPressed: bridge.queueBusy
                       ? null
                       : () => _applyJobAction(action, ids, jobs),
                   child: Text(action.label),
@@ -1665,7 +1651,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           : selected.length == ids.length
           ? true
           : null,
-      onChanged: bridge.busy || ids.isEmpty
+      onChanged: bridge.queueBusy || ids.isEmpty
           ? null
           : (_) => setState(() {
               if (selected.length == ids.length) {
@@ -1807,7 +1793,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             else if (retry['retryVersion'] case final String version)
               OutlinedButton(
                 onPressed:
-                    !bridge.canSend || bridge.busy || widget.session == null
+                    !bridge.canSend || bridge.queueBusy || widget.session == null
                     ? null
                     : () => perform('regenerateImage', [id, taskId, version]),
                 child: Text('重试 · $label'),
@@ -1895,7 +1881,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             child: Checkbox(
               value: isSelected,
               onChanged:
-                  bridge.busy ||
+                  bridge.queueBusy ||
                       !_JobAction.values.any((action) => action.supports(job))
                   ? null
                   : (checked) => setState(() {
@@ -2146,7 +2132,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                     : WorkstationStyle.accentSoft,
               ),
             ),
-            onPressed: bridge.busy
+            onPressed: bridge.queueBusy
                 ? null
                 : canResume
                 ? () => _applyJobAction(_JobAction.resume, [id], [job])
@@ -2183,7 +2169,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
 
   Widget _exceptionMenu(Json job, String id, {bool compact = false}) =>
       PopupMenuButton<_JobAction>(
-        enabled: !bridge.busy,
+        enabled: !bridge.queueBusy,
         tooltip: '处理异常',
         icon: compact ? const Icon(Icons.more_horiz, size: 18) : null,
         onSelected: (action) => _applyJobAction(action, [id], [job]),

@@ -52,7 +52,7 @@ class NativePrintRuntime {
       _auto = false,
       _mutating = false,
       _manual = false;
-  bool _visible = false, _listing = false;
+  bool _visible = false, _listing = false, _hasListResult = false;
   int _queryVersion = 0, _dispatchVersion = 0;
   Timer? _listTimer, _autoTimer, _monitorTimer;
   Future<void>? _dispatching;
@@ -125,6 +125,10 @@ class NativePrintRuntime {
   static const queryCommands = {'queryJobs', 'refreshJobs'};
 
   bool get _configured => _profile != null;
+  bool get _pollingForJobs =>
+      (_dispatching != null || _reconciling != null) &&
+      _printing.isEmpty &&
+      !_manual;
   bool get _busy =>
       _manual ||
       _printing.isNotEmpty ||
@@ -266,10 +270,12 @@ class NativePrintRuntime {
             },
       'state': {
         'printBusy': _busy,
+        'pollingForJobs': _pollingForJobs,
         'manualPrintBusy': _manual,
         'backgroundPrintBusy': _selectedPrints.isNotEmpty,
         'autoPrint': _auto,
         'listBusy': _listing,
+        'quietListing': _listing && _hasListResult,
         'listError': _listError,
         'lastError': _lastError,
         'jobQuery': {..._query},
@@ -319,6 +325,8 @@ class NativePrintRuntime {
     final backgroundControl =
         _selectedPrints.isNotEmpty &&
         (queryCommands.contains(method) || method == 'autoPrint');
+    // 切换标签只更新列表，_refresh 用查询版本丢弃过期响应。
+    final browsing = method == 'queryJobs' && _busy && (!_mutating || _manual);
     final mutation =
         _mutations.contains(method) && !stopping && !backgroundControl;
     if (_draining && (mutation || method == 'autoPrint' && !stopping)) {
@@ -326,7 +334,8 @@ class NativePrintRuntime {
     }
     final recovery =
         method == 'recoverPrintJob' && !_manual && _reconciling == null;
-    if (mutation && (_mutating || (_busy && !recovery))) {
+    final exclusive = mutation && !browsing;
+    if (exclusive && (_mutating || (_busy && !recovery))) {
       throw StateError('任务处理中，请等待完成');
     }
     if (_locked &&
@@ -340,14 +349,14 @@ class NativePrintRuntime {
         }.contains(method)) {
       throw StateError('工作台人员会话已锁定');
     }
-    if (mutation) _mutating = true;
+    if (exclusive) _mutating = true;
     final future = _call(method, args);
     _reads.add(future);
     try {
       return await future;
     } finally {
       _reads.remove(future);
-      if (mutation) _mutating = false;
+      if (exclusive) _mutating = false;
     }
   }
 
