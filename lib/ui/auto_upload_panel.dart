@@ -149,7 +149,19 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
     try {
       final picked = await station.chooseFolder();
       if (picked == null || !mounted) return;
-      await station.changeFolder(picked);
+      await station.changeFolder(
+        picked,
+        confirmOriginal: (path) async {
+          if (!mounted) return false;
+          return showAppConfirm(
+            context,
+            title: '确认原收图目录',
+            message:
+                '请确认这是原机位使用的文件夹，且没有被同名目录替换。\n\n$path\n\n确认后将保留原队列，默认不补传其他已有照片。',
+            action: '确认是原目录',
+          );
+        },
+      );
       if (!mounted) return;
       if (station.message case final String message) {
         await showAppMessage(context, message: message);

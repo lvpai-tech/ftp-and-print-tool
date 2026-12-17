@@ -365,9 +365,20 @@ private final class PhotoFolderAccess {
   private let channel: FlutterMethodChannel
   private let bookmarkKey = "ftp.watch.bookmark.v1"
   private var activeURL: URL?
-  private var scopes: [String: URL] = [:]
-  private let unsandboxed = Bundle.main.object(forInfoDictionaryKey: "LvpaiUnsandboxedDistribution") as? Bool == true
-  private let localBookmarkPrefix = "local:"
+  private var scopes: [String: WatchFolder] = [:]
+  // 本地临时签名构建与个人包共用目录书签，按进程权限选择格式。
+  private let unsandboxed: Bool = {
+    guard let task = SecTaskCreateFromSelf(nil) else { return false }
+    var error: Unmanaged<CFError>?
+    let sandbox = SecTaskCopyValueForEntitlement(
+      task, "com.apple.security.app-sandbox" as CFString, &error
+    )
+    if let error = error {
+      error.release()
+      return false
+    }
+    return sandbox == nil || (sandbox as? Bool) == false
+  }()
 
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "ai.lvpai.ftp/folder-access", binaryMessenger: messenger)
@@ -376,13 +387,7 @@ private final class PhotoFolderAccess {
       do {
         switch call.method {
         case "isUnsandboxedDistribution":
-          guard self.unsandboxed, let task = SecTaskCreateFromSelf(nil) else {
-            result(false); return
-          }
-          let sandbox = SecTaskCopyValueForEntitlement(
-            task, "com.apple.security.app-sandbox" as CFString, nil
-          ) as? Bool
-          result(sandbox != true)
+          result(self.unsandboxed)
         case "choose", "chooseScoped":
           let panel = NSOpenPanel()
           panel.title = "选择相机照片接收文件夹"
@@ -393,7 +398,7 @@ private final class PhotoFolderAccess {
           if self.unsandboxed && call.method == "chooseScoped" {
             try self.checkReadable(url)
             let data = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-            result(["path": url.path, "bookmark": self.localBookmarkPrefix + data.base64EncodedString()])
+            result(["path": url.path, "bookmark": WatchFolder.localPrefix + data.base64EncodedString()])
             return
           }
           if call.method == "chooseScoped" {
@@ -412,26 +417,27 @@ private final class PhotoFolderAccess {
                 let scope = args["scope"] else {
             result(FlutterMethodNotImplemented); return
           }
-          if self.unsandboxed {
-            result(try self.restoreLocalFolder(args)?.path)
+          guard let path = args["path"] else { result(nil); return }
+          let folder: WatchFolder
+          do {
+            folder = try WatchFolder(path: path, bookmark: args["bookmark"],
+                                     legacy: UserDefaults.standard.data(forKey: self.bookmarkKey),
+                                     sandboxed: !self.unsandboxed)
+          } catch {
+            result(FlutterError(code: "FOLDER_RESELECT", message: "请重新授权收图目录", details: nil))
             return
           }
-          let data: Data?
-          if let bookmark = args["bookmark"] {
-            data = Data(base64Encoded: bookmark)
-          } else {
-            data = UserDefaults.standard.data(forKey: self.bookmarkKey)
+          try self.checkReadable(folder.url)
+          self.scopes[scope] = folder
+          result(folder.url.path)
+        case "directoryId":
+          guard let scope = call.arguments as? String, let folder = self.scopes[scope] else {
+            throw WatchFolder.AccessError.needsSelection
           }
-          guard let data = data else { result(nil); return }
-          var stale = false
-          let url = try URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI],
-                            relativeTo: nil, bookmarkDataIsStale: &stale)
-          self.release(scope)
-          guard url.startAccessingSecurityScopedResource() else {
-            throw NSError(domain: "PhotoFolderAccess", code: 1)
-          }
-          self.scopes[scope] = url
-          result(url.path)
+          result(try folder.persistentID())
+        case "checkScoped":
+          guard let scope = call.arguments as? String else { result(false); return }
+          result(self.scopes[scope]?.matchesCurrentFolder() ?? false)
         case "releaseScoped":
           if let args = call.arguments as? [String: String], let scope = args["scope"] {
             self.release(scope)
@@ -456,26 +462,6 @@ private final class PhotoFolderAccess {
         result(FlutterError(code: "FOLDER_ACCESS", message: "目录授权失败，请重新选择本机文件夹", details: nil))
       }
     }
-  }
-
-  private func restoreLocalFolder(_ args: [String: String]) throws -> URL? {
-    let bookmark = args["bookmark"]
-    let url: URL
-    if let bookmark = bookmark, bookmark.hasPrefix(localBookmarkPrefix) {
-      guard let data = Data(base64Encoded: String(bookmark.dropFirst(localBookmarkPrefix.count))) else {
-        throw CocoaError(.fileReadCorruptFile)
-      }
-      var stale = false
-      url = try URL(resolvingBookmarkData: data, options: [.withoutUI, .withoutMounting],
-                    relativeTo: nil, bookmarkDataIsStale: &stale)
-    } else {
-      // 旧签名的安全作用域书签可能无法解析。对已有设置重新验证实际路径。
-      guard bookmark != nil || UserDefaults.standard.data(forKey: bookmarkKey) != nil,
-            let path = args["path"], path.hasPrefix("/") else { return nil }
-      url = URL(fileURLWithPath: path, isDirectory: true)
-    }
-    try checkReadable(url)
-    return url
   }
 
   private func checkReadable(_ url: URL) throws {
@@ -503,11 +489,10 @@ private final class PhotoFolderAccess {
   }
 
   private func release(_ scope: String) {
-    scopes.removeValue(forKey: scope)?.stopAccessingSecurityScopedResource()
+    scopes.removeValue(forKey: scope)
   }
 
   deinit {
     release()
-    for url in scopes.values { url.stopAccessingSecurityScopedResource() }
   }
 }

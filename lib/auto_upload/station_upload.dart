@@ -46,6 +46,9 @@ class StationUpload extends ChangeNotifier {
            ),
        _customFolder = settings?['folder'] as String?,
        _folderIdentity = settings?['folderIdentity'] as String?,
+       _directoryId = settings?['directoryId'] as String?,
+       _recoverOriginal = settings?['recoverOriginal'] == true,
+       _selectionId = settings?['selectionId'] as int?,
        _bookmark = settings?['folderBookmark'] as String?,
        _folderRequired = settings?['folderRequired'] == true,
        _legacyFolder = settings?['legacyFolder'] as String?,
@@ -92,6 +95,9 @@ class StationUpload extends ChangeNotifier {
   bool _scanExisting;
   final FolderAccess _access;
   String? _customFolder, _folderIdentity, _bookmark;
+  String? _directoryId;
+  bool _recoverOriginal;
+  int? _selectionId;
   bool _folderRequired;
   String? _legacyFolder;
   bool _folderAcquired = false;
@@ -185,6 +191,9 @@ class StationUpload extends ChangeNotifier {
     'folder': ?_customFolder,
     'folderIdentity': ?_folderIdentity,
     'folderBookmark': ?_bookmark,
+    if (_recoverOriginal) 'recoverOriginal': true,
+    'selectionId': ?_selectionId,
+    'directoryId': ?_directoryId,
     'legacyFolder': ?_legacyFolder,
     'recursive': !legacy || _legacyRecursive,
     if (_scanExisting) (legacy ? 'scanLegacyExisting' : 'scanExisting'): true,
@@ -251,7 +260,40 @@ class StationUpload extends ChangeNotifier {
   Future<void> scanExistingAndroidPhotos() =>
       _run(() => androidWatch!.includeExisting(), propagate: true);
 
-  Future<void> changeFolder(PickedUploadFolder picked) => _run(
+  Future<String?> _readDirectoryId(String path, String scope) =>
+      _access.apple && Platform.isMacOS
+      ? _access.scopedDirectoryId(scope)
+      : _access.directoryId(path);
+
+  // 同名目录可能已经被替换。只在旧授权仍指向所选目录时继续原监听。
+  Future<bool> _matchesPreviousFolder(String selected, String? id) async {
+    if (_directoryId != null) return id == _directoryId;
+    if (!_access.apple || !Platform.isMacOS) return false;
+    if (_folderAcquired && UploadFolders.same(folder, selected)) {
+      return _matchesFolder();
+    }
+    final scope = '${ProfileStore.uploadKey(profile)}.previous';
+    try {
+      final previous = await _access.acquire(
+        selected,
+        scope: scope,
+        bookmark: _bookmark,
+      );
+      return UploadFolders.same(previous, selected);
+    } on PlatformException catch (error) {
+      if (!{'FOLDER_RESELECT', 'FOLDER_ACCESS'}.contains(error.code)) rethrow;
+      return false;
+    } on StateError {
+      return false;
+    } finally {
+      await _access.release(scope: scope);
+    }
+  }
+
+  Future<void> changeFolder(
+    PickedUploadFolder picked, {
+    Future<bool> Function(String path)? confirmOriginal,
+  }) => _run(
     () => _folders.change(() async {
       if (!p.isAbsolute(picked.path)) throw StateError('请选择有效的收图文件夹');
       final scope = '${ProfileStore.uploadKey(profile)}.selection';
@@ -279,33 +321,73 @@ class StationUpload extends ChangeNotifier {
         );
         if (same && !legacy && !custom) return;
         final restart = uploader.running;
+        final id = await _readDirectoryId(selected, scope);
+        final verified = same && await _matchesPreviousFolder(selected, id);
+        final upgrading =
+            same &&
+            !verified &&
+            _directoryId == null &&
+            (id != null || (_access.apple && Platform.isMacOS));
+        if (upgrading) {
+          if (confirmOriginal == null) {
+            throw StateError('请确认原收图目录后再恢复监听，原队列已保留。');
+          }
+          if (!await confirmOriginal(selected)) return;
+          if (await _readDirectoryId(selected, scope) != id ||
+              await Directory(selected).resolveSymbolicLinks() != resolved) {
+            throw StateError('确认期间目录发生变化，请重新选择。');
+          }
+        }
         if (!same && previous != null) {
-          if (uploader.running) {
+          if (restart) {
             await uploader.scanNow();
             if (uploader.authorizationPaused || !uploader.canFinishMigration) {
               throw StateError('请停止向原目录投递，并处理完待传、待确认及失败照片后再更换目录');
             }
-          } else if (await uploader.hasCosQueue(previous, profile)) {
-            throw StateError('请先恢复原目录监听，确认原队列处理完毕后再更换目录');
+          } else {
+            await uploader.checkQueueForChange(previous, profile);
           }
         }
-        final settings = same
-            ? (_settings(enabled: enabled)
-                ..['folderIdentity'] = resolved
-                ..['folderBookmark'] = picked.bookmark)
-            : {
-                'enabled': false,
-                'folder': picked.path,
-                'folderIdentity': resolved,
-                'folderBookmark': ?picked.bookmark,
-                'recursive': true,
-              };
         await _stop();
         if (!same && restart && !uploader.queueDrained) {
           await _start();
           throw StateError('原目录还有未处理的照片，请稍后重试');
         }
+        late final Map<String, dynamic> settings;
+        late final bool resume;
         try {
+          // 同一路径的历史队列只在首次启动新目录时重建存量基线。
+          final reset =
+              !verified &&
+              await uploader.checkQueueForChange(
+                resolved,
+                profile,
+                recovering: upgrading,
+              );
+          resume =
+              same &&
+              (verified || upgrading || (!reset && _directoryId == null));
+          settings = resume
+              ? (_settings(enabled: enabled)
+                  ..[legacy ? 'legacyFolder' : 'folder'] = selected
+                  ..['folderIdentity'] = resolved
+                  ..['folderBookmark'] = picked.bookmark)
+              : {
+                  'enabled': false,
+                  'folder': selected,
+                  'folderIdentity': resolved,
+                  'folderBookmark': ?picked.bookmark,
+                  'recursive': true,
+                };
+          if (upgrading) {
+            settings.remove('scanExisting');
+            settings.remove('scanLegacyExisting');
+          }
+          if (reset) {
+            settings['selectionId'] = DateTime.now().microsecondsSinceEpoch;
+            if (upgrading) settings['recoverOriginal'] = true;
+          }
+          if (id != null) settings['directoryId'] = id;
           await store.saveWatch(profile, settings);
         } catch (_) {
           if (restart) await _start();
@@ -313,8 +395,16 @@ class StationUpload extends ChangeNotifier {
         }
         _folderIdentity = resolved;
         _bookmark = picked.bookmark;
-        if (!same) {
-          _customFolder = picked.path;
+        _directoryId = id;
+        if (upgrading) _scanExisting = false;
+        _recoverOriginal = settings['recoverOriginal'] == true;
+        _selectionId = settings['selectionId'] as int?;
+        if (resume && legacy) {
+          _legacyFolder = selected;
+        } else {
+          _customFolder = selected;
+        }
+        if (!resume) {
           _legacyFolder = null;
           _folderRequired = false;
           _scanExisting = false;
@@ -361,6 +451,28 @@ class StationUpload extends ChangeNotifier {
         throw StateError('收图目录指向已变化，请恢复原目录后再监听');
       }
       await _folders.validate(profile, folder, resolved, managed: managed);
+      if (!managed) {
+        final id = await _readDirectoryId(
+          folder,
+          ProfileStore.uploadKey(profile),
+        );
+        if (_directoryId != null && id != _directoryId) {
+          _folderAccessFailed = true;
+          throw StateError('收图目录已被替换，请恢复原目录或重新选择文件夹');
+        }
+        if (id != null && _directoryId == null) {
+          if (!_folderAcquired) {
+            _folderAccessFailed = true;
+            throw StateError('旧版未保存目录标识，请从文件夹菜单重新选择并确认原收图目录。');
+          }
+          // macOS 已成功解析旧书签，可在授权仍有效时记录目录身份。
+          await store.saveWatch(
+            profile,
+            _settings(enabled: enabled)..['directoryId'] = id,
+          );
+          _directoryId = id;
+        }
+      }
       if (Platform.isMacOS && custom) {
         try {
           await checkWritableDirectory(Directory(resolved));
@@ -377,10 +489,17 @@ class StationUpload extends ChangeNotifier {
         includeExisting: managed || _scanExisting,
         reviewExistingDuplicates: !managed && _scanExisting,
         watchFileEvents: !manualImportOnly,
+        selectionId: _selectionId,
+        recoverOriginal: _recoverOriginal,
+        checkFolder: _checkIdentity ? _matchesFolder : null,
       );
       await androidWatch?.resume();
     } on PlatformException catch (error) {
       await _releaseFolder();
+      if (error.code == 'FOLDER_RESELECT') {
+        _folderAccessFailed = true;
+        throw StateError('原目录授权已失效或与当前版本不兼容，请重新选择原收图文件夹授权。');
+      }
       if (error.code != 'FOLDER_ACCESS') rethrow;
       _folderAccessFailed = true;
       throw StateError('无法访问收图文件夹。请重新选择原文件夹，或在「系统设置 → 隐私与安全性 → 文件与文件夹」恢复访问。');
@@ -391,6 +510,20 @@ class StationUpload extends ChangeNotifier {
     } catch (_) {
       await _releaseFolder();
       rethrow;
+    }
+  }
+
+  bool get _checkIdentity =>
+      _directoryId != null || (_folderAcquired && Platform.isMacOS);
+
+  Future<bool> _matchesFolder() async {
+    if (_folderAcquired) {
+      return _access.matchesFolder(ProfileStore.uploadKey(profile));
+    }
+    try {
+      return await _access.directoryId(folder) == _directoryId;
+    } on FileSystemException {
+      return false;
     }
   }
 
@@ -424,6 +557,9 @@ class StationUpload extends ChangeNotifier {
       if (p.isWithin(local, await photo.resolveSymbolicLinks())) {
         throw StateError('所选照片已经在当前机位的收图目录中');
       }
+    }
+    if (_checkIdentity && !await _matchesFolder()) {
+      throw StateError('收图目录已变化，请恢复原目录后重试');
     }
     final staging = custom
         ? await directory.createTemp(FolderUploader.importStagingPrefix)

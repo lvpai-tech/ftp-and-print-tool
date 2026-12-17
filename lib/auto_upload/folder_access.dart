@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 
+import 'windows_folder.dart';
+
 typedef PickedUploadFolder = ({String path, String? bookmark});
 
 /// 苹果端由原生层保管目录书签及安全作用域；Dart 不把裸路径当成授权。
@@ -57,6 +59,15 @@ class FolderAccess {
     }
     return restored;
   }
+
+  Future<String?> directoryId(String path) async =>
+      Platform.isWindows && !apple ? windowsFolderId(path) : null;
+
+  Future<String?> scopedDirectoryId(String scope) =>
+      channel.invokeMethod<String>('directoryId', scope);
+
+  Future<bool> matchesFolder(String scope) async =>
+      await channel.invokeMethod<bool>('checkScoped', scope) == true;
 
   Future<String> useInbox() async {
     final path = await channel.invokeMethod<String>('inbox');

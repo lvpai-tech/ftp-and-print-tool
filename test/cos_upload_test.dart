@@ -19,6 +19,14 @@ import 'package:path/path.dart' as p;
 import 'support/card_photo.dart' as samples;
 import 'support/mock_workstation_credentials.dart';
 
+class _LegacyFolderAccess extends FolderAccess {
+  _LegacyFolderAccess() : super(apple: false);
+
+  @override
+  Future<String?> directoryId(String path) async =>
+      Platform.isWindows ? await super.directoryId(path) : 'test:$path';
+}
+
 class _LoopbackTestBinding extends AutomatedTestWidgetsFlutterBinding {
   @override
   bool get overrideHttpClient => false;
@@ -551,7 +559,7 @@ void main() {
         inboxRoot: inboxRoot,
         transferSlots: UploadSlots(3),
         preparationSlots: UploadSlots(2),
-        folderAccess: FolderAccess(apple: false),
+        folderAccess: _LegacyFolderAccess(),
         settings: await store.loadWatch(profile),
       );
       addTearDown(() async {
@@ -562,6 +570,12 @@ void main() {
       expect(station.legacy, isTrue);
       expect(station.uploader.running, isFalse);
       fixture.rejectNotices = false;
+      await station.changeFolder(
+        (path: fixture.inbox.path, bookmark: null),
+        confirmOriginal: (_) async => true,
+      );
+      expect(station.message, isNull);
+      expect(station.running, isFalse);
       await station.setEnabled(true);
       expect(
         station.uploader.jobs
@@ -587,6 +601,7 @@ void main() {
         'enabled': false,
         'folder': newFolder.path,
         'folderIdentity': await newFolder.resolveSymbolicLinks(),
+        'directoryId': isNotEmpty,
         'recursive': true,
       });
       await station.setEnabled(true);

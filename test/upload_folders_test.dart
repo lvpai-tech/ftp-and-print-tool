@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lvpai_ftp_client/auto_upload/cos_upload.dart';
 import 'package:lvpai_ftp_client/auto_upload/folder_access.dart';
+import 'package:lvpai_ftp_client/auto_upload/folder_uploader.dart';
+import 'package:lvpai_ftp_client/auto_upload/journal.dart';
 import 'package:lvpai_ftp_client/auto_upload/station_upload.dart';
 import 'package:lvpai_ftp_client/auto_upload/upload_folders.dart';
 import 'package:lvpai_ftp_client/auto_upload/upload_slots.dart';
@@ -12,6 +14,14 @@ import 'package:lvpai_ftp_client/profile_store.dart';
 import 'package:path/path.dart' as p;
 
 import 'support/mock_workstation_credentials.dart';
+
+class _VolumeAccess extends FolderAccess {
+  _VolumeAccess() : super(apple: false);
+  String id = '1:0:42';
+
+  @override
+  Future<String> directoryId(String path) async => id;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -91,8 +101,7 @@ void main() {
     expect(oldStation.folder, old.path);
   });
 
-  test('物理目录别名不能绕过占用检查', () async {
-    final photos = await Directory(p.join(root.path, 'camera')).create();
+  Future<String> createAlias(Directory photos) async {
     final alias = p.join(root.path, 'alias');
     if (Platform.isWindows) {
       final result = await Process.run(
@@ -115,6 +124,12 @@ void main() {
     addTearDown(() async {
       if (await Link(alias).exists()) await Link(alias).delete();
     });
+    return alias;
+  }
+
+  test('物理目录别名不能绕过占用检查', () async {
+    final photos = await Directory(p.join(root.path, 'camera')).create();
+    final alias = await createAlias(photos);
     await store.saveCos(first);
     await store.saveCos(second);
     final owner = await station(first);
@@ -168,6 +183,113 @@ void main() {
     expect(selected.canImport, isTrue);
   });
 
+  test('启动时原样传回个人包目录书签并自动恢复监听，无需重选', () async {
+    final photos = await Directory(p.join(root.path, 'camera')).create();
+    const bookmark = 'local:YWJj';
+    await store.saveCos(first);
+    await store.saveWatch(first, {
+      'folder': photos.path,
+      'folderIdentity': await photos.resolveSymbolicLinks(),
+      'folderBookmark': bookmark,
+      'enabled': true,
+    });
+    const channel = MethodChannel('test/station-local-bookmark');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'checkScoped') return true;
+      if (call.method == 'directoryId') return 'mac:camera';
+      calls.add(call);
+      return call.method == 'acquireScoped' ? photos.path : null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final selected = await station(
+      first,
+      access: FolderAccess(channel: channel, apple: true),
+    );
+    await selected.restore();
+    if (Platform.isMacOS) {
+      expect((await store.loadWatch(first))?['directoryId'], 'mac:camera');
+    }
+    expect(calls.single.method, 'acquireScoped');
+    expect(calls.single.arguments, {
+      'path': photos.path,
+      'scope': ProfileStore.uploadKey(first),
+      'bookmark': bookmark,
+    });
+    expect(selected.running, isTrue);
+    expect(selected.canImport, isTrue);
+  });
+
+  test('目录被替换后暂停扫描和导入，原目录回来后恢复', () async {
+    final photos = await Directory(p.join(root.path, 'camera')).create();
+    await store.saveCos(first);
+    await store.saveWatch(first, {
+      'folder': photos.path,
+      'folderBookmark': 'local:original',
+      'enabled': true,
+    });
+    const channel = MethodChannel('test/folder-identity');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var matches = true;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'checkScoped') {
+        expect(call.arguments, ProfileStore.uploadKey(first));
+        return matches;
+      }
+      if (call.method == 'acquireScoped') return photos.path;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final selected = await station(
+      first,
+      access: FolderAccess(channel: channel, apple: true),
+    );
+    await selected.restore();
+    expect(selected.canImport, isTrue);
+    matches = false;
+    final moved = await photos.rename(p.join(root.path, 'moved'));
+    await photos.create();
+    await File(p.join(photos.path, 'foreign.jpg')).writeAsString('foreign');
+    await selected.uploader.scanNow();
+    expect(selected.folderUnavailable, isTrue);
+    expect(selected.canImport, isFalse);
+    expect(selected.uploader.queueDrained, isTrue);
+    await photos.rename(p.join(root.path, 'other'));
+    await moved.rename(photos.path);
+    matches = true;
+    await selected.uploader.scanNow();
+    expect(selected.canImport, isTrue);
+  }, skip: !Platform.isMacOS);
+
+  test('不兼容的授权要求重选，原配置保持不变', () async {
+    final photos = await Directory(p.join(root.path, 'camera')).create();
+    await store.saveCos(first);
+    await store.saveWatch(first, {
+      'folder': photos.path,
+      'folderBookmark': 'local:original',
+      'enabled': true,
+    });
+    const channel = MethodChannel('test/folder-reselect');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      throw PlatformException(code: 'FOLDER_RESELECT');
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final selected = await station(
+      first,
+      access: FolderAccess(channel: channel, apple: true),
+    );
+    await selected.restore();
+    expect(selected.folderUnavailable, isTrue);
+    expect(selected.message, contains('重新选择原收图文件夹'));
+    expect(selected.running, isFalse);
+    expect((await store.loadWatch(first))?['folderBookmark'], 'local:original');
+  });
+
   test('重选授权失效的原目录后恢复已启用机位', () async {
     final photos = await Directory(p.join(root.path, 'camera')).create();
     await store.saveCos(first);
@@ -175,12 +297,15 @@ void main() {
       'folder': photos.path,
       'folderIdentity': await photos.resolveSymbolicLinks(),
       'folderBookmark': 'old',
+      if (Platform.isMacOS) 'directoryId': 'mac:camera',
       'enabled': true,
     });
     const channel = MethodChannel('test/station-folder-access');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'directoryId') return 'mac:camera';
+      if (call.method == 'checkScoped') return true;
       if (call.method != 'acquireScoped') return null;
       final args = call.arguments as Map;
       if (args['bookmark'] == 'old') {
@@ -200,4 +325,346 @@ void main() {
     expect(selected.running, isTrue);
     expect((await store.loadWatch(first))?['folderBookmark'], 'new');
   });
+
+  Future<StationUpload> startEmpty(Directory dir) async {
+    await store.saveCos(first);
+    final value = await station(first);
+    await value.changeFolder((path: dir.path, bookmark: null));
+    await value.setEnabled(true);
+    expect(value.running, isTrue);
+    expect(value.uploader.queueDrained, isTrue);
+    return value;
+  }
+
+  test('暂停且队列已清空时，重启后也可更换目录', () async {
+    final a = await Directory(p.join(root.path, 'a')).create();
+    final b = await Directory(p.join(root.path, 'b')).create();
+    final value = await startEmpty(a);
+    await value.setEnabled(false);
+    final restarted = await station(first);
+    await restarted.changeFolder((path: b.path, bookmark: null));
+    expect(restarted.message, isNull);
+    expect(restarted.folder, b.path);
+    expect(restarted.enabled, isFalse);
+  });
+
+  test('暂停后有待准备照片时不允许丢弃旧队列', () async {
+    final a = await Directory(p.join(root.path, 'a')).create();
+    final b = await Directory(p.join(root.path, 'b')).create();
+    final value = await startEmpty(a);
+    await File(p.join(a.path, 'pending.jpg')).create();
+    await value.uploader.scanNow();
+    await value.setEnabled(false);
+    final restarted = await station(first);
+    await restarted.changeFolder((path: b.path, bookmark: null));
+    expect(restarted.folder, a.path);
+    expect(restarted.message, contains('原目录'));
+    await restarted.setEnabled(true);
+    expect(restarted.uploader.settling, 1);
+  });
+
+  test('同名替换目录重选后忽略存量，后续重启只收新增照片', () async {
+    final a = await Directory(p.join(root.path, 'a')).create();
+    final value = await startEmpty(a);
+    await value.suspend();
+    await a.rename(p.join(root.path, 'original'));
+    await a.create();
+    await File(p.join(a.path, 'stock.jpg')).writeAsBytes([1, 2]);
+    await value.changeFolder((path: a.path, bookmark: null));
+    expect(value.message, isNull);
+    expect(value.scanExisting, isFalse);
+    expect(value.enabled, isFalse);
+    await value.setEnabled(true);
+    expect(value.running, isTrue);
+    expect(value.uploader.settling, 0);
+    await value.suspend();
+    await File(p.join(a.path, 'new.jpg')).create();
+    final restarted = await station(first);
+    await restarted.restore();
+    expect(restarted.uploader.waitingSources.keys.single, endsWith('new.jpg'));
+  });
+
+  test('原链接已失效时重选真实目录同步更新路径', () async {
+    final a = await Directory(p.join(root.path, 'a')).create();
+    final alias = await createAlias(a);
+    final value = await startEmpty(Directory(alias));
+    await value.suspend();
+    await Link(alias).delete();
+    await value.changeFolder((path: a.path, bookmark: null));
+    expect(value.folder, a.path);
+    expect(value.message, isNull);
+    expect((await store.loadWatch(first))?['folder'], a.path);
+    if (!value.running) await value.setEnabled(true);
+    expect(value.running, isTrue);
+  });
+
+  test('切回有历史的目录，手动选择补扫仍能收取已有照片', () async {
+    final a = await Directory(p.join(root.path, 'a')).create();
+    final b = await Directory(p.join(root.path, 'b')).create();
+    final value = await startEmpty(a);
+    await value.setEnabled(false);
+    await value.changeFolder((path: b.path, bookmark: null));
+    await File(p.join(a.path, 'stock.jpg')).create();
+    await value.changeFolder((path: a.path, bookmark: null));
+    expect(value.message, isNull);
+    await value.setEnabled(true, scanExisting: true);
+    expect(value.uploader.waitingSources.keys.single, endsWith('stock.jpg'));
+  });
+
+  Future<File> queueFile() async =>
+      await support
+              .list(recursive: true)
+              .where((e) => p.basename(e.path) == 'queue.jsonl')
+              .single
+          as File;
+
+  test('暂停换目录按同一任务最后状态判断，保留全部历史', () async {
+    final a = await Directory(p.join(root.path, 'a')).create();
+    final b = await Directory(p.join(root.path, 'b')).create();
+    final value = await startEmpty(a);
+    await value.setEnabled(false);
+    final file = await queueFile();
+    final job = AutoJob(
+      id: '1',
+      source: 'photo.jpg',
+      relative: 'photo.jpg',
+      signature: '1',
+      digest: 'abc',
+      snapshot: 'copy.jpg',
+    );
+    for (final state in ['failed', 'accepted', 'ingested']) {
+      job.state = state;
+      await file.writeAsString(
+        '${jsonEncode(job.toJson())}\n',
+        mode: FileMode.append,
+      );
+      final before = await file.readAsBytes();
+      await value.changeFolder((path: b.path, bookmark: null));
+      expect(value.folder, state == 'ingested' ? b.path : a.path);
+      expect(await file.readAsBytes(), before);
+    }
+  });
+
+  test('队列被占用或日志损坏时拒绝换目录且不改日志', () async {
+    final a = await Directory(p.join(root.path, 'a')).create();
+    final b = await Directory(p.join(root.path, 'b')).create();
+    final value = await startEmpty(a);
+    await value.setEnabled(false);
+    final file = await queueFile();
+    final journal = QueueJournal(file);
+    await journal.open();
+    try {
+      await value.changeFolder((path: b.path, bookmark: null));
+      expect(value.folder, a.path);
+      expect(value.message, contains('占用'));
+    } finally {
+      await journal.close();
+    }
+    for (final text in ['{"type":', 'broken\n']) {
+      await file.writeAsString(text, mode: FileMode.append);
+      final before = await file.readAsBytes();
+      await value.changeFolder((path: b.path, bookmark: null));
+      expect(value.message, contains('日志'));
+      expect(value.folder, a.path);
+      expect(await file.readAsBytes(), before);
+    }
+  });
+
+  test('macOS 暂停后沿用有效书签，失效的旧书签则隔离存量', () async {
+    final a = await Directory(p.join(root.path, 'camera')).create();
+    await store.saveCos(first);
+    const channel = MethodChannel('test/reselect-macos');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var previousValid = true;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'directoryId') {
+        return previousValid ? 'mac:old' : 'mac:new';
+      }
+      if (call.method == 'checkScoped') return true;
+      if (call.method != 'acquireScoped') return null;
+      final args = call.arguments as Map;
+      if (args['bookmark'] == 'previous' && !previousValid) {
+        throw PlatformException(code: 'FOLDER_RESELECT');
+      }
+      return args['path'];
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final value = await station(
+      first,
+      access: FolderAccess(channel: channel, apple: true),
+    );
+    await value.changeFolder((path: a.path, bookmark: 'previous'));
+    await value.setEnabled(true);
+    await value.suspend();
+    await value.changeFolder((path: a.path, bookmark: 'previous'));
+    expect(value.running, isTrue);
+    await value.suspend();
+    previousValid = false;
+    await File(p.join(a.path, 'stock.jpg')).create();
+    await value.changeFolder((path: a.path, bookmark: 'renewed'));
+    expect(value.message, isNull);
+    expect(value.enabled, isFalse);
+    await value.setEnabled(true);
+    expect(value.running, isTrue);
+    expect(value.uploader.settling, 0);
+  }, skip: !Platform.isMacOS);
+
+  Future<Directory> seedPending() async {
+    final a = await Directory(p.join(root.path, 'camera')).create();
+    await store.saveCos(first);
+    final old = FolderUploader(
+      storage: Directory(p.join(support.path, 'auto-upload')),
+    );
+    await old.start(a, null, cosProfile: first);
+    await File(p.join(a.path, 'pending.jpg')).create();
+    await old.scanNow();
+    expect(old.settling, 1);
+    await old.stop();
+    old.dispose();
+    return a;
+  }
+
+  test('旧配置确认前不接管同名目录，确认后保留待传并忽略其他存量', () async {
+    final a = await seedPending();
+    await store.saveWatch(first, {
+      'folder': a.path,
+      'folderIdentity': await a.resolveSymbolicLinks(),
+      'enabled': true,
+      'scanExisting': true,
+    });
+    final oldSettings = await store.loadWatch(first);
+    final moved = await a.rename(p.join(root.path, 'moved'));
+    await a.create();
+    await File(p.join(a.path, 'foreign.jpg')).create();
+    final access = _VolumeAccess();
+    final value = await station(first, access: access);
+    final picked = (path: a.path, bookmark: null);
+    await value.restore();
+    expect(value.running, isFalse);
+    await value.changeFolder(picked, confirmOriginal: (_) async => false);
+    expect(await store.loadWatch(first), oldSettings);
+    await value.changeFolder(picked, confirmOriginal: (_) async => true);
+    expect(value.message, contains('照片缺失'));
+    expect(await store.loadWatch(first), oldSettings);
+    await a.rename(p.join(root.path, 'replacement'));
+    await moved.rename(a.path);
+    await File(p.join(a.path, 'stock.jpg')).create();
+    await value.changeFolder(
+      picked,
+      confirmOriginal: (_) async {
+        access.id = '2:0:42';
+        return true;
+      },
+    );
+    expect(value.message, contains('目录发生变化'));
+    expect(await store.loadWatch(first), oldSettings);
+    access.id = '1:0:42';
+    await value.changeFolder(picked, confirmOriginal: (_) async => true);
+    expect(value.message, isNull);
+    expect(value.running, isTrue);
+    expect(value.uploader.settling, 1);
+    expect((await store.loadWatch(first))?['scanExisting'], isNot(true));
+    await value.suspend();
+    final restarted = await station(first, access: access);
+    await restarted.restore();
+    expect(restarted.running, isTrue);
+    expect(restarted.uploader.settling, 1);
+  });
+
+  for (final known in [true, false]) {
+    test('macOS 旧书签失效后重选原目录保留队列，已有标识 $known', () async {
+      final a = await seedPending();
+      await store.saveWatch(first, {
+        'folder': a.path,
+        'folderIdentity': await a.resolveSymbolicLinks(),
+        'folderBookmark': 'expired',
+        if (known) 'directoryId': 'mac:camera',
+        'enabled': true,
+      });
+      const channel = MethodChannel('test/renew-queued');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var id = 'mac:other';
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'checkScoped') return true;
+        if (call.method == 'directoryId') return id;
+        if (call.method != 'acquireScoped') return null;
+        if ((call.arguments as Map)['bookmark'] == 'expired') {
+          throw PlatformException(code: 'FOLDER_RESELECT');
+        }
+        return a.path;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final value = await station(
+        first,
+        access: FolderAccess(channel: channel, apple: true),
+      );
+      await value.restore();
+      expect(value.running, isFalse);
+      final picked = (path: a.path, bookmark: 'renewed');
+      if (known) {
+        await value.changeFolder(picked, confirmOriginal: (_) async => true);
+        expect(value.running, isFalse);
+        expect((await store.loadWatch(first))?['folderBookmark'], 'expired');
+      }
+      id = 'mac:camera';
+      var confirmed = false;
+      await value.changeFolder(
+        picked,
+        confirmOriginal: (_) async {
+          confirmed = true;
+          return true;
+        },
+      );
+      expect(confirmed, !known);
+      expect(value.message, isNull);
+      expect(value.running, isTrue);
+      expect(value.uploader.settling, 1);
+      expect((await store.loadWatch(first))?['folderBookmark'], 'renewed');
+    }, skip: !Platform.isMacOS);
+  }
+
+  test('旧目录首次记录卷和文件标识，换盘后运行中和重启都停止收图', () async {
+    final a = await Directory(p.join(root.path, 'camera')).create();
+    await store.saveCos(first);
+    await store.saveWatch(first, {'folder': a.path, 'enabled': true});
+    final access = _VolumeAccess();
+    final value = await station(first, access: access);
+    await value.restore();
+    expect(value.running, isFalse);
+    expect(value.message, contains('确认原收图目录'));
+    expect((await store.loadWatch(first))?['directoryId'], isNull);
+    await value.changeFolder((
+      path: a.path,
+      bookmark: null,
+    ), confirmOriginal: (_) async => true);
+    expect((await store.loadWatch(first))?['directoryId'], access.id);
+    expect(value.running, isTrue);
+    access.id = '2:0:42';
+    await value.uploader.scanNow();
+    expect(value.folderUnavailable, isTrue);
+    expect(value.canImport, isFalse);
+    await value.suspend();
+    final restarted = await station(first, access: access);
+    await restarted.restore();
+    expect(restarted.running, isFalse);
+    expect(restarted.message, contains('已被替换'));
+    access.id = '1:0:42';
+    await restarted.restore();
+    expect(restarted.running, isTrue);
+  });
+
+  test('Windows 中文目录、大小写和联接指向同一标识，替换后必须变化', () async {
+    final dir = await Directory(p.join(root.path, '相机 Camera')).create();
+    final alias = await createAlias(dir);
+    final access = FolderAccess();
+    final id = await access.directoryId(dir.path);
+    expect(id, isNotEmpty);
+    expect(await access.directoryId(dir.path.toUpperCase()), id);
+    expect(await access.directoryId(alias), id);
+    await dir.rename(p.join(root.path, 'original'));
+    await dir.create();
+    expect(await access.directoryId(dir.path), isNot(id));
+  }, skip: !Platform.isWindows);
 }

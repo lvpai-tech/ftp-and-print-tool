@@ -15,7 +15,7 @@ class QueueJournal {
   Future<void> _tail = Future.value();
   QueueJournal(this.file);
 
-  Future<List<Map<String, dynamic>>> open() async {
+  Future<List<Map<String, dynamic>>> open({bool readOnly = false}) async {
     if (_leasePath != null) throw StateError('队列日志已经打开');
     await file.parent.create(recursive: true);
     final canonical = p.join(
@@ -32,12 +32,16 @@ class QueueJournal {
       final bytes = await file.exists() ? await file.readAsBytes() : <int>[];
       final last = bytes.lastIndexOf(10);
       final validLength = last + 1;
+      if (readOnly && validLength != bytes.length) {
+        throw StateError('队列日志末尾不完整，请先恢复原目录监听');
+      }
       final text = utf8.decode(bytes.sublist(0, validLength));
       final records = text
           .split('\n')
           .where((line) => line.isNotEmpty)
           .map((line) => jsonDecode(line) as Map<String, dynamic>)
           .toList();
+      if (readOnly) return records;
       _writer = await file.open(mode: FileMode.append);
       if (validLength != bytes.length) await _writer!.truncate(validLength);
       return records;
