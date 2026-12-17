@@ -525,6 +525,94 @@ void main() {
     return a;
   }
 
+  test('旧机位链接失效时不能绕过原目录的待传队列', () async {
+    final a = await seedPending();
+    final alias = await createAlias(a);
+    await store.saveWatch(first, {'legacyFolder': alias, 'recursive': true});
+    final value = await station(first);
+    final b = await Directory(p.join(root.path, 'other')).create();
+    await Link(alias).delete();
+    await value.changeFolder((path: b.path, bookmark: null));
+    expect(value.message, contains('原收图队列'));
+    expect(value.folder, alias);
+    expect((await store.loadWatch(first))?['legacyFolder'], alias);
+  });
+
+  test('旧机位成功监听后保存实际路径，链接失效但队列已清空时可换目录', () async {
+    final a = await Directory(p.join(root.path, 'camera')).create();
+    final alias = await createAlias(a);
+    await store.saveCos(first);
+    final access = _VolumeAccess();
+    await store.saveWatch(first, {
+      'legacyFolder': alias,
+      'enabled': true,
+      'directoryId': access.id,
+    });
+    final value = await station(first, access: access);
+    await value.restore();
+    expect(value.running, isTrue);
+    await value.setEnabled(false);
+    expect(
+      (await store.loadWatch(first))?['folderIdentity'],
+      await a.resolveSymbolicLinks(),
+    );
+    await Link(alias).delete();
+    final b = await Directory(p.join(root.path, 'other')).create();
+    final restarted = await station(first, access: access);
+    await restarted.changeFolder((path: b.path, bookmark: null));
+    expect(restarted.message, isNull);
+    expect(restarted.folder, b.path);
+  });
+
+  test('发现存量照片移走后，重启也能接收同名等长同时间的新照片', () async {
+    final a = await Directory(p.join(root.path, 'camera')).create();
+    final photo = File(p.join(a.path, 'photo.jpg'));
+    final untouched = File(p.join(a.path, 'stock.jpg'));
+    await untouched.create();
+    final time = DateTime(2026, 1, 1);
+    await photo.writeAsString('abcd');
+    await photo.setLastModified(time);
+    final value = await startEmpty(a);
+    await photo.delete();
+    await value.uploader.scanNow();
+    await value.suspend();
+    await photo.writeAsString('efgh');
+    await photo.setLastModified(time);
+    final restarted = await station(first);
+    await restarted.restore();
+    expect(
+      restarted.uploader.waitingSources.keys.single,
+      endsWith('photo.jpg'),
+    );
+  });
+
+  test('误选同名替换目录时保留待传任务，接回原盘自动继续监听', () async {
+    final a = await Directory(p.join(root.path, 'camera')).create();
+    await store.saveCos(first);
+    final access = _VolumeAccess();
+    final value = await station(first, access: access);
+    final picked = (path: a.path, bookmark: null);
+    await value.changeFolder(picked);
+    await value.setEnabled(true);
+    await File(p.join(a.path, 'pending.jpg')).create();
+    await value.uploader.scanNow();
+    expect(value.uploader.settling, 1);
+    final old = await a.rename(p.join(root.path, 'moved'));
+    await a.create();
+    access.id = 'other';
+    await value.changeFolder(picked);
+    expect(value.folderUnavailable, isTrue);
+    expect(value.message, contains('未完成任务'));
+    expect(value.uploader.running, isTrue);
+    await a.delete();
+    await old.rename(a.path);
+    access.id = '1:0:42';
+    await value.uploader.scanNow();
+    expect(value.running, isTrue);
+    expect(value.uploader.settling, 1);
+    expect(value.status, '监听中');
+  });
+
   test('旧配置确认前不接管同名目录，确认后保留待传并忽略其他存量', () async {
     final a = await seedPending();
     await store.saveWatch(first, {

@@ -617,6 +617,14 @@ class FolderUploader extends ChangeNotifier {
     _noticeInitialized = false;
   }
 
+  // 完整扫描确认原文件已移走后，同一路径可能被相机重新使用。
+  void _forgetRemoved(Iterable<String> paths) {
+    for (final path in paths) {
+      _ignored.remove(path);
+      _noticeBaseline.remove(path);
+    }
+  }
+
   void _replay(List<Map<String, dynamic>> events) {
     for (final event in events) {
       switch (event['type']) {
@@ -627,6 +635,8 @@ class FolderUploader extends ChangeNotifier {
           if (event['ignored'] != null) {
             _ignored.addAll(Map<String, String>.from(event['ignored'] as Map));
           }
+        case 'removedBaseline':
+          _forgetRemoved((event['paths'] as List).cast<String>());
         case 'noticeBaseline':
           _noticeInitialized = true;
           _noticeBaseline.addAll(
@@ -907,6 +917,15 @@ class FolderUploader extends ChangeNotifier {
       _initialized = true;
     }
     final present = files.map((f) => f.path).toSet();
+    if (_cos != null && _ignored.isNotEmpty) {
+      final removed = _ignored.keys
+          .where((path) => !present.contains(path))
+          .toList();
+      if (removed.isNotEmpty) {
+        await _append({'type': 'removedBaseline', 'paths': removed});
+        _forgetRemoved(removed);
+      }
+    }
     _observations.removeWhere((path, _) => !present.contains(path));
     _duplicateSources.removeWhere((path, _) => !present.contains(path));
     issues.removeWhere((path, _) => !present.contains(path));

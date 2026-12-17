@@ -102,6 +102,7 @@ class StationUpload extends ChangeNotifier {
   String? _legacyFolder;
   bool _folderAcquired = false;
   bool _folderAccessFailed = false;
+  bool _waitingForOriginal = false;
   bool _importWritable = true;
   bool enabled;
   bool _closed = false;
@@ -290,6 +291,18 @@ class StationUpload extends ChangeNotifier {
     }
   }
 
+  Future<String?> _previousQueueFolder() async {
+    if (!hasFolder) return null;
+    if (_folderIdentity != null) return _folderIdentity;
+    if (!custom && !legacy) return UploadFolders.identity(folder);
+    // 旧配置只有路径。失效链接的字面路径无法定位原队列。
+    try {
+      return await Directory(folder).resolveSymbolicLinks();
+    } on FileSystemException {
+      throw StateError('无法定位原收图队列，请恢复原目录或目录链接后再更换');
+    }
+  }
+
   Future<void> changeFolder(
     PickedUploadFolder picked, {
     Future<bool> Function(String path)? confirmOriginal,
@@ -309,9 +322,7 @@ class StationUpload extends ChangeNotifier {
             .list(followLinks: false)
             .take(1)
             .drain<void>();
-        final previous = hasFolder
-            ? _folderIdentity ?? await UploadFolders.identity(folder)
-            : null;
+        final previous = await _previousQueueFolder();
         final same = previous != null && UploadFolders.same(previous, resolved);
         await _folders.validate(
           profile,
@@ -337,6 +348,16 @@ class StationUpload extends ChangeNotifier {
               await Directory(selected).resolveSymbolicLinks() != resolved) {
             throw StateError('确认期间目录发生变化，请重新选择。');
           }
+        }
+        // 同名替换也要先检查运行中的队列，避免拒绝切换时丢失原监听。
+        if (same &&
+            !verified &&
+            !upgrading &&
+            restart &&
+            !uploader.queueDrained) {
+          await uploader.scanNow();
+          _waitingForOriginal = !uploader.directoryReadable;
+          throw StateError('请先恢复原目录监听，处理完未完成任务后再更换目录');
         }
         if (!same && previous != null) {
           if (restart) {
@@ -460,16 +481,18 @@ class StationUpload extends ChangeNotifier {
           _folderAccessFailed = true;
           throw StateError('收图目录已被替换，请恢复原目录或重新选择文件夹');
         }
-        if (id != null && _directoryId == null) {
-          if (!_folderAcquired) {
-            _folderAccessFailed = true;
-            throw StateError('旧版未保存目录标识，请从文件夹菜单重新选择并确认原收图目录。');
-          }
-          // macOS 已成功解析旧书签，可在授权仍有效时记录目录身份。
-          await store.saveWatch(
-            profile,
-            _settings(enabled: enabled)..['directoryId'] = id,
-          );
+        final newId = id != null && _directoryId == null;
+        if (newId && !_folderAcquired) {
+          _folderAccessFailed = true;
+          throw StateError('旧版未保存目录标识，请从文件夹菜单重新选择并确认原收图目录。');
+        }
+        if (newId || _folderIdentity == null) {
+          await store.saveWatch(profile, {
+            ..._settings(enabled: enabled),
+            'folderIdentity': resolved,
+            'directoryId': ?id,
+          });
+          _folderIdentity = resolved;
           _directoryId = id;
         }
       }
@@ -592,6 +615,7 @@ class StationUpload extends ChangeNotifier {
     next = (_work ?? Future<void>.value())
         .then((_) async {
           if (_closed) return;
+          _waitingForOriginal = false;
           message = null;
           _changed();
           try {
@@ -632,6 +656,10 @@ class StationUpload extends ChangeNotifier {
   }
 
   void _changed() {
+    if (_waitingForOriginal && uploader.directoryReadable) {
+      _waitingForOriginal = false;
+      message = null;
+    }
     if (!_closed) notifyListeners();
   }
 
