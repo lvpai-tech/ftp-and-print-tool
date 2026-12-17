@@ -220,7 +220,7 @@ class _ManualBatchPanelState extends State<ManualBatchPanel> {
                     : photo.secret == null
                     ? '游客照 · 待核对'
                     : '识别到卡片，请核对用途',
-                style: const TextStyle(fontSize: 12),
+                style: WorkText.caption,
               ),
               if (ending && photo.secret == null)
                 TextButton(
@@ -282,22 +282,14 @@ class _ManualBatchPanelState extends State<ManualBatchPanel> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
+            Text(
               '批次工作区',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
-                color: WorkstationStyle.ink,
-              ),
+              style: WorkText.card.copyWith(color: WorkstationStyle.ink),
             ),
             const SizedBox(height: 8),
-            const Text(
+            Text(
               '本机辅助分组、识别条形码；摄影师核对并点击上传后才发送。移出照片仅回到待分组区。',
-              style: TextStyle(
-                color: WorkstationStyle.muted,
-                fontSize: 13,
-                height: 1.4,
-              ),
+              style: WorkText.detail.copyWith(color: WorkstationStyle.muted),
             ),
             const SizedBox(height: 16),
             Wrap(

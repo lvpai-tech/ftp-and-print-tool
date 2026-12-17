@@ -48,11 +48,7 @@ class WorkstationNotice extends StatelessWidget {
           Expanded(
             child: WorkstationSelectableText(
               message,
-              style: TextStyle(
-                color: tone.foreground,
-                fontSize: 14,
-                height: 1.45,
-              ),
+              style: WorkText.body.copyWith(color: tone.foreground),
             ),
           ),
         ],

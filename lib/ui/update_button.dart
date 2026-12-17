@@ -256,9 +256,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                 padding: const EdgeInsets.only(top: 8),
                 child: WorkstationSelectableText(
                   _file!.path,
-                  style: const TextStyle(
+                  style: WorkText.detail.copyWith(
                     color: WorkstationStyle.muted,
-                    fontSize: 13,
                   ),
                 ),
               ),

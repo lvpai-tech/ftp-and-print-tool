@@ -200,30 +200,24 @@ class _PreviewDialogState extends State<PreviewDialog> {
                           Text.rich(
                             TextSpan(
                               children: [
-                                const TextSpan(
+                                TextSpan(
                                   text: '取片码 ',
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w500,
+                                  style: WorkText.action.copyWith(
                                     color: WorkstationStyle.muted,
                                   ),
                                 ),
                                 TextSpan(
                                   text: _titleTail,
-                                  style: const TextStyle(
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.w700,
+                                  style: WorkText.section.copyWith(
                                     color: WorkstationStyle.ink,
-                                    fontFeatures: [
+                                    fontFeatures: const [
                                       FontFeature.tabularFigures(),
                                     ],
                                   ),
                                 ),
-                                const TextSpan(
+                                TextSpan(
                                   text: '  ·  打印预览',
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w500,
+                                  style: WorkText.action.copyWith(
                                     color: WorkstationStyle.muted,
                                   ),
                                 ),
@@ -233,10 +227,11 @@ class _PreviewDialogState extends State<PreviewDialog> {
                           const SizedBox(height: 6),
                           Text(
                             sheetLabel,
-                            style: const TextStyle(
-                              fontSize: 13,
+                            style: WorkText.detail.copyWith(
                               color: WorkstationStyle.muted,
-                              fontFeatures: [FontFeature.tabularFigures()],
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                         ],
@@ -310,10 +305,6 @@ class _PreviewDialogState extends State<PreviewDialog> {
                           minimumSize: const Size(0, 40),
                           padding: const EdgeInsets.symmetric(horizontal: 16),
                           shape: WorkstationStyle.controlShape,
-                          textStyle: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
                         ),
                         child: Text(trialPrintBusy ? '正在试打印…' : '试打印当前张（实际出纸）'),
                       ),
@@ -348,10 +339,6 @@ class _PreviewDialogState extends State<PreviewDialog> {
                           minimumSize: const Size(0, 40),
                           padding: const EdgeInsets.symmetric(horizontal: 18),
                           shape: WorkstationStyle.controlShape,
-                          textStyle: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
                         ),
                         child: ListenableBuilder(
                           listenable: widget.bridge,
@@ -398,9 +385,9 @@ class _PreviewDialogState extends State<PreviewDialog> {
     }
     final fileUrl = items[index]['fileUrl'] as String;
     final images = _images[fileUrl]!;
-    const loadingImage = Text(
+    final loadingImage = Text(
       '图片加载中',
-      style: TextStyle(color: WorkstationStyle.muted, fontSize: 13),
+      style: WorkText.detail.copyWith(color: WorkstationStyle.muted),
     );
     final thumbnail = FutureBuilder<_PreviewLink?>(
       future: images.thumbnail.result,
@@ -587,11 +574,10 @@ class _Pager extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Text(
               '$index / $total',
-              style: const TextStyle(
-                fontSize: 13,
+              style: WorkText.detail.copyWith(
                 fontWeight: FontWeight.w600,
                 color: WorkstationStyle.ink,
-                fontFeatures: [FontFeature.tabularFigures()],
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ),

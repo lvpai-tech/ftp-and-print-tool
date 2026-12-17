@@ -272,10 +272,8 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
                     station.name.isEmpty
                         ? '机位 ${station.profile.stationId}'
                         : station.name,
-                    style: const TextStyle(
+                    style: WorkText.section.copyWith(
                       color: WorkstationStyle.ink,
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
                     ),
                   ),
                   if (!(showMonitoringControl && status == '监听中') &&
@@ -290,10 +288,7 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
               if (station.profile.scenicName case final name?)
                 Text(
                   name,
-                  style: const TextStyle(
-                    color: WorkstationStyle.muted,
-                    fontSize: 14,
-                  ),
+                  style: WorkText.body.copyWith(color: WorkstationStyle.muted),
                 ),
             ],
           ),
@@ -372,14 +367,14 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: monitoringBorder),
             ),
-            child: const Row(
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               spacing: 6,
               children: [
                 Icon(Icons.circle, size: 8, color: WorkstationStyle.ok),
                 Text(
                   '正在监听',
-                  style: TextStyle(color: WorkstationStyle.ok, fontSize: 14),
+                  style: WorkText.body.copyWith(color: WorkstationStyle.ok),
                 ),
               ],
             ),
@@ -419,10 +414,7 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
             waitDuration: const Duration(milliseconds: 600),
             child: WorkstationSelectableText(
               _folder,
-              style: const TextStyle(
-                color: WorkstationStyle.muted,
-                fontSize: 14,
-              ),
+              style: WorkText.body.copyWith(color: WorkstationStyle.muted),
             ),
           )
         : const Text('选择相机照片的导出目录。');
@@ -785,15 +777,13 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
                     ].join('\n'),
                   ),
                 ),
-                const SliverToBoxAdapter(
+                SliverToBoxAdapter(
                   child: Padding(
                     padding: EdgeInsets.only(top: 12),
                     child: Text(
                       '支持 JPEG、PNG、MPO、HEIF、RAW / DNG、TIFF、WebP 和 AVIF。按发现顺序排队，前一张入库后继续。',
-                      style: TextStyle(
-                        fontSize: 12,
+                      style: WorkText.caption.copyWith(
                         color: WorkstationStyle.muted,
-                        height: 1.4,
                       ),
                     ),
                   ),
@@ -854,16 +844,11 @@ class _Stat extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.start,
     spacing: 2,
     children: [
-      Text(
-        label,
-        style: const TextStyle(color: WorkstationStyle.muted, fontSize: 14),
-      ),
+      Text(label, style: WorkText.body.copyWith(color: WorkstationStyle.muted)),
       Text(
         '$value',
-        style: TextStyle(
+        style: WorkText.section.copyWith(
           color: value == 0 ? WorkstationStyle.ink : color,
-          fontSize: 23,
-          fontWeight: FontWeight.w700,
           fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),

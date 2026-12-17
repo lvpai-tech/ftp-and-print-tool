@@ -915,20 +915,13 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
             crossAxisAlignment: CrossAxisAlignment.start,
             spacing: 2,
             children: [
-              const Text(
+              Text(
                 '照片归属',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: WorkstationStyle.ink,
-                ),
+                style: WorkText.card.copyWith(color: WorkstationStyle.ink),
               ),
               Text(
                 '${widget.scenicName} · 最新批次在前 · 北京时间',
-                style: const TextStyle(
-                  color: WorkstationStyle.muted,
-                  fontSize: 12,
-                ),
+                style: WorkText.caption.copyWith(color: WorkstationStyle.muted),
               ),
             ],
           );
@@ -1171,14 +1164,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                     color: Color(0xffa7aeb8),
                   ),
                 ),
-                Text(
-                  label,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+                Text(label, textAlign: TextAlign.center, style: WorkText.card),
               ],
             ),
           ),
@@ -1283,10 +1269,11 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                           Flexible(
                             child: Text(
                               '间隔 ${_gap(gap)}',
-                              style: const TextStyle(
+                              style: WorkText.caption.copyWith(
                                 color: WorkstationStyle.muted,
-                                fontSize: 12,
-                                fontFeatures: [FontFeature.tabularFigures()],
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
                               ),
                             ),
                           ),
@@ -1340,7 +1327,8 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
       _ => (WorkstationStyle.muted, WorkstationStyle.bg),
     };
     final textScaler = MediaQuery.textScalerOf(context);
-    final captionLines = textScaler.scale(12) <= 12 ? 1 : 2;
+    final lineHeight = WorkText.captionLineHeight(textScaler);
+    final captionLines = lineHeight > 18 ? 2 : 1;
     final hasEstimatedTime = photos.any(
       (photo) => photo['estimatedReceivedAt'] == true,
     );
@@ -1378,11 +1366,9 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                       children: [
                         Text(
                           _label(batch),
-                          style: const TextStyle(
+                          style: WorkText.card.copyWith(
                             color: WorkstationStyle.ink,
-                            fontSize: 17,
-                            fontWeight: FontWeight.w700,
-                            fontFeatures: [FontFeature.tabularFigures()],
+                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
                         StatusTag(
@@ -1393,10 +1379,9 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                         Text(
                           '$count 张游客照${cardCount == 0 ? '' : ' · $cardCount 张卡片照'}'
                           '${detectedCount == 0 ? '' : ' · $detectedCount 张取片卡照片'}',
-                          style: const TextStyle(
+                          style: WorkText.caption.copyWith(
                             color: WorkstationStyle.muted,
-                            fontSize: 12,
-                            fontFeatures: [FontFeature.tabularFigures()],
+                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
                       ],
@@ -1437,11 +1422,10 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                         child: const Text('选中本组可处理照片'),
                       ),
                     if (hovering)
-                      const Text(
+                      Text(
                         '松开后确认移动',
-                        style: TextStyle(
+                        style: WorkText.caption.copyWith(
                           color: WorkstationStyle.accent,
-                          fontSize: 12,
                         ),
                       ),
                   ],
@@ -1469,9 +1453,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                 _batchThumbnailHeight +
                 max(
                   26.0,
-                  8 +
-                      textScaler.scale(12) * 1.3 * captionLines +
-                      (hasEstimatedTime ? textScaler.scale(11) * 1.3 : 0),
+                  8 + lineHeight * (captionLines + (hasEstimatedTime ? 1 : 0)),
                 ),
             child: ListView.separated(
               key: PageStorageKey(batch['id']),
@@ -1659,9 +1641,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
             textAlign: TextAlign.center,
             maxLines: captionLines,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 12,
-              height: 1.3,
+            style: WorkText.caption.copyWith(
               fontWeight: ending ? FontWeight.w600 : FontWeight.w400,
               fontFeatures: const [FontFeature.tabularFigures()],
               color: ending
@@ -1670,15 +1650,11 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
             ),
           ),
           if (photo['estimatedReceivedAt'] == true)
-            const Text(
+            Text(
               '历史入库时间',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: WorkstationStyle.muted,
-                fontSize: 11,
-                height: 1.3,
-              ),
+              style: WorkText.caption.copyWith(color: WorkstationStyle.muted),
             ),
         ],
       ),
@@ -2030,20 +2006,16 @@ class _BatchTimestamp extends StatelessWidget {
   Widget build(BuildContext context) {
     final time = Text(
       wall.substring(11),
-      style: const TextStyle(
+      style: WorkText.card.copyWith(
         color: WorkstationStyle.ink,
-        fontSize: 16,
-        height: 1.25,
-        fontWeight: FontWeight.w700,
-        fontFeatures: [FontFeature.tabularFigures()],
+        fontFeatures: const [FontFeature.tabularFigures()],
       ),
     );
     final date = Text(
       wall.substring(0, 10),
-      style: const TextStyle(
+      style: WorkText.caption.copyWith(
         color: WorkstationStyle.muted,
-        fontSize: 11,
-        fontFeatures: [FontFeature.tabularFigures()],
+        fontFeatures: const [FontFeature.tabularFigures()],
       ),
     );
     return Padding(

@@ -285,18 +285,14 @@ class UploadTaskList extends StatelessWidget {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           if (batchTimeline == null)
-            const Text(
+            Text(
               '上传队列',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                color: WorkstationStyle.ink,
-              ),
+              style: WorkText.card.copyWith(color: WorkstationStyle.ink),
             ),
           if (!empty)
-            const Text(
+            Text(
               '文件修改时间 · 北京时间',
-              style: TextStyle(color: WorkstationStyle.muted, fontSize: 12),
+              style: WorkText.caption.copyWith(color: WorkstationStyle.muted),
             ),
         ],
       ),
@@ -324,7 +320,6 @@ class UploadTaskList extends StatelessWidget {
               : '点击「上传这张」，将照片排为下一张',
           count: needingOrder.length,
           attention: true,
-          photoExtraHeight: 24,
           onDrop: onConfirmNext == null || confirmingNext
               ? null
               : (source) => _confirm(context, source),
@@ -456,10 +451,7 @@ class _TimeGap extends StatelessWidget {
           Flexible(
             child: Text(
               '间隔 ${parts.join(' ')}',
-              style: const TextStyle(
-                color: WorkstationStyle.muted,
-                fontSize: 12,
-              ),
+              style: WorkText.caption.copyWith(color: WorkstationStyle.muted),
             ),
           ),
         ],
@@ -477,7 +469,6 @@ class _TaskGroup extends StatelessWidget {
     required this.count,
     required this.photoBuilder,
     this.attention = false,
-    this.photoExtraHeight = 0,
     this.onDrop,
     this.dropSources = const {},
   });
@@ -487,12 +478,10 @@ class _TaskGroup extends StatelessWidget {
   final int count;
   final IndexedWidgetBuilder photoBuilder;
   final bool attention;
-  final double photoExtraHeight;
   final ValueChanged<String>? onDrop;
   final Set<String> dropSources;
-  static const _noteStyle = TextStyle(
+  static final _noteStyle = WorkText.caption.copyWith(
     color: WorkstationStyle.muted,
-    fontSize: 12,
   );
 
   Widget _header(Color color, {bool hovering = false}) => DecoratedBox(
@@ -509,11 +498,7 @@ class _TaskGroup extends StatelessWidget {
         children: [
           Text(
             title,
-            style: const TextStyle(
-              color: WorkstationStyle.ink,
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-            ),
+            style: WorkText.card.copyWith(color: WorkstationStyle.ink),
           ),
           StatusTag(
             label: '$count 张',
@@ -581,20 +566,17 @@ class _TaskGroup extends StatelessWidget {
               children: [
                 Text(
                   wall?.last ?? '时间未知',
-                  style: const TextStyle(
+                  style: WorkText.card.copyWith(
                     color: WorkstationStyle.ink,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: [FontFeature.tabularFigures()],
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
                 if (wall != null)
                   Text(
                     wall.first,
-                    style: const TextStyle(
+                    style: WorkText.caption.copyWith(
                       color: WorkstationStyle.muted,
-                      fontSize: 11,
-                      fontFeatures: [FontFeature.tabularFigures()],
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
               ],
@@ -632,7 +614,7 @@ class _TaskGroup extends StatelessWidget {
             _PhotoStrip(
               count: count,
               photoBuilder: photoBuilder,
-              extraHeight: photoExtraHeight,
+              hasOrderButton: attention,
             ),
           ],
         ),
@@ -666,12 +648,12 @@ class _PhotoStrip extends StatefulWidget {
   const _PhotoStrip({
     required this.count,
     required this.photoBuilder,
-    required this.extraHeight,
+    required this.hasOrderButton,
   });
 
   final int count;
   final IndexedWidgetBuilder photoBuilder;
-  final double extraHeight;
+  final bool hasOrderButton;
 
   @override
   State<_PhotoStrip> createState() => _PhotoStripState();
@@ -700,7 +682,15 @@ class _PhotoStripState extends State<_PhotoStrip> {
             );
         final overflow =
             widget.count * (width + gap) - gap > constraints.maxWidth;
-        final textHeight = scaler.scale(65 + widget.extraHeight);
+        final line = WorkText.captionLineHeight(scaler);
+        // 文件名、时间下方留出确认按钮，或状态标签和上传进度条。
+        final footer = widget.hasOrderButton
+            ? 4 +
+                  scaler
+                      .scale(kMinInteractiveDimension)
+                      .clamp(kMinInteractiveDimension, double.infinity)
+            : line + 6 + 4 + 3;
+        final textHeight = 4 + 2 * line + footer;
         return SizedBox(
           height: _thumbnailHeight + textHeight + (overflow ? 12 : 0),
           child: Scrollbar(
@@ -901,10 +891,8 @@ class _PhotoTile extends StatelessWidget {
             p.basename(name),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
+            style: WorkText.caption.copyWith(
               color: WorkstationStyle.ink,
-              fontSize: 12,
-              height: 1.2,
               fontWeight: FontWeight.w600,
             ),
           ),
@@ -912,10 +900,9 @@ class _PhotoTile extends StatelessWidget {
         if (time case final time?)
           Text(
             time,
-            style: const TextStyle(
+            style: WorkText.caption.copyWith(
               color: WorkstationStyle.muted,
-              fontSize: 11,
-              fontFeatures: [FontFeature.tabularFigures()],
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ?caption,
@@ -948,10 +935,9 @@ class _TileStatus extends StatelessWidget {
         label,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(
+        style: WorkText.caption.copyWith(
           color: color,
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w600,
           fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),

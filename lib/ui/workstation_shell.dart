@@ -148,6 +148,7 @@ class _WorkstationShellState extends State<WorkstationShell> {
           backgroundColor: Colors.white,
           side: const BorderSide(color: WorkstationStyle.controlBorder),
           avatar: const WorkGlyph(WorkIcon.pin, size: 16),
+          labelStyle: Theme.of(context).textTheme.labelLarge,
           label: label,
         ),
       );
@@ -196,11 +197,8 @@ class _WorkstationShellState extends State<WorkstationShell> {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: workstationInk,
-              fontSize: 15,
-              fontWeight: FontWeight.w500,
-            ),
+            style: Theme.of(context).textTheme.labelLarge
+                ?.copyWith(color: workstationInk),
           ),
         ),
         const RotatedBox(
@@ -317,10 +315,8 @@ class _WorkstationShellState extends State<WorkstationShell> {
                             )
                           : Text(
                               module?.label ?? appBrandName,
-                              style: TextStyle(
+                              style: WorkText.card.copyWith(
                                 color: workstationInk,
-                                fontSize: 18,
-                                fontWeight: FontWeight.w700,
                               ),
                             ),
                       actions: [

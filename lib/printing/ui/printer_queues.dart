@@ -129,9 +129,8 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
                           Expanded(
                             child: Text(
                               '${printers.length} 台打印机 · 每 5 秒刷新',
-                              style: const TextStyle(
+                              style: WorkText.detail.copyWith(
                                 color: WorkstationStyle.muted,
-                                fontSize: 13,
                               ),
                             ),
                           ),
@@ -216,11 +215,10 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      const Text(
+                      Text(
                         '仅显示系统队列中的作业。作业离开队列后，请核对实际出纸。',
-                        style: TextStyle(
+                        style: WorkText.caption.copyWith(
                           color: WorkstationStyle.muted,
-                          fontSize: 12,
                         ),
                       ),
                     ],
@@ -271,10 +269,7 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
                         message: name,
                         child: Text(
                           name,
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                          ),
+                          style: WorkText.card,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -283,16 +278,14 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
                           case final String time)
                         Text(
                           '上次读数 $time',
-                          style: const TextStyle(
-                            fontSize: 12,
+                          style: WorkText.caption.copyWith(
                             color: WorkstationStyle.muted,
                           ),
                         ),
                       if (location.isNotEmpty)
                         Text(
                           location,
-                          style: const TextStyle(
-                            fontSize: 12,
+                          style: WorkText.caption.copyWith(
                             color: WorkstationStyle.muted,
                           ),
                           maxLines: 1,
@@ -374,10 +367,7 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
               padding: const EdgeInsets.all(10),
               child: Text(
                 '上次读取 ${_stamp(time).substring(11)}',
-                style: const TextStyle(
-                  color: WorkstationStyle.muted,
-                  fontSize: 12,
-                ),
+                style: WorkText.caption.copyWith(color: WorkstationStyle.muted),
               ),
             ),
         ],
@@ -422,7 +412,7 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
               if (job['submittedAt'] case final String time)
                 '提交 ${_stamp(time).substring(11)}',
             ].join('  ·  '),
-            style: const TextStyle(fontSize: 13, color: WorkstationStyle.muted),
+            style: WorkText.detail.copyWith(color: WorkstationStyle.muted),
           ),
         ],
       ),

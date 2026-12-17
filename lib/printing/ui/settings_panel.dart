@@ -1323,13 +1323,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                         ),
                       ),
                     if (!widget.embedded) ...[
-                      const Text(
-                        '景区档案',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
+                      const Text('景区档案', style: WorkText.card),
                       const SizedBox(height: 8),
                       Text(
                         widget.bridge.configured
@@ -1354,13 +1348,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                           ),
                           const SizedBox(width: 8),
                           const Expanded(
-                            child: Text(
-                              '打印机',
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
+                            child: Text('打印机', style: WorkText.card),
                           ),
                           TextButton.icon(
                             onPressed: loadingPrinters
@@ -1433,19 +1421,11 @@ class _SettingsPanelState extends State<SettingsPanel> {
                                 titleTextStyle: Theme.of(context)
                                     .textTheme
                                     .titleMedium
-                                    ?.copyWith(
-                                      color: WorkstationStyle.ink,
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w700,
-                                    ),
+                                    ?.copyWith(color: WorkstationStyle.ink),
                                 subtitleTextStyle: Theme.of(context)
                                     .textTheme
                                     .bodySmall
-                                    ?.copyWith(
-                                      color: WorkstationStyle.muted,
-                                      fontSize: 13,
-                                      height: 1.5,
-                                    ),
+                                    ?.copyWith(color: WorkstationStyle.muted),
                                 selected: printer == device['printer'],
                                 title: Text('${device['printer']}'),
                                 subtitle: Text(
@@ -1528,7 +1508,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                       const SizedBox(height: 16),
                       const Divider(height: 1, color: WorkstationStyle.line),
                       const SizedBox(height: 16),
-                      const Row(
+                      Row(
                         spacing: 8,
                         children: [
                           WorkGlyph(
@@ -1537,9 +1517,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                           ),
                           Text(
                             '打印参数',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
+                            style: WorkText.card.copyWith(
                               color: WorkstationStyle.ink,
                             ),
                           ),
@@ -1585,7 +1563,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                       const SizedBox(height: 24),
                       WorkstationSelectableText(
                         '配置目录：${widget.bridge.config['configPath'] ?? ''}',
-                        style: const TextStyle(color: muted, fontSize: 12),
+                        style: WorkText.caption.copyWith(color: muted),
                       ),
                     ],
                   ],
@@ -1769,13 +1747,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Text(
-                      '看看打印机是否就绪',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                    const Text('看看打印机是否就绪', style: WorkText.section),
                     const SizedBox(height: 8),
                     Text(
                       !bridge.configured || printer == null

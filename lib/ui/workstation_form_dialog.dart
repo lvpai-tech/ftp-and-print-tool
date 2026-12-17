@@ -54,13 +54,7 @@ class WorkstationFormDialog extends StatelessWidget {
                   child: Semantics(
                     namesRoute: true,
                     header: true,
-                    child: Text(
-                      title,
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
+                    child: Text(title, style: theme.textTheme.titleLarge),
                   ),
                 ),
                 IconButton(

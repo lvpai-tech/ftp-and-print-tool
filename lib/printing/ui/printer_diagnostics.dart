@@ -253,10 +253,7 @@ class _PrinterDiagnosticsState extends State<_PrinterDiagnostics> {
                       for (final line in facts)
                         SizedBox(
                           width: wide ? (box.maxWidth - 16) / 2 : box.maxWidth,
-                          child: Text(
-                            line,
-                            style: const TextStyle(fontSize: 13),
-                          ),
+                          child: Text(line, style: WorkText.detail),
                         ),
                     ],
                   );
@@ -286,10 +283,7 @@ class _PrinterDiagnosticsState extends State<_PrinterDiagnostics> {
                         ),
                       ),
                       Expanded(
-                        child: Text(
-                          _eventText(row),
-                          style: const TextStyle(fontSize: 13),
-                        ),
+                        child: Text(_eventText(row), style: WorkText.detail),
                       ),
                     ],
                   ),

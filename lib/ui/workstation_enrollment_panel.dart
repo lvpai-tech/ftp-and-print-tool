@@ -367,29 +367,17 @@ class WorkstationEnrollmentPanelState extends State<WorkstationEnrollmentPanel>
             crossAxisAlignment: CrossAxisAlignment.start,
             spacing: 4,
             children: [
-              Text(
-                app.scenic,
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
+              Text(app.scenic, style: WorkText.card),
               if (app.location.isNotEmpty)
                 Text(
                   app.location,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    color: WorkstationStyle.muted,
-                  ),
+                  style: WorkText.body.copyWith(color: WorkstationStyle.muted),
                 ),
               ...notes,
             ],
           ),
           Align(alignment: Alignment.centerLeft, child: badge),
-          Text(
-            code is String ? code : '—',
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-          ),
+          Text(code is String ? code : '—', style: WorkText.card),
           actions,
         ],
       );

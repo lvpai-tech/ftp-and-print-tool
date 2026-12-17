@@ -404,7 +404,7 @@ class _JobThumbnailsState extends State<JobThumbnails> {
       if (entry.remaining > 0)
         Text(
           '+${entry.remaining}',
-          style: const TextStyle(color: muted, fontSize: 12),
+          style: WorkText.caption.copyWith(color: muted),
         ),
     ],
   );

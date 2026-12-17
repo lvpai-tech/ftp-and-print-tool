@@ -110,7 +110,9 @@ class DropdownField<T extends Object> extends StatelessWidget {
                       selection == null ? placeholder : labelFor(selection),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: textStyle?.copyWith(color: foreground),
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: foreground,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),

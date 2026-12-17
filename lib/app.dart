@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'branding.dart';
@@ -6,6 +8,8 @@ import 'ui/transfer_page.dart';
 import 'ui/workstation_entry.dart';
 import 'ui/workstation_shell.dart';
 import 'workstation_session.dart';
+
+final _desktop = Platform.isWindows || Platform.isMacOS;
 
 class PhotoFtpApp extends StatelessWidget {
   const PhotoFtpApp({super.key, this.session, this.navigatorKey});
@@ -19,6 +23,9 @@ class PhotoFtpApp extends StatelessWidget {
     title: session == null ? '$appBrandName · 照片上传' : workstationTitle,
     theme: ThemeData(
       useMaterial3: true,
+      fontFamily: _desktop ? WorkText.family : null,
+      textTheme: _desktop ? WorkText.theme : null,
+      primaryTextTheme: _desktop ? WorkText.theme : null,
       fontFamilyFallback: const [
         'Microsoft YaHei',
         'PingFang SC',
@@ -98,10 +105,7 @@ class PhotoFtpApp extends StatelessWidget {
             width: 1.4,
           ),
         ),
-        labelStyle: const TextStyle(
-          color: WorkstationStyle.muted,
-          fontSize: 13,
-        ),
+        labelStyle: WorkText.detail.copyWith(color: WorkstationStyle.muted),
       ),
     ),
     home: session == null

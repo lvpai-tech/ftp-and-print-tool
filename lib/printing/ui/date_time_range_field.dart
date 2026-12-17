@@ -85,8 +85,7 @@ class _JobCreatedRangeFieldState extends State<JobCreatedRangeField> {
                         label,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 14,
+                        style: WorkText.body.copyWith(
                           color: value == null
                               ? WorkstationStyle.muted
                               : WorkstationStyle.ink,
@@ -424,9 +423,8 @@ class _DateTimeRangePanelState extends State<DateTimeRangePanel> {
                         Expanded(
                           child: Text(
                             _error!,
-                            style: const TextStyle(
+                            style: WorkText.caption.copyWith(
                               color: WorkstationStyle.bad,
-                              fontSize: 12,
                             ),
                           ),
                         )
@@ -439,7 +437,6 @@ class _DateTimeRangePanelState extends State<DateTimeRangePanel> {
                           foregroundColor: WorkstationStyle.muted,
                           minimumSize: const Size(64, 32),
                           padding: const EdgeInsets.symmetric(horizontal: 12),
-                          textStyle: const TextStyle(fontSize: 13),
                         ),
                         child: const Text('清空'),
                       ),
@@ -454,10 +451,6 @@ class _DateTimeRangePanelState extends State<DateTimeRangePanel> {
                           padding: const EdgeInsets.symmetric(horizontal: 16),
                           shape: const RoundedRectangleBorder(
                             borderRadius: BorderRadius.all(Radius.circular(4)),
-                          ),
-                          textStyle: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
                           ),
                         ),
                         child: const Text('确定'),
@@ -544,11 +537,7 @@ class _MonthPane extends StatelessWidget {
                 child: Text(
                   '${month.year}年${month.month}月',
                   textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: WorkstationStyle.ink,
-                  ),
+                  style: WorkText.action.copyWith(color: WorkstationStyle.ink),
                 ),
               ),
               _MonthArrow(
@@ -595,10 +584,7 @@ class _MonthPane extends StatelessWidget {
             children: [
               Text(
                 timeLabel,
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: WorkstationStyle.muted,
-                ),
+                style: WorkText.caption.copyWith(color: WorkstationStyle.muted),
               ),
               const SizedBox(width: 8),
               _ClockField(
@@ -671,7 +657,7 @@ class _Weekday extends StatelessWidget {
         child: Center(
           child: Text(
             label,
-            style: const TextStyle(fontSize: 12, color: WorkstationStyle.muted),
+            style: WorkText.caption.copyWith(color: WorkstationStyle.muted),
           ),
         ),
       ),
@@ -753,8 +739,7 @@ class _DayCell extends StatelessWidget {
                   ),
                   child: Text(
                     '${date.day}',
-                    style: TextStyle(
-                      fontSize: 13,
+                    style: WorkText.body.copyWith(
                       fontWeight: endpoint || isToday
                           ? FontWeight.w600
                           : FontWeight.w400,
@@ -797,10 +782,9 @@ class _ClockField extends StatelessWidget {
         controller: controller,
         keyboardType: TextInputType.number,
         textAlign: TextAlign.center,
-        style: const TextStyle(
-          fontSize: 13,
+        style: WorkText.body.copyWith(
           color: WorkstationStyle.ink,
-          fontFeatures: [FontFeature.tabularFigures()],
+          fontFeatures: const [FontFeature.tabularFigures()],
         ),
         decoration: InputDecoration(
           isDense: true,

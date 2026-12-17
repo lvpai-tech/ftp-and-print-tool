@@ -70,12 +70,7 @@ class WorkstationHome extends StatelessWidget {
                   header: true,
                   child: Text(
                     '照片工作台',
-                    style: TextStyle(
-                      fontSize: 28,
-                      height: 1.16,
-                      color: WorkstationStyle.ink,
-                      fontWeight: FontWeight.w700,
-                    ),
+                    style: WorkText.page.copyWith(color: WorkstationStyle.ink),
                   ),
                 ),
                 if (wide)
@@ -155,17 +150,13 @@ class _ModuleCard extends StatelessWidget {
                       children: [
                         Text(
                           module.label,
-                          style: const TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.w700,
+                          style: WorkText.section.copyWith(
                             color: WorkstationStyle.ink,
                           ),
                         ),
                         Text(
                           module.description,
-                          style: const TextStyle(
-                            fontSize: 15,
-                            height: 1.45,
+                          style: WorkText.body.copyWith(
                             color: WorkstationStyle.muted,
                           ),
                         ),
@@ -212,13 +203,12 @@ class _ModuleCard extends StatelessWidget {
                           child: Text(
                             status.$1,
                             key: ValueKey('status-${module.name}'),
-                            style: TextStyle(
+                            style: WorkText.body.copyWith(
                               color: error
                                   ? WorkstationStyle.bad
                                   : active
                                   ? WorkstationStyle.ok
                                   : WorkstationStyle.ink,
-                              fontSize: 15,
                             ),
                           ),
                         ),
@@ -230,11 +220,7 @@ class _ModuleCard extends StatelessWidget {
                 FilledButton(
                   key: ValueKey('open-${module.name}'),
                   onPressed: onTap,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, 44),
-                    textStyle: Theme.of(context).textTheme.labelLarge
-                        ?.copyWith(fontSize: 17, fontWeight: FontWeight.w700),
-                  ),
+                  style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
                   child: Text(module.action),
                 ),
               ],

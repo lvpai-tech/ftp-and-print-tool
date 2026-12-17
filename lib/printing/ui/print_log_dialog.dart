@@ -17,7 +17,9 @@ class PrintLogDialog extends StatefulWidget {
 class _PrintLogDialogState extends State<PrintLogDialog> {
   static const _timeWidth = 176.0;
   static const _rowPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 12);
-  static const _muted = TextStyle(color: WorkstationStyle.muted, fontSize: 12);
+  static final _muted = WorkText.caption.copyWith(
+    color: WorkstationStyle.muted,
+  );
 
   bool _copying = false;
   String? _copyFeedback;
@@ -84,12 +86,10 @@ class _PrintLogDialogState extends State<PrintLogDialog> {
                     Semantics(
                       namesRoute: true,
                       header: true,
-                      child: const Text(
+                      child: Text(
                         '打印记录',
-                        style: TextStyle(
+                        style: WorkText.card.copyWith(
                           color: WorkstationStyle.ink,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),
@@ -147,7 +147,7 @@ class _PrintLogDialogState extends State<PrintLogDialog> {
         ),
         clipBehavior: Clip.antiAlias,
         child: logs.isEmpty
-            ? const Padding(
+            ? Padding(
                 padding: EdgeInsets.all(24),
                 child: Text(
                   '暂无打印记录',
@@ -170,10 +170,10 @@ class _PrintLogDialogState extends State<PrintLogDialog> {
                         children: [
                           SizedBox(
                             width: timeColumnWidth,
-                            child: const Text('北京时间', style: _muted),
+                            child: Text('北京时间', style: _muted),
                           ),
                           if (timeColumnWidth != null)
-                            const Text('事件', style: _muted),
+                            Text('事件', style: _muted),
                         ],
                       ),
                     ),
@@ -223,11 +223,7 @@ class _PrintLogDialogState extends State<PrintLogDialog> {
     );
     final message = Text(
       '${entry['message'] ?? ''}',
-      style: const TextStyle(
-        color: WorkstationStyle.ink,
-        fontSize: 14,
-        height: 1.4,
-      ),
+      style: WorkText.body.copyWith(color: WorkstationStyle.ink),
     );
     return Padding(
       padding: _rowPadding,

@@ -409,13 +409,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                   children: [
                     Icon(Icons.camera_outlined, color: accent, size: 28),
                     SizedBox(width: 10),
-                    Text(
-                      appBrandName,
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
+                    Text(appBrandName, style: WorkText.section),
                   ],
                 ),
               ),
@@ -545,13 +539,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                   }
                 },
               ),
-              title: const Text(
+              title: Text(
                 '打印照片',
-                style: TextStyle(
-                  fontSize: 18,
-                  color: WorkstationStyle.ink,
-                  fontWeight: FontWeight.w700,
-                ),
+                style: WorkText.card.copyWith(color: WorkstationStyle.ink),
               ),
               actions: [
                 if (putControlsInHeader && bridge.canSend)
@@ -593,10 +583,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                     color: WorkstationStyle.accent,
                     size: 24,
                   ),
-                  title: const Text(
-                    '打印设置',
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
-                  ),
+                  title: const Text('打印设置', style: WorkText.card),
                   trailing: IconButton(
                     tooltip: '关闭打印设置',
                     onPressed: () =>
@@ -740,14 +727,12 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         const SizedBox(width: 8),
         Text(
           '自动打印',
-          style: TextStyle(
+          style: WorkText.action.copyWith(
             color: !canToggle
                 ? WorkstationStyle.muted
                 : enabled
                 ? WorkstationStyle.accent
                 : WorkstationStyle.ink,
-            fontSize: 14,
-            fontWeight: FontWeight.w500,
           ),
         ),
         Tooltip(
@@ -812,11 +797,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           children: [
             Text(
               widget.embedded ? '打印任务' : ['打印工作台', '打印设置', '运行日志'][page],
-              style: const TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.w700,
-                color: ink,
-              ),
+              style: WorkText.section.copyWith(color: ink),
             ),
             const SizedBox(height: 6),
             Text(
@@ -898,10 +879,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 ? ColoredBox(
                     color: WorkstationStyle.subtle,
                     child: DefaultTextStyle.merge(
-                      style: const TextStyle(
+                      style: WorkText.action.copyWith(
                         color: WorkstationStyle.muted,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
                       ),
                       child: _queueColumns(
                         checkbox: generating || !bridge.canSend
@@ -993,9 +972,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                                       listError,
                                     ),
                                     textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w600,
+                                    style: WorkText.card.copyWith(
                                       color:
                                           !loading &&
                                               listError != null &&
@@ -1165,9 +1142,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           onPressed: bridge.queryBusy ? null : onPressed,
           child: Text(
             label,
-            style: TextStyle(
-              fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-              fontSize: 15,
+            style: WorkText.action.copyWith(
+              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
             ),
           ),
         ),
@@ -1414,7 +1390,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final statuses = {for (final job in jobs) '${job['id']}': job['status']};
     final interrupted = {
       for (final job in jobs)
-        if (action == _JobAction.confirm && job['status'] == 'RECOVERY_REQUIRED')
+        if (action == _JobAction.confirm &&
+            job['status'] == 'RECOVERY_REQUIRED')
           '${job['id']}': job['attempt'],
     };
     final attempts = {
@@ -1540,10 +1517,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       children: [
         Text(
           tail.isEmpty ? '无取片卡' : tail,
-          style: const TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.w700,
-            fontFeatures: [FontFeature.tabularFigures()],
+          style: WorkText.card.copyWith(
+            fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
         Text('小票 #$id', style: _jobMeta),
@@ -1613,9 +1588,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         ),
         for (final issue in issues)
           Text(issue, style: _jobMeta.copyWith(color: WorkstationStyle.warn)),
-        if (canRetry) const Text('仅重试所选照片，供应商可能再次计费', style: _jobMeta),
+        if (canRetry) Text('仅重试所选照片，供应商可能再次计费', style: _jobMeta),
         if (generationStatus == 'UNKNOWN' && retries.isEmpty)
-          const Text('暂无可重试的照片，请刷新或联系管理员', style: _jobMeta),
+          Text('暂无可重试的照片，请刷新或联系管理员', style: _jobMeta),
         for (final retry in retries)
           if (retry case {
             'taskId': final String taskId,
@@ -1736,15 +1711,13 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               : phone.isNotEmpty
               ? phone
               : '无取片卡',
-          style: const TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.w700,
-            fontFeatures: [FontFeature.tabularFigures()],
+          style: WorkText.card.copyWith(
+            fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
         Wrap(
           children: [
-            const Text('打印任务 ', style: _jobMeta),
+            Text('打印任务 ', style: _jobMeta),
             Text('#$id', style: _jobMeta),
           ],
         ),
@@ -1831,13 +1804,12 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                     mainAxisSize: MainAxisSize.min,
                     spacing: 6,
                     children: [
-                      const Text('已完成', style: _jobMeta),
+                      Text('已完成', style: _jobMeta),
                       Text(
                         '$completed / $total 张',
                         style: _jobMeta.copyWith(
                           color: WorkstationStyle.accent,
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ],
@@ -2007,10 +1979,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               ),
       );
 
-  static const _jobMeta = TextStyle(
+  static final _jobMeta = WorkText.detail.copyWith(
     color: WorkstationStyle.muted,
-    fontSize: 13,
-    fontFeatures: [FontFeature.tabularFigures()],
+    fontFeatures: const [FontFeature.tabularFigures()],
   );
 
   Widget logsView() => ListView(
@@ -2047,7 +2018,7 @@ enum _JobAction {
       _JobAction.resume => _canResume(job),
       _JobAction.confirm =>
         status == 'RECOVERY_REQUIRED' ||
-        status == 'FAILED' ||
+            status == 'FAILED' ||
             status == 'UNKNOWN' ||
             (status == 'QUEUED' &&
                 job['totalSheets'] is int &&

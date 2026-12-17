@@ -38,7 +38,12 @@ dev_dependencies:
   flutter_lints: ^6.0.0
 flutter:
   uses-material-design: true
+  fonts:
+    - family: SourceHanSansCN
+      fonts:
+        - asset: assets/fonts/SourceHanSansCN-VF.ttf
   assets:
+    - assets/fonts/LICENSE.txt
     - windows/installer/update.ps1
     - windows/installer/pickup_driver.ps1
     - assets/branding/zhenji-brand.png

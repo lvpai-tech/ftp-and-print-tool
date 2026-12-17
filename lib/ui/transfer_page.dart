@@ -580,13 +580,9 @@ class _TransferPageState extends State<TransferPage>
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
+            Text(
               '上传机位',
-              style: TextStyle(
-                color: WorkstationStyle.ink,
-                fontSize: 28,
-                fontWeight: FontWeight.w800,
-              ),
+              style: WorkText.page.copyWith(color: WorkstationStyle.ink),
             ),
             if (api != null)
               TextButton.icon(
@@ -612,7 +608,7 @@ class _TransferPageState extends State<TransferPage>
           )
         else
           DefaultTextStyle.merge(
-            style: const TextStyle(fontSize: 15, color: WorkstationStyle.muted),
+            style: WorkText.body.copyWith(color: WorkstationStyle.muted),
             child: Wrap(
               spacing: 18,
               runSpacing: 6,
@@ -800,10 +796,7 @@ class _TransferPageState extends State<TransferPage>
                                       children: [
                                         Text(
                                           _stationLabel(station),
-                                          style: const TextStyle(
-                                            fontSize: 18,
-                                            fontWeight: FontWeight.w700,
-                                          ),
+                                          style: WorkText.card,
                                         ),
                                         if (station.profile.scenicName
                                             case final String name)
@@ -831,16 +824,11 @@ class _TransferPageState extends State<TransferPage>
                               ),
                               Text(
                                 '${station.pending}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 20,
-                                ),
+                                style: WorkText.section,
                               ),
                               Text(
                                 '${station.failures}',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 20,
+                                style: WorkText.section.copyWith(
                                   color: station.failures > 0
                                       ? WorkstationStyle.bad
                                       : null,

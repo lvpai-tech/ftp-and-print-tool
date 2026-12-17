@@ -365,49 +365,83 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  for (final width in [820.0, 1426.0]) {
-    testWidgets('${width.toInt()} 宽首页显示账号姓名，菜单在顶栏控件下方展开', (tester) async {
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = Size(width, 600);
-      addTearDown(tester.view.reset);
-      const accountName = '测试值班员';
-      final account = _RefreshingAccount()
-        ..current = const WorkstationIdentity('7', accountName, 'admin', [
-          (id: '21', name: '武陵源', code: 'WLY'),
-          (id: '22', name: '蓝月谷', code: 'LYG'),
-        ])
-        ..savedScenic = '21';
-      final session = WorkstationSession(_SwitchingBridge(), account: account);
-      await tester.pumpWidget(PhotoFtpApp(session: session));
-      await tester.pumpAndSettle();
-
-      final scenic = find.byTooltip('切换工作景区');
-      final accountButton = find.byType(PopupMenuButton<String>);
-      final moreButton = find.byType(PopupMenuButton<VoidCallback>);
-      expect(find.text(accountName), findsOneWidget);
-      for (final (button, item) in [
-        (accountButton, '切换账号'),
-        (moreButton, '打印取片码'),
-      ]) {
-        await tester.tap(button);
-        await tester.pumpAndSettle();
-        final popup = find.ancestor(
-          of: find.text(item),
-          matching: find.byWidgetPredicate(
-            (widget) => widget is Material && widget.type == MaterialType.card,
-          ),
-        );
-        final popupTop = tester.getTopLeft(popup).dy;
-        for (final control in [scenic, accountButton, moreButton]) {
-          expect(popupTop, greaterThan(tester.getBottomLeft(control).dy));
-        }
-        await tester.tapAt(const Offset(20, 240));
-        await tester.pumpAndSettle();
-        expect(find.text(item), findsNothing);
-      }
-      expect(find.byTooltip('当前账号：$accountName'), findsOneWidget);
+  group('工作台顶栏', () {
+    setUpAll(() async {
+      final loader = FontLoader('SourceHanSansCN')
+        ..addFont(rootBundle.load('assets/fonts/SourceHanSansCN-VF.ttf'));
+      await loader.load();
     });
-  }
+    for (final (width, dpi) in [
+      (820.0, 1.0),
+      (820.0, 1.25),
+      (1426.0, 1.5),
+      (1426.0, 1.75),
+    ]) {
+      testWidgets('${width.toInt()} 宽 $dpi 倍首页显示账号姓名，菜单在顶栏控件下方展开', (
+        tester,
+      ) async {
+        tester.view.devicePixelRatio = dpi;
+        tester.view.physicalSize = Size(width, 600) * dpi;
+        addTearDown(tester.view.reset);
+        const accountName = '测试值班员';
+        final account = _RefreshingAccount()
+          ..current = const WorkstationIdentity('7', accountName, 'admin', [
+            (id: '21', name: '武陵源', code: 'WLY'),
+            (id: '22', name: '蓝月谷', code: 'LYG'),
+          ])
+          ..savedScenic = '21';
+        final session = WorkstationSession(
+          _SwitchingBridge(),
+          account: account,
+        );
+        await tester.pumpWidget(PhotoFtpApp(session: session));
+        await tester.pumpAndSettle();
+
+        final scenic = find.byTooltip('切换工作景区');
+        for (final label in ['武陵源', accountName, '更多']) {
+          final rich = tester.widget<RichText>(
+            find.descendant(
+              of: find.text(label),
+              matching: find.byType(RichText),
+            ),
+          );
+          final style = rich.text.style!;
+          if (Platform.isWindows || Platform.isMacOS) {
+            expect(style.fontFamily, 'SourceHanSansCN');
+            expect(style.height, 20 / 14);
+            expect(style.letterSpacing, 0);
+          }
+          expect(style.fontSize, 14);
+          expect(style.fontWeight, FontWeight.w500);
+        }
+        final accountButton = find.byType(PopupMenuButton<String>);
+        final moreButton = find.byType(PopupMenuButton<VoidCallback>);
+        expect(find.text(accountName), findsOneWidget);
+        for (final (button, item) in [
+          (accountButton, '切换账号'),
+          (moreButton, '打印取片码'),
+        ]) {
+          await tester.tap(button);
+          await tester.pumpAndSettle();
+          final popup = find.ancestor(
+            of: find.text(item),
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Material && widget.type == MaterialType.card,
+            ),
+          );
+          final popupTop = tester.getTopLeft(popup).dy;
+          for (final control in [scenic, accountButton, moreButton]) {
+            expect(popupTop, greaterThan(tester.getBottomLeft(control).dy));
+          }
+          await tester.tapAt(const Offset(20, 240));
+          await tester.pumpAndSettle();
+          expect(find.text(item), findsNothing);
+        }
+        expect(find.byTooltip('当前账号：$accountName'), findsOneWidget);
+      });
+    }
+  });
 
   testWidgets('顶栏直接展开可搜索下拉，切换受运行状态限制并保留上传页', (tester) async {
     tester.view.devicePixelRatio = 1;

@@ -62,19 +62,16 @@ class PrintLocationsPage extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
+                          Text(
                             '打印点',
-                            style: TextStyle(
+                            style: WorkText.page.copyWith(
                               color: WorkstationStyle.ink,
-                              fontSize: 28,
-                              fontWeight: FontWeight.w800,
                             ),
                           ),
                           const SizedBox(height: 4),
                           Text(
                             '本机已开通 ${profiles.length} 个打印点',
-                            style: const TextStyle(
-                              fontSize: 15,
+                            style: WorkText.body.copyWith(
                               color: WorkstationStyle.muted,
                             ),
                           ),
@@ -137,13 +134,9 @@ class PrintLocationsPage extends StatelessWidget {
           color: WorkstationStyle.muted,
         ),
         const SizedBox(height: 12),
-        const Text(
+        Text(
           '还没有打印点',
-          style: TextStyle(
-            color: WorkstationStyle.ink,
-            fontSize: 18,
-            fontWeight: FontWeight.w700,
-          ),
+          style: WorkText.card.copyWith(color: WorkstationStyle.ink),
         ),
         const SizedBox(height: 8),
         Text(
@@ -248,18 +241,11 @@ class PrintLocationsPage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 4,
       children: [
-        Text(
-          title,
-          style: TextStyle(
-            color: WorkstationStyle.ink,
-            fontSize: wide ? 18 : 16,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
+        Text(title, style: WorkText.card.copyWith(color: WorkstationStyle.ink)),
         if (location != null)
           Text(
             scenic,
-            style: const TextStyle(color: WorkstationStyle.muted, fontSize: 14),
+            style: WorkText.body.copyWith(color: WorkstationStyle.muted),
           ),
       ],
     );

@@ -1347,6 +1347,7 @@ void main() {
       '$displayTime  配置 $path',
     ]);
     await tester.scrollUntilVisible(oldest, 160, scrollable: logList);
+    await tester.pumpAndSettle();
     expect(oldest.hitTestable(), findsOneWidget);
     expect(close.hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);

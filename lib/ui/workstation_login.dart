@@ -218,11 +218,7 @@ class _WorkstationLoginState extends State<WorkstationLogin> {
         const SizedBox(height: 24),
         FilledButton(
           onPressed: _busy || _sending ? null : _login,
-          style: FilledButton.styleFrom(
-            minimumSize: const Size.fromHeight(48),
-            textStyle: Theme.of(context).textTheme.titleMedium
-                ?.copyWith(fontWeight: FontWeight.w700),
-          ),
+          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
           child: Text(_busy ? '正在登录…' : '登录'),
         ),
       ],

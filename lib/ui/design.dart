@@ -1,5 +1,73 @@
 import 'package:material_ui/material_ui.dart';
 
+/// Desktop type scale. Colors come from the surrounding Material component.
+abstract final class WorkText {
+  static const family = 'SourceHanSansCN';
+  static const page = TextStyle(
+    fontSize: 28,
+    height: 36 / 28,
+    fontWeight: FontWeight.w700,
+    letterSpacing: 0,
+  );
+  static const section = TextStyle(
+    fontSize: 20,
+    height: 28 / 20,
+    fontWeight: FontWeight.w600,
+    letterSpacing: 0,
+  );
+  static const card = TextStyle(
+    fontSize: 16,
+    height: 24 / 16,
+    fontWeight: FontWeight.w600,
+    letterSpacing: 0,
+  );
+  static const action = TextStyle(
+    fontSize: 14,
+    height: 20 / 14,
+    fontWeight: FontWeight.w500,
+    letterSpacing: 0,
+  );
+  static const body = TextStyle(
+    fontSize: 14,
+    height: 20 / 14,
+    fontWeight: FontWeight.w400,
+    letterSpacing: 0,
+  );
+  static const detail = TextStyle(
+    fontSize: 13,
+    height: 18 / 13,
+    fontWeight: FontWeight.w400,
+    letterSpacing: 0,
+  );
+  static const caption = TextStyle(
+    fontSize: 12,
+    height: 18 / 12,
+    fontWeight: FontWeight.w400,
+    letterSpacing: 0,
+  );
+
+  static double captionLineHeight(TextScaler scaler) =>
+      (scaler.scale(caption.fontSize!) * caption.height!).ceilToDouble();
+
+  static const theme = TextTheme(
+    displayLarge: page,
+    displayMedium: page,
+    displaySmall: page,
+    headlineLarge: page,
+    headlineMedium: page,
+    headlineSmall: page,
+    titleLarge: section,
+    titleMedium: card,
+    titleSmall: action,
+    bodyLarge: body,
+    bodyMedium: body,
+    bodySmall: detail,
+    labelLarge: action,
+    labelMedium: detail,
+    labelSmall: caption,
+  );
+}
+
 /// Shared visual tokens for the workstation shell.
 abstract final class WorkstationStyle {
   static const bg = Color(0xfff5f6f8);
@@ -65,10 +133,9 @@ class StatusTag extends StatelessWidget {
       ),
       child: Text(
         label,
-        style: TextStyle(
+        style: WorkText.caption.copyWith(
           color: color,
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w600,
         ),
       ),
     );
@@ -136,10 +203,9 @@ class WorkTableRow extends StatelessWidget {
       ),
       padding: EdgeInsets.symmetric(horizontal: 16, vertical: header ? 12 : 14),
       child: DefaultTextStyle.merge(
-        style: TextStyle(
+        style: WorkText.body.copyWith(
           color: header ? WorkstationStyle.muted : WorkstationStyle.ink,
           fontWeight: header ? FontWeight.w600 : FontWeight.w400,
-          fontSize: header ? 14 : 15,
         ),
         child: Row(
           spacing: 12,
