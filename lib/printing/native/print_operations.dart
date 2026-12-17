@@ -46,6 +46,9 @@ extension _PrintOperations on NativePrintRuntime {
       'pageNum': _query['pageNum'],
       'pageSize': _query['pageSize'],
     };
+    if (_query['printStatus'] == 'UNPRINTED' && _pointsCache != null) {
+      _page['printPoints'] = _pointsCache;
+    }
     _issues = null;
     _listError = _issuesError = '';
   }
@@ -105,7 +108,7 @@ extension _PrintOperations on NativePrintRuntime {
       'pageNum': number('pageNum', 0x7fffffff),
       'pageSize': number('pageSize', 100),
       'issuePage': number('issuePage', 0x7fffffff),
-      for (final key in ['createdFrom', 'createdTo'])
+      for (final key in ['createdFrom', 'createdTo', 'printPointId', 'search'])
         if (patch.containsKey(key)) key: '${patch[key] ?? ''}',
     };
     final changed = next.entries.any(
@@ -124,6 +127,11 @@ extension _PrintOperations on NativePrintRuntime {
     final params = _pageParams(query);
     final generating = status == 'GENERATING';
     if (!generating) params['printStatus'] = status;
+    if (status == 'UNPRINTED' || status == 'EXCEPTIONS') {
+      for (final key in ['printPointId', 'search']) {
+        if ((query[key] ?? '') != '') params[key] = query[key].toString();
+      }
+    }
     final route = generating ? '/generating' : '/jobs';
     final page = printObject(
       await _json('$route?${Uri(queryParameters: params).query}', token: token),
@@ -170,6 +178,7 @@ extension _PrintOperations on NativePrintRuntime {
         });
       }
       if (version != _queryVersion) return;
+      if (status == 'UNPRINTED') _pointsCache = page['printPoints'] as List?;
       _page = {...page, 'list': rows};
       _listError = '';
     } catch (error) {

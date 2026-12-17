@@ -41,6 +41,21 @@ class WorkstationEnrollment {
   final ProfileStore store;
   final http.Client client;
 
+  Future<List<EnrollmentScenic>> loadPoints(String scenicId) async {
+    final data = await _request(
+      'GET',
+      '/print-points',
+      '',
+      query: {'scenicId': scenicId},
+    );
+    return (data['points'] as List)
+        .map(
+          (row) =>
+              EnrollmentScenic(row['id'] as String, row['location'] as String),
+        )
+        .toList();
+  }
+
   Future<List<EnrollmentScenic>> loadScenics() async {
     if (session?.account != null) {
       if (session?.uploadsOnly == true) {
@@ -85,6 +100,7 @@ class WorkstationEnrollment {
   Future<String> begin(
     String scenicName,
     String location, {
+    String? printPointId,
     String? scenicId,
   }) async {
     final owner = session?.identity;
@@ -107,6 +123,7 @@ class WorkstationEnrollment {
       'secret': _hex(List.generate(32, (_) => random.nextInt(256))),
       'draft': {
         'requestId': requestId,
+        'printPointId': ?printPointId,
         'scenicName': scenicName,
         if (session?.account != null) 'scenicId': scenicId,
         'location': location,
@@ -269,12 +286,20 @@ class WorkstationEnrollment {
     String method,
     String path,
     String secret, {
+    Map<String, String>? query,
     Map<String, dynamic>? body,
     String? stationToken,
   }) async {
-    final uri = api.replace(path: '/api/operation/workstation-enrollment$path');
+    final uri = api.replace(
+      path: query == null
+          ? '/api/operation/workstation-enrollment$path'
+          : '/api/operation/workstation-session$path',
+      queryParameters: query,
+    );
     final request = http.Request(method, uri)..followRedirects = false;
-    request.headers['X-Workstation-Enrollment-Token'] = secret;
+    if (secret.isNotEmpty) {
+      request.headers['X-Workstation-Enrollment-Token'] = secret;
+    }
     if (session?.account != null) {
       final token = session?.personnelToken;
       if (token == null || session?.account?.origin?.origin != api.origin) {

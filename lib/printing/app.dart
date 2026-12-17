@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../branding.dart';
 import '../ui/app_dialogs.dart';
+import '../ui/dropdown_field.dart';
 import '../ui/design.dart';
 import '../ui/update_button.dart';
 import '../ui/workstation_form_dialog.dart';
@@ -57,6 +58,28 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   PrintBridge get bridge => widget.bridge;
   int _page = 0;
   int get page => widget.selectedPage ?? _page;
+  final _search = TextEditingController();
+  String _searchText = '';
+  String? _viewPoint;
+  List<Json> get _points =>
+      (bridge.state['jobPage']?['printPoints'] as List? ?? const [])
+          .cast<Json>();
+  String? get _localPoint =>
+      _points.where((p) => p['current'] == true).firstOrNull?['id'] as String?;
+  String get _source => _viewPoint ?? _localPoint ?? '';
+  bool get _remote =>
+      filter == 'UNPRINTED' &&
+      _localPoint != null &&
+      _viewPoint != null &&
+      _viewPoint != _localPoint;
+  String _pointCode(String id) => id == '0' ? '待分配' : 'D${id.padLeft(2, "0")}';
+  void _resetScope() {
+    _viewPoint = null;
+    _search.clear();
+    _searchText = '';
+    selected.clear();
+  }
+
   String filter = 'UNPRINTED';
   bool _viewingBatches = false;
   bool _showQueue = false;
@@ -73,6 +96,10 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     _wasConnected = bridge.connected;
+    final point = bridge.state['jobQuery']?['printPointId'];
+    if (point is String && point.isNotEmpty) _viewPoint = point;
+    _searchText = bridge.state['jobQuery']?['search'] as String? ?? '';
+    _search.text = _searchText;
     final previous = bridge.state['jobQuery']?['printStatus'];
     if (previous == _generatingFilter || previous == 'PRINTED') {
       filter = previous as String;
@@ -106,6 +133,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
   @override
   void dispose() {
     bridge.removeListener(changed);
+    _search.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _printReconnectTimer?.cancel();
     if (_monitoringPrinters) unawaited(bridge.setPrinterMonitoring(false));
@@ -340,6 +368,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     selected.clear();
     await perform('queryJobs', [
       {
+        'printPointId': filter == 'UNPRINTED' ? _viewPoint ?? '' : '',
+        'search': filter == 'UNPRINTED' ? _searchText : '',
         'printStatus': filter,
         'pageNum': number,
         'pageSize': 20,
@@ -370,7 +400,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     }
     setState(() {
       if (switched) {
-        selected.clear();
+        _resetScope();
         _viewingBatches = false;
       }
       _queueProfile = id;
@@ -929,6 +959,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                       bridge: bridge,
                       errors: state['printerErrors'] as Map? ?? const {},
                     ),
+                  if (pending && matchesFilter && _points.isNotEmpty)
+                    _pointTabs(),
                   if (pending && recoveryError.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
@@ -937,7 +969,10 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                         style: const TextStyle(color: WorkstationStyle.warn),
                       ),
                     ),
-                  if (pending && matchesFilter)
+                  if (pending &&
+                      matchesFilter &&
+                      !_remote &&
+                      _searchText.isEmpty)
                     _printIssueControls(state, number),
                   if (jobs.isNotEmpty &&
                       listError != null &&
@@ -1052,6 +1087,149 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     return generating ? '暂无正在生成的任务' : '暂无符合条件的打印任务';
   }
 
+  Widget _pointTabs() {
+    final points = [..._points]
+      ..sort(
+        (a, b) => a['current'] == b['current']
+            ? int.parse(a['id']).compareTo(int.parse(b['id']))
+            : a['current'] == true
+            ? -1
+            : 1,
+      );
+    if (_localPoint == null) return const Text('无法确认本机打印点，请重新打开打印队列');
+    final narrow = MediaQuery.sizeOf(context).width < 620;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Row(
+        children: [
+          if (!narrow)
+            const Text(
+              '打印点  ',
+              style: TextStyle(color: WorkstationStyle.muted),
+            ),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final p in points)
+                    Tooltip(
+                      message: p['location'],
+                      child: _queueTab(
+                        "${_pointCode(p['id'])}${p['current'] == true ? ' · 本点' : ''}（${p['count']}）",
+                        _source == p['id'],
+                        () => _switchPoint(p),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (_remote)
+            Text('本机 ${_pointCode(_localPoint!)}  ', style: _jobMeta),
+          SizedBox(
+            width: narrow ? 116 : 190,
+            child: TextField(
+              controller: _search,
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: narrow ? '查询' : '取片卡尾号 / 任务号',
+                suffixIcon: IconButton(
+                  tooltip: '查询',
+                  icon: const Icon(Icons.search, size: 18),
+                  onPressed: _runSearch,
+                ),
+              ),
+              onSubmitted: (_) => _runSearch(),
+              onChanged: (text) {
+                if (text.isEmpty && _searchText.isNotEmpty) _runSearch();
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _switchPoint(Json point) {
+    setState(() {
+      _resetScope();
+      _viewPoint = point['current'] == true ? null : point['id'] as String;
+    });
+    unawaited(query());
+  }
+
+  void _runSearch() {
+    _searchText = _search.text.trim();
+    unawaited(query());
+  }
+
+  Future<void> _transfer(List<String> ids) async {
+    final source = _source;
+    final profile = bridge.config['activeScenicProfileId'];
+    final targets = _points
+        .where(
+          (p) => p['active'] != false && p['id'] != '0' && p['id'] != source,
+        )
+        .toList();
+    Json? dest;
+    final point = await showDialog<Json>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => WorkstationFormDialog(
+          title: '指派打印点',
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 12,
+            children: [
+              Text('仅转移所选 ${ids.length} 单，后续新单仍按机位归属接单。'),
+              DropdownField<Json>(
+                label: '接收打印点',
+                placeholder: '请选择打印点',
+                options: targets,
+                searchHint: '搜索打印点',
+                labelFor: (p) => "${_pointCode(p['id'])} · ${p['location']}",
+                value: dest,
+                onChanged: (p) => update(() => dest = p),
+              ),
+              const Text('请通知游客前往新的打印点取片。'),
+            ],
+          ),
+          actions: [
+            OutlinedButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: dest == null
+                  ? null
+                  : () => Navigator.pop(context, dest),
+              child: const Text('确认指派'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (point == null ||
+        !mounted ||
+        profile != bridge.config['activeScenicProfileId']) {
+      return;
+    }
+    final success = await perform('transferJobs', [
+      {'ids': ids, 'source': source, 'destination': point['id']},
+    ]);
+    if (!mounted) return;
+    setState(selected.clear);
+    if (success) {
+      await showAppMessage(
+        context,
+        message: "已指派 ${ids.length} 单至 ${point['location']}，请通知游客前往取片。",
+      );
+    }
+    if (mounted) await query();
+  }
+
   Widget _queueToolbar(int pageNumber) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
     child: Wrap(
@@ -1074,6 +1252,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                   final changed = filter != entry.key;
                   setState(() {
                     _viewingBatches = false;
+                    if (changed) _resetScope();
                     filter = entry.key;
                   });
                   if (changed) query();
@@ -1150,6 +1329,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       );
 
   List<Json> _pendingRows(Json state) {
+    if (_remote || _searchText.isNotEmpty) return bridge.jobs;
     final issues = state['printIssues']?['list'] as List? ?? const [];
     final local = state['localPrintIssues'] as List? ?? const [];
     final recovery = state['recoveryJobs'] as List? ?? const [];
@@ -1258,6 +1438,20 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
             ),
+            if (filter == 'UNPRINTED' &&
+                (_source == '0' || !_remote) &&
+                _source.isNotEmpty &&
+                jobs.every((j) => j['status'] == 'QUEUED') &&
+                _points.any(
+                  (p) =>
+                      p['active'] != false &&
+                      p['id'] != '0' &&
+                      p['id'] != _source,
+                ))
+              OutlinedButton(
+                onPressed: bridge.busy ? null : () => _transfer(ids),
+                child: const Text('指派打印点'),
+              ),
             if (actions.isEmpty)
               const Text(
                 '请勾选相同状态的工单',
@@ -1277,8 +1471,12 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                       ? null
                       : () => _applyJobAction(action, ids, jobs),
                   icon: const Icon(Icons.print_outlined, size: 18),
-                  label: const Text('打印选中'),
+                  label: Text(
+                    _remote ? '在 ${_pointCode(_localPoint!)} 打印' : '打印选中',
+                  ),
                 )
+              else if (_remote)
+                const SizedBox.shrink()
               else if (action == _JobAction.confirm)
                 OutlinedButton.icon(
                   icon: const Icon(Icons.done_all, size: 18),
@@ -1501,7 +1699,14 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         Expanded(flex: 22, child: details),
         Expanded(flex: 10, child: status),
         Expanded(flex: 14, child: time),
-        SizedBox(width: 104, child: Center(child: action)),
+        SizedBox(
+          width: 104,
+          child: Center(
+            child: action == null
+                ? null
+                : FittedBox(fit: BoxFit.scaleDown, child: action),
+          ),
+        ),
       ],
     ),
   );
@@ -1739,6 +1944,17 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             '共 $total 张',
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
+        if (job['actualPointId'] != null)
+          Text(
+            '打印点 ${_pointCode(job['actualPointId'].toString())}',
+            style: _jobMeta,
+          ),
+        if (job['originalPointId'] != null &&
+            job['originalPointId'] != job['printPointId'])
+          Text(
+            '来自 ${_pointCode(job['originalPointId'].toString())}',
+            style: _jobMeta,
+          ),
         Text(summary, style: _jobMeta),
         if (state == 'PRINTING' && printer.isNotEmpty)
           Text(
@@ -1945,7 +2161,15 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                       perform: perform,
                     ),
                   ),
-            child: Text(canResume ? '续打' : (canReprint ? '重新打印' : '打印本单')),
+            child: Text(
+              canResume
+                  ? '续打'
+                  : (canReprint
+                        ? '重新打印'
+                        : _remote
+                        ? '在 ${_pointCode(_localPoint!)} 打印'
+                        : '打印本单'),
+            ),
           ),
           if (canResume) _exceptionMenu(job, id, compact: true),
         ],

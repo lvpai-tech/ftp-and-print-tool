@@ -147,9 +147,12 @@ class WorkstationEnrollmentPanelState extends State<WorkstationEnrollmentPanel>
   Future<void> _apply() async {
     final current = widget.session?.scenic;
     final draft =
-        await showDialog<({EnrollmentScenic scenic, String location})>(
+        await showDialog<
+          ({EnrollmentScenic scenic, String location, String point})
+        >(
           context: context,
           builder: (_) => _EnrollmentDialog(
+            loadPoints: _enrollment.loadPoints,
             loadScenics: _enrollment.loadScenics,
             current: current == null
                 ? null
@@ -162,6 +165,7 @@ class WorkstationEnrollmentPanelState extends State<WorkstationEnrollmentPanel>
       final id = await _enrollment.begin(
         draft.scenic.name,
         draft.location,
+        printPointId: draft.point,
         scenicId: draft.scenic.id,
       );
       if (!mounted) return;
@@ -452,8 +456,13 @@ class _Application {
 }
 
 class _EnrollmentDialog extends StatefulWidget {
-  const _EnrollmentDialog({required this.loadScenics, required this.current});
+  const _EnrollmentDialog({
+    required this.loadPoints,
+    required this.loadScenics,
+    required this.current,
+  });
 
+  final Future<List<EnrollmentScenic>> Function(String) loadPoints;
   final Future<List<EnrollmentScenic>> Function() loadScenics;
   final EnrollmentScenic? current;
 
@@ -466,6 +475,51 @@ class _EnrollmentDialogState extends State<_EnrollmentDialog> {
   final _name = TextEditingController();
   final _location = TextEditingController();
   late Future<List<EnrollmentScenic>> _scenics;
+  EnrollmentScenic? _point;
+  String? _pointScenic;
+  Future<List<EnrollmentScenic>>? _points;
+
+  Widget _pointField(EnrollmentScenic scenic) {
+    if (_pointScenic != scenic.id) {
+      _pointScenic = scenic.id;
+      _point = null;
+      _points = widget.loadPoints(scenic.id);
+    }
+    return FutureBuilder<List<EnrollmentScenic>>(
+      key: ValueKey(scenic.id),
+      future: _points,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Text('正在加载打印点…');
+        }
+        final options = snapshot.data;
+        if (options == null || options.isEmpty) {
+          return Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(options == null ? '打印点加载失败' : '请先申请并开通打印点'),
+              TextButton(
+                onPressed: () => setState(() {
+                  _points = widget.loadPoints(scenic.id);
+                }),
+                child: const Text('刷新'),
+              ),
+            ],
+          );
+        }
+        return DropdownField<EnrollmentScenic>(
+          label: '打印点 *',
+          placeholder: '请选择打印点',
+          searchHint: '搜索打印点',
+          options: options,
+          labelFor: (p) => 'D${p.id.padLeft(2, "0")} · ${p.name}',
+          value: _point,
+          onChanged: (p) => setState(() => _point = p),
+        );
+      },
+    );
+  }
+
   EnrollmentScenic? _scenic;
 
   @override
@@ -564,6 +618,7 @@ class _EnrollmentDialogState extends State<_EnrollmentDialog> {
           children: [
             _scenicField(snapshot, scenic),
             locationFields,
+            if (scenic != null) _pointField(scenic),
             if (current != null && scenic != null && scenic.id != current.id)
               Text(
                 '机位将归属「${scenic.name}」，当前工作景区仍是「${current.name}」。',
@@ -578,11 +633,12 @@ class _EnrollmentDialogState extends State<_EnrollmentDialog> {
           child: const Text('取消'),
         ),
         FilledButton(
-          onPressed: scenic == null
+          onPressed: scenic == null || _point == null
               ? null
               : () {
                   if (_form.currentState!.validate()) {
                     Navigator.of(context).pop((
+                      point: _point!.id,
                       scenic: scenic,
                       location: locationFields.description,
                     ));

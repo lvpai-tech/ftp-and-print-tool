@@ -69,6 +69,7 @@ class NativePrintRuntime {
   Timer? _trialImageExpiry;
   final _logs = <PrintJson>[];
   final _history = <PrintJson>[];
+  List? _pointsCache;
   PrintJson _query = {
     'printStatus': 'UNPRINTED',
     'pageNum': 1,
@@ -93,6 +94,7 @@ class NativePrintRuntime {
     'activateScenicProfile',
     'browseScenicProfile',
     'deleteScenicProfile',
+    'transferJobs',
     'printJobs',
     'startSelectedPrintJob',
     'continueJobs',
@@ -432,6 +434,19 @@ class NativePrintRuntime {
         return _activate(printObject(first, '景区档案无效'));
       case 'deleteScenicProfile':
         return _delete(printObject(first, '景区档案无效'));
+      case 'transferJobs':
+        final transfer = printObject(first, '指派参数无效');
+        final count = await _json(
+          '/jobs/transfer',
+          post: true,
+          body: transfer,
+          token: _token,
+        );
+        if (count != (transfer['ids'] as List).length) {
+          throw StateError('指派结果不完整，请刷新核对');
+        }
+        await _refresh(quiet: true);
+        return snapshot();
       case 'queryJobs':
         await _queryJobs(printObject(first, '打印筛选条件无效'));
         return snapshot();
@@ -584,7 +599,14 @@ class NativePrintRuntime {
     _store = next == null ? null : store;
     _listing = false;
     if (switched) {
-      _query = {..._query, 'pageNum': 1, 'issuePage': 1};
+      _pointsCache = null;
+      _query = {
+        ..._query,
+        'pageNum': 1,
+        'issuePage': 1,
+        'printPointId': '',
+        'search': '',
+      };
       _clearPage();
       _lastError = _recoveryError = '';
     }

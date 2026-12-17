@@ -378,6 +378,36 @@ void testWidgetsWithThumbnailDownloads(
 }
 
 void main() {
+  testWidgets('跨点查询只改变待打印列表，不切换设备', (tester) async {
+    final bridge = ControlledBridge();
+    addTearDown(bridge.dispose);
+    (bridge.snapshot['state'] as Json)['jobPage'] = {
+      'total': 1,
+      'pageNum': 1,
+      'printPoints': [
+        {'id': '1', 'location': '东厅', 'current': true, 'count': 1},
+        {'id': '2', 'location': '西厅', 'current': false, 'count': 3},
+      ],
+      'list': [
+        {'id': '651', 'status': 'QUEUED', 'printPointId': '1'},
+      ],
+    };
+    await tester.pumpWidget(
+      MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
+    );
+    await openCurrentPrintLocation(tester);
+    expect(find.text('D01 · 本点（1）'), findsOneWidget);
+    await tester.tap(find.text('D02（3）'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['queryJobs']?.first['printPointId'], '2');
+    expect(bridge.calls, isNot(contains('activateScenicProfile')));
+    expect(find.text('在 D01 打印'), findsOneWidget);
+    await tester.tap(find.text('已打印'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['queryJobs']?.first['printPointId'], '');
+    expect(find.text('D02（3）'), findsNothing);
+  });
+
   testWidgets('待打印工单的创建时间按北京时间显示', (tester) async {
     final bridge = ControlledBridge();
     addTearDown(bridge.dispose);

@@ -37,6 +37,13 @@ void main() {
     var refreshes = 0;
     Map<String, dynamic>? submitted;
     final client = MockClient((request) async {
+      if (request.url.path.endsWith('/workstation-session/print-points')) {
+        return result({
+          'points': [
+            {'id': '8', 'location': '东门'},
+          ],
+        });
+      }
       if (request.url.path == '/api/miniprogram/scenics') {
         expect(request.method, 'GET');
         expect(request.url, gateway.resolve('/api/miniprogram/scenics'));
@@ -91,7 +98,7 @@ void main() {
       await tester.tap(find.text('重试'));
       await tester.pumpAndSettle();
       final picker = find.descendant(
-        of: find.byType(DropdownField<EnrollmentScenic>),
+        of: find.byType(DropdownField<EnrollmentScenic>).first,
         matching: find.byType(OutlinedButton),
       );
       final option = find.widgetWithText(ListTile, '景区乙');
@@ -121,6 +128,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(option, findsNothing);
       expect(locationField.hitTestable(), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '提交申请'))
+            .onPressed,
+        isNull,
+      );
+      await tester.ensureVisible(find.text('请选择打印点'));
+      await tester.tap(find.text('请选择打印点'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, 'D08 · 东门'));
+      await tester.pumpAndSettle();
       await tester.tap(submit);
       await tester.pumpAndSettle();
       expect(find.text('请填写具体地点'), findsOneWidget);
@@ -139,6 +157,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(submitted, {
         'requestId': isA<String>(),
+        'printPointId': '8',
         'scenicName': '景区乙',
         'location': '$longestName · 东门观景台',
       });
@@ -271,6 +290,8 @@ void main() {
       expect(find.byType(ListView), findsNothing);
       expect(find.widgetWithText(OutlinedButton, '景区 10'), findsOneWidget);
       final field = find.widgetWithText(TextField, '具体地点');
+      await tester.ensureVisible(field);
+      await tester.pumpAndSettle();
       expect(field.hitTestable(), findsOneWidget);
 
       tester.view.physicalSize = const Size(375, 225);
@@ -287,6 +308,8 @@ void main() {
       await tester.drag(bodyScroll, const Offset(0, -220));
       await tester.pumpAndSettle();
       expect(tester.getRect(field).top, lessThan(fieldBefore.top));
+      await tester.ensureVisible(field);
+      await tester.pumpAndSettle();
       expect(field.hitTestable(), findsOneWidget);
       expect(tester.getRect(close), closeBefore);
       expect(tester.getRect(submit), submitBefore);
@@ -313,6 +336,13 @@ void main() {
     addTearDown(bridge.dispose);
     var submissions = 0;
     final client = MockClient((request) async {
+      if (request.url.path.endsWith('/workstation-session/print-points')) {
+        return result({
+          'points': [
+            {'id': '8', 'location': '东门'},
+          ],
+        });
+      }
       expect(request.method, 'POST');
       expect(
         request.url.path,
@@ -320,6 +350,7 @@ void main() {
       );
       expect(request.headers['authorization'], 'Bearer workstation-test-token');
       final body = jsonDecode(request.body) as Map<String, dynamic>;
+      expect(body['printPointId'], '8');
       expect(body['scenicId'], other.id);
       expect(body['scenicName'], other.name);
       expect(body['location'], '张三 · 观景台');
@@ -364,6 +395,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('观景台'), findsOneWidget);
       expect(find.textContaining('当前工作景区仍是「武陵源」'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '提交申请'))
+            .onPressed,
+        isNull,
+      );
+      await tester.ensureVisible(find.text('请选择打印点'));
+      await tester.tap(find.text('请选择打印点'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, 'D08 · 东门'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('提交申请'));
       await tester.pumpAndSettle();
       expect(submissions, 1);
@@ -396,7 +438,8 @@ void main() {
       await tester.tap(find.text('申请机位'));
       await tester.pumpAndSettle();
       expect(find.text('武陵源'), findsOneWidget);
-      expect(find.byType(DropdownField<EnrollmentScenic>), findsNothing);
+      expect(find.text('请选择景区'), findsNothing);
+      expect(find.text('请选择打印点'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     }, () => client);
   });
