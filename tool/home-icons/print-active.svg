@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="正在打印">
+  <title>正在打印</title>
+  <defs><clipPath id="print-window"><rect x="19" y="35" width="26" height="23"/></clipPath></defs>
+  <g fill="none" stroke="#C65313" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+    <!-- 纸张只在出纸口以下可见，打印机主体与进纸部分保持静止。 -->
+    <g clip-path="url(#print-window)">
+      <g class="motion-active" transform="translate(0 16)" opacity="1">
+        <rect x="21" y="13" width="22" height="22" rx="1.5"/>
+        <path d="M26 23H38M26 28H35" stroke-width="2.3"/>
+        <animateTransform attributeName="transform" type="translate" values="0 0;0 21" dur="2.4s" calcMode="linear" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values="1;1;0" keyTimes="0;.87;1" dur="2.4s" repeatCount="indefinite"/>
+      </g>
+      <g class="motion-static" transform="translate(0 16)"><rect x="21" y="13" width="22" height="22" rx="1.5"/><path d="M26 23H38M26 28H35" stroke-width="2.3"/></g>
+    </g>
+    <path d="M20 21V10H44V21M20 43H12C10 43 9 41.5 9 39.5V25C9 22.8 10.8 21 13 21H51C53.2 21 55 22.8 55 25V39.5C55 41.5 54 43 52 43H44M19 35H45"/>
+    <circle cx="47.5" cy="28" r="1.5" fill="#C65313" stroke="none"/>
+  </g>
+  <style> .motion-static{display:none} @media (prefers-reduced-motion:reduce){.motion-active{display:none}.motion-static{display:inline}}</style>
+</svg>

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -608,11 +609,11 @@ void main() {
       final version = find.text('v2.3.4+57');
       expect(version, findsNothing);
       expect(
-        find.image(const AssetImage('assets/icons/upload.png')),
+        find.image(const AssetImage('assets/icons/home-upload-static.webp')),
         findsOneWidget,
       );
       expect(
-        find.image(const AssetImage('assets/icons/printer.png')),
+        find.image(const AssetImage('assets/icons/home-print-static.webp')),
         findsOneWidget,
       );
       expect(tester.widget<Text>(keyed('status-upload')).data, '机位待配置');
@@ -1315,6 +1316,24 @@ void main() {
     expect(tester.widget<Text>(keyed('status-print')).data, '自动打印已关闭');
   });
 
+  test('首页 V2 动图可循环解码且周期匹配素材', () async {
+    for (final (name, ms) in [('upload', 1600), ('print', 2400)]) {
+      final bytes = await File('assets/icons/home-$name-active.webp')
+          .readAsBytes();
+      final codec = await ui.instantiateImageCodec(bytes);
+      addTearDown(codec.dispose);
+      expect(codec.repetitionCount, -1);
+      expect(codec.frameCount, greaterThan(1));
+      var duration = Duration.zero;
+      for (var i = 0; i < codec.frameCount; i++) {
+        final frame = await codec.getNextFrame();
+        duration += frame.duration;
+        frame.image.dispose();
+      }
+      expect(duration, Duration(milliseconds: ms));
+    }
+  });
+
   testWidgets('首页动效区分监听、执行、异常、关闭和减少动态效果', (tester) async {
     final bridge = WorkstationBridge();
     final session = WorkstationSession(bridge);
@@ -1325,37 +1344,44 @@ void main() {
         .widgetList<WorkstationActivityIcon>(icons)
         .map((i) => i.activity)
         .toList();
-    final paints = find.descendant(
-      of: icons,
-      matching: find.byWidgetPredicate(
-        (w) => w is CustomPaint && w.painter != null,
-      ),
-    );
+    void expectIcons(String variant) {
+      final images = find.descendant(of: icons, matching: find.byType(Image));
+      expect(
+        tester
+            .widgetList<Image>(images)
+            .map((image) => (image.image as AssetImage).assetName),
+        [
+          'assets/icons/home-upload-$variant.webp',
+          'assets/icons/home-print-$variant.webp',
+        ],
+      );
+    }
+
     final origin = tester.getTopLeft(keyed('open-upload'));
     bridge.snapshot['state'] = {...bridge.state, 'autoPrint': true};
     session.setTransferActive(true);
     await pumpTransition(tester);
     expect(modes(), [ModuleActivity.idle, ModuleActivity.idle]);
-    expect(paints, findsNWidgets(2));
-    expect(tester.binding.hasScheduledFrame, isTrue);
+    expectIcons('active');
     session.setTransferUploading(true);
     bridge.setPrinting(true);
     await pumpTransition(tester);
     expect(modes(), [ModuleActivity.running, ModuleActivity.running]);
+    expectIcons('active');
     expect(tester.getTopLeft(keyed('open-upload')), origin);
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await tester.pumpAndSettle();
-    expect(paints, findsNothing);
+    expectIcons('static');
     tester.platformDispatcher.clearAccessibilityFeaturesTestValue();
     await pumpTransition(tester);
-    expect(paints, findsNWidgets(2));
+    expectIcons('active');
     session.setTransferIssue('上传异常');
     bridge.systemPrinterIssue = '打印异常';
     await tester.pumpAndSettle();
     expect(modes(), [ModuleActivity.error, ModuleActivity.error]);
-    expect(paints, findsNothing);
+    expectIcons('static');
     session.setTransferUploading(false);
     session.setTransferActive(false);
     session.setTransferIssue(null);
@@ -1364,7 +1390,7 @@ void main() {
     bridge.setPrinting(false);
     await tester.pumpAndSettle();
     expect(modes(), [ModuleActivity.off, ModuleActivity.off]);
-    expect(paints, findsNothing);
+    expectIcons('static');
   });
 
   test('退出检查分别保护上传与打印', () {

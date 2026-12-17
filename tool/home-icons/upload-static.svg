@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="上传">
+  <g fill="none" stroke="#C65313" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M22 42H18C12.5 42 8 37.5 8 32S12.3 22 18 22C20.2 15.6 25.5 12 32 12C39 12 44.5 16.4 46.5 22.5C52 23 56 27.4 56 33C56 38.2 51.8 42 46 42H42"/>
+    <path d="M32 43V29M26 35L32 29 38 35"/>
+    <path d="M26 48.5H38M29 54H35"/>
+  </g>
+</svg>

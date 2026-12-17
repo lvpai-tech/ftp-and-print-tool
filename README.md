@@ -177,6 +177,10 @@ Windows release 构建通过，EXE 为 `build/windows/x64/runner/Release/lvpai_f
 发布需打包整个 `build/windows/x64/runner/Release/`，不能只复制 exe。
 macOS / iPad 的构建、签名及真机验证需在 Mac 上完成；当前未验证苹果端。
 
+## 桌面端 UI
+
+界面开发先看主仓库的[帧集快拍桌面端 UI 设计规范](../docs/project/Flutter桌面端UI设计规范.md)。单独检出 pc-tool 时，在主仓库 docs/project 下查看同名文件。表单和下拉还需执行下节的防遮挡验证。
+
 ## 表单组件
 
 上传与打印工作台的表单弹窗使用 [WorkstationFormDialog](lib/ui/workstation_form_dialog.dart)。标题和关闭按钮位于顶部，次要操作和主操作在底部靠右。短窗口滚动正文，标题和操作区保持可用。保存期间需要阻止退出时，同时关闭标题栏按钮并沿用路由的退出保护。
