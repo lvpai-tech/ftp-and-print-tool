@@ -737,6 +737,9 @@ class NativePrintRuntime {
       return value;
     }
 
+    // 旧版会把默认的 5 分钟写入配置，升级时一并缩短空闲领单间隔。
+    const defaultAutoPrintMs = 5000;
+    final autoPrintMs = positive('autoPrintMs', defaultAutoPrintMs);
     return {
       'base': api.base,
       'printer': printer,
@@ -754,7 +757,7 @@ class NativePrintRuntime {
       'macPhotoOptions': ?_macPhotoOptions(
         primary == null ? raw['macPhotoOptions'] : primary['macPhotoOptions'],
       ),
-      'autoPrintMs': positive('autoPrintMs', 300000),
+      'autoPrintMs': autoPrintMs == 300000 ? defaultAutoPrintMs : autoPrintMs,
       'listRefreshMs': positive('listRefreshMs', 30000),
       'resultRetries': positive('resultRetries', 5),
       'printerWatchMaxMs': positive('printerWatchMaxMs', 600000),

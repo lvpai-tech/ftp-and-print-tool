@@ -2,12 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:image/image.dart' as image;
 import 'package:path/path.dart' as p;
 
 import '../pickup_cards/layout.dart';
 import 'cups.dart';
 import 'macos_pdf.dart';
+import 'macos_photo.dart';
 import 'macos_zenpert.dart';
 import 'print_api.dart';
 import 'windows_printing.dart' as win;
@@ -259,7 +259,7 @@ class NativePrintDevices {
     }
     if (Platform.isMacOS) {
       final String media;
-      final (String format, int orientation) photo;
+      final MacPrintPhoto photo;
       final options = Map<String, String>.from(
         config['macPhotoOptions'] as Map? ?? const {},
       );
@@ -284,19 +284,18 @@ class NativePrintDevices {
           }
         }
         media = await cups.media(printer);
-        final filename = file.path;
-        photo = await Isolate.run(() => _photoProperties(filename));
+        photo = await prepareMacPrintPhoto(file);
       } catch (error) {
         throw PrintSubmissionError('$error', beforeSubmission: true);
       }
       try {
         return await cups.submit(
           printer,
-          file,
+          photo.file,
           name,
           media: media,
-          format: photo.$1,
-          orientation: photo.$2,
+          format: 'image/png',
+          orientation: photo.orientation,
           epsonPhotoPreset: epsonPreset,
           photoOptions: options,
           epsonDriver: epsonDriver,
@@ -330,23 +329,6 @@ class NativePrintDevices {
     final id = response['jobId'];
     if (id is! int || id < 1) throw StateError('Win32 未返回可核对的系统作业编号');
     return id;
-  }
-
-  static (String, int) _photoProperties(String filename) {
-    final bytes = File(filename).readAsBytesSync();
-    final decoder = image.findDecoderForData(bytes);
-    final decoded = decoder?.decode(bytes);
-    final format = switch (decoder) {
-      image.JpegDecoder() => 'image/jpeg',
-      image.PngDecoder() => 'image/png',
-      _ => throw StateError('系统照片送打仅支持 JPEG 或 PNG'),
-    };
-    if (decoded == null) throw StateError('无法读取待打印照片');
-    final exif = decoded.exif.imageIfd.orientation ?? 1;
-    final landscape = exif >= 5 && exif <= 8
-        ? decoded.height > decoded.width
-        : decoded.width > decoded.height;
-    return (format, landscape ? 4 : 3);
   }
 
   Future<void> cancel(String printer, String document, int? id) async {

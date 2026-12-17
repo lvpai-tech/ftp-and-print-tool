@@ -490,6 +490,34 @@ void main() {
     }
   });
 
+  for (final entry in const <int?, int>{
+    null: 5000,
+    300000: 5000,
+    12000: 12000,
+  }.entries) {
+    test('自动领单间隔 ${entry.key} 加载为 ${entry.value} 毫秒', () async {
+      final raw = jsonDecode(await config.readAsString()) as PrintJson;
+      if (entry.key != null) raw['autoPrintMs'] = entry.key;
+      await savePrintJson(config, raw);
+      await start();
+      expect(snapshot['config']['autoPrintMs'], entry.value);
+      expect(snapshot['config']['listRefreshMs'], 100);
+    });
+  }
+
+  test('自动领单空闲后下一轮能领取新任务', () async {
+    backend.status.updateAll((_, _) => 'PRINTED');
+    await start();
+    await runtime.call('autoPrint', [true]);
+    await waitFor(
+      () => backend.calls.where((path) => path == '/jobs/claim').length >= 2,
+    );
+    backend.status['1'] = 'QUEUED';
+    await waitFor(() => backend.reported.isNotEmpty);
+    await runtime.call('autoPrint', [false]);
+    expect(backend.reported.single['id'], '1');
+  });
+
   test('标记未打印必须提交原状态和打印次数', () async {
     await start();
     backend.status['1'] = 'PRINTED';
