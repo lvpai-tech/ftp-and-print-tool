@@ -1156,6 +1156,7 @@ void main() {
     await open(tester, 'print-settings-button');
     final location = find.widgetWithText(InputDecorator, '打印机位置备注');
     await tester.ensureVisible(location);
+    await tester.pumpAndSettle();
     await tester.tap(location);
     await tester.pumpAndSettle();
     final editor = find.descendant(

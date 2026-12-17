@@ -166,6 +166,70 @@ void main() {
     });
   });
 
+  for (final legacy in [false, true]) {
+    test('结束照重试只改时间时沿用原请求，旧日志=$legacy', () async {
+      final fixture = await _QueueFixture.open();
+      final uploader = fixture.uploader();
+      await fixture.run(() async {
+        final file = await fixture.failedNotice(uploader);
+        final id = uploader.jobs.single.id;
+        await uploader.stop();
+        if (legacy) await fixture.removeNoticeRequestId(uploader);
+        await file.setLastModified(DateTime(2020));
+        fixture.rejectNotices = false;
+        await uploader.start(fixture.inbox, null, cosProfile: fixture.profile);
+        await _until(() => uploader.settling == 0, '处理同内容文件');
+        expect(fixture.notices, {id: 'ABCD12345678'});
+        expect(fixture.prepared, [id]);
+        expect(uploader.queueDrained, isFalse);
+        fixture.ingested.add(id);
+        await _until(() => uploader.queueDrained, '结束照入库');
+      });
+    });
+
+    test('结束照重试入库后移走原片仍可切换目录，旧日志=$legacy', () async {
+      final fixture = await _QueueFixture.open();
+      final uploader = fixture.uploader();
+      await fixture.run(() async {
+        final file = await fixture.failedNotice(uploader);
+        final id = uploader.jobs.single.id;
+        fixture.ingested.add(id);
+        await _until(() => uploader.queueDrained, '入库后清理待上报任务');
+        expect(uploader.jobs.single.state, 'ingested');
+        expect(uploader.noticeIssues, isEmpty);
+        await uploader.stop();
+        await file.delete();
+        if (legacy) await fixture.removeNoticeRequestId(uploader);
+        await uploader.checkQueueForChange(fixture.inbox.path, fixture.profile);
+        await uploader.start(fixture.inbox, null, cosProfile: fixture.profile);
+        expect(uploader.queueDrained, isTrue);
+        expect(fixture.prepared, [id]);
+      });
+    });
+  }
+
+  test('结束照重试同名新内容不能沿用旧请求，旧任务入库不能清掉新任务', () async {
+    final fixture = await _QueueFixture.open();
+    final uploader = fixture.uploader();
+    await fixture.run(() async {
+      final file = await fixture.failedNotice(uploader);
+      final oldId = uploader.jobs.single.id;
+      await uploader.stop();
+      await samples.photo(fixture.inbox, '结束照 01', secret: 'EFGH87654321');
+      await file.setLastModified(DateTime(2020));
+      await uploader.start(fixture.inbox, null, cosProfile: fixture.profile);
+      await _until(() => uploader.jobs.length == 2, '新结束照加入队列');
+      final newId = uploader.jobs.first.id;
+      expect(newId, isNot(oldId));
+      fixture.ingested.add(oldId);
+      await _until(() => uploader.jobs.first.state == 'accepted', '新结束照正式上传');
+      expect(uploader.noticeIssues, isNotEmpty);
+      fixture.rejectNotices = false;
+      await _until(() => fixture.notices.isNotEmpty, '新结束照上报恢复');
+      expect(fixture.notices, {newId: 'EFGH87654321'});
+    });
+  });
+
   test('提前上报接口失败时仍正式上传结束照', () async {
     final fixture = await _QueueFixture.open();
     final uploader = fixture.uploader();
@@ -1393,6 +1457,32 @@ class _QueueFixture {
     createHttpClient: (_) =>
         _LocalTransport(transport, server.port, closeTransport: false),
   );
+
+  Future<File> failedNotice(FolderUploader uploader) async {
+    rejectNotices = true;
+    await uploader.start(inbox, null, cosProfile: profile);
+    final file = await samples.photo(inbox, '结束照 01', secret: 'ABCD12345678');
+    await _until(
+      () => uploader.jobs.singleOrNull?.state == 'accepted',
+      '结束照正式上传',
+    );
+    expect(uploader.noticeIssues, isNotEmpty);
+    return file;
+  }
+
+  Future<void> removeNoticeRequestId(FolderUploader uploader) async {
+    final queue = await uploader.storage
+        .list()
+        .where((e) => e is Directory)
+        .single;
+    final journal = File(p.join(queue.path, 'queue.jsonl'));
+    final events = (await journal.readAsLines()).map((line) {
+      final event = jsonDecode(line) as Map<String, dynamic>;
+      if (event['type'] == 'noticePending') event.remove('requestId');
+      return jsonEncode(event);
+    });
+    await journal.writeAsString('${events.join('\n')}\n');
+  }
 
   FolderUploader uploader({
     Duration stableFor = const Duration(milliseconds: 80),

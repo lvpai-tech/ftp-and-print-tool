@@ -447,6 +447,43 @@ void main() {
     }
   });
 
+  test('Windows 结束照队列回放按请求号清理，旧任务归批不能清掉同路径的新上报', () async {
+    final a = await Directory(p.join(root.path, 'a')).create();
+    final value = await startEmpty(a);
+    await value.setEnabled(false);
+    final file = await queueFile();
+    final folder = await a.resolveSymbolicLinks();
+    for (final source in [r'D:\相机\结束照 01.jpg', r'\\server\共享\结束照 01.jpg']) {
+      final job = AutoJob(
+        id: 'original',
+        source: source,
+        relative: '结束照 01.jpg',
+        signature: '123:456',
+        digest: 'abc',
+        snapshot: 'copy.jpg',
+        state: 'grouped',
+      );
+      final pending = {
+        'type': 'noticePending',
+        'source': source,
+        'signature': job.signature,
+        'requestId': job.id,
+      };
+      await file.writeAsString(
+        '${jsonEncode(job.toJson())}\n${jsonEncode(pending)}\n',
+      );
+      expect(await value.uploader.checkQueueForChange(folder, first), isTrue);
+      pending['requestId'] = 'different';
+      await file.writeAsString(
+        '${jsonEncode(pending)}\n${jsonEncode(job.toJson())}\n',
+      );
+      await expectLater(
+        value.uploader.checkQueueForChange(folder, first),
+        throwsStateError,
+      );
+    }
+  });
+
   test('队列被占用或日志损坏时拒绝换目录且不改日志', () async {
     final a = await Directory(p.join(root.path, 'a')).create();
     final b = await Directory(p.join(root.path, 'b')).create();

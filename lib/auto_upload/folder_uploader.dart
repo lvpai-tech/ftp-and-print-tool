@@ -200,9 +200,9 @@ class FolderUploader extends ChangeNotifier {
   int? _selectionId;
   Future<bool> Function()? _checkFolder;
   Future<void>? _scanTask, _pumpTask, _noticeTask;
-  final Map<String, String> _noticeBaseline = {},
-      _noticeChecked = {},
-      _noticePending = {};
+  final Map<String, String> _noticeBaseline = {}, _noticeChecked = {};
+  final _noticePending = <String, ({String signature, String? requestId})>{};
+  static const _noticeFailed = '结束照上传状态上报失败，稍后重试';
   final Map<String, String> _legacyNoticeSignatures = {};
   final Set<String> _reportedEndingRequests = {};
   final Map<String, String> _duplicateSources = {};
@@ -625,6 +625,23 @@ class FolderUploader extends ChangeNotifier {
     }
   }
 
+  void _trackNotice(String source, String signature, String? requestId) {
+    _noticePending[source] = (signature: signature, requestId: requestId);
+    // 重试写日志期间，上传任务可能已收到入库回执。
+    final job = _jobs[requestId];
+    if (job != null) _finishIngestedNotice(job);
+  }
+
+  // 入库日志本身就是结束凭据。回放和在线确认都只清理同一请求的提前上报。
+  void _finishIngestedNotice(AutoJob job) {
+    if (job.state != 'ingested' && job.state != 'grouped') return;
+    final source = job.source;
+    if (_noticePending[source]?.requestId != job.id) return;
+    _noticePending.remove(source);
+    _noticeRetryAt.remove(source);
+    if (noticeIssues[source] == _noticeFailed) noticeIssues.remove(source);
+  }
+
   void _replay(List<Map<String, dynamic>> events) {
     for (final event in events) {
       switch (event['type']) {
@@ -645,7 +662,7 @@ class FolderUploader extends ChangeNotifier {
         case 'noticePending':
           final source = event['source'] as String;
           final signature = event['signature'] as String;
-          _noticePending[source] = signature;
+          _trackNotice(source, signature, event['requestId'] as String?);
           if (event['contentIdentity'] != true) {
             _legacyNoticeSignatures[source] = signature;
           }
@@ -695,10 +712,21 @@ class FolderUploader extends ChangeNotifier {
           // Status updates for older jobs cannot consume a later observation
           // of a different photo written to the same filename.
           if (!_jobs.containsKey(job.id)) {
+            // 旧日志没有请求号，只关联紧随待上报记录首次入队的同路径、同签名任务。
+            final pending = _noticePending[job.source];
+            if (pending != null &&
+                pending.requestId == null &&
+                pending.signature == job.signature) {
+              _noticePending[job.source] = (
+                signature: job.signature,
+                requestId: job.id,
+              );
+            }
             _resolveSource(job.source);
             _seen[job.source] = job.signature;
           }
           _jobs[job.id] = job;
+          _finishIngestedNotice(job);
           if (_cos != null) {
             final existing = _cosJobsByDigest[job.digest];
             if (existing == null || existing.id == job.id) {
@@ -1065,7 +1093,7 @@ class FolderUploader extends ChangeNotifier {
         }
         final stat = await File(source).stat();
         if (stat.type == FileSystemEntityType.file &&
-            _noticePending[source] == _signature(stat)) {
+            _noticePending[source]?.signature == _signature(stat)) {
           noticeFiles[source] = stat;
         }
       }
@@ -1085,7 +1113,7 @@ class FolderUploader extends ChangeNotifier {
       if (_noticeBaseline[source] != signature &&
           _noticeChecked[source] != signature &&
           !(noticeIssues.containsKey(source) &&
-              _noticePending[source] == signature)) {
+              _noticePending[source]?.signature == signature)) {
         break;
       }
       final slots = preparationSlots;
@@ -1167,7 +1195,7 @@ class FolderUploader extends ChangeNotifier {
           final existing = _cosJobsByDigest[digest];
           if (existing != null &&
               (existing.source != source ||
-                  _noticePending[source] != signature)) {
+                  _noticePending[source]?.requestId != existing.id)) {
             duplicate = true;
             return;
           }
@@ -1196,20 +1224,24 @@ class FolderUploader extends ChangeNotifier {
       final endingRequestId = requestId;
       if (endingRequestId != null &&
           !_reportedEndingRequests.contains(endingRequestId)) {
-        if (_noticePending[source] != signature) {
+        final pending = (signature: signature, requestId: endingRequestId);
+        if (_noticePending[source] != pending) {
           await _append({
             'type': 'noticePending',
+            'requestId': endingRequestId,
             'source': source,
             'signature': signature,
             'contentIdentity': contentIdentity,
           });
-          _noticePending[source] = signature;
+          _trackNotice(source, signature, endingRequestId);
         }
+        if (_noticePending[source] != pending) continue;
         try {
           await cos.reportEnding(endingRequestId, secret!);
           _reportedEndingRequests.add(endingRequestId);
         } catch (_) {
-          noticeIssues[source] = '结束照上传状态上报失败，稍后重试';
+          if (_noticePending[source] != pending) continue;
+          noticeIssues[source] = _noticeFailed;
           _noticeRetryAt[source] = DateTime.now().add(retryDelay);
           continue;
         }
@@ -1561,6 +1593,7 @@ class FolderUploader extends ChangeNotifier {
       }
       await _append(job.toJson());
       if (const {'done', 'ingested', 'grouped'}.contains(job.state)) {
+        _finishIngestedNotice(job);
         await _removeSnapshot(job);
       }
       _notify();
@@ -1629,6 +1662,7 @@ class FolderUploader extends ChangeNotifier {
       if (ingested) job.ingestedAt ??= DateTime.now();
       await _append(job.toJson());
       if (ingested) {
+        _finishIngestedNotice(job);
         await _removeSnapshot(job);
       }
       _notify();
