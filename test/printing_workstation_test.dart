@@ -218,6 +218,11 @@ class GeneratingQueueBridge extends ControlledBridge {
                           'checks': checks,
                           'retries': retries,
                           'issues': [
+                            if (generationStatus == 'FAILED')
+                              '第 2 套 · 第 4 张 · 生成失败',
+                            if (generationStatus == 'UNKNOWN' &&
+                                retries.isNotEmpty)
+                              '第 3 张 · 供应商尚未确认生成结果',
                             if (generationStatus == 'UNKNOWN')
                               '第 1 张 · 如幻未查到原任务',
                           ],
@@ -1079,7 +1084,13 @@ void main() {
     await tester.tap(find.text('生成中'));
     await tester.pumpAndSettle();
     expect(find.text('可重试'), findsOneWidget);
-    await tester.tap(find.text('重试 · 第 2 套 · 第 4 张'));
+    expect(find.text('第 2 套 · 第 4 张 · 生成失败'), findsOneWidget);
+    expect(find.textContaining('再次计费'), findsNothing);
+    expect(
+      find.byTooltip('第 2 套 · 第 4 张 · 生成失败\n仅重试此张，供应商可能再次计费'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('重试'));
     await tester.pumpAndSettle();
     expect(bridge.arguments['regenerateImage'], [
       '9007199254740994',
@@ -1089,7 +1100,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
   testWidgets('未确认的镜头一键重试，跳过查询和确认', (tester) async {
-    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.physicalSize = const Size(820, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -1100,6 +1111,12 @@ void main() {
         {'taskId': '9007199254740997', 'label': '第 5 张', 'status': 'RUNNING'},
       ]
       ..retries = [
+        {
+          'taskId': '9007199254740996',
+          'label': '第 1 张',
+          'status': 'RESTART',
+          'retryVersion': 'c' * 64,
+        },
         {
           'taskId': '9007199254740995',
           'label': '第 3 张',
@@ -1122,7 +1139,9 @@ void main() {
     expect(find.text('可重试'), findsOneWidget);
     expect(find.textContaining('核对原任务'), findsNothing);
     expect(find.text('第 6 张 · 重试中'), findsOneWidget);
-    await tester.tap(find.text('重试 · 第 3 张'));
+    expect(find.text('第 3 张 · 待确认'), findsOneWidget);
+    expect(find.text('重试'), findsNWidgets(2));
+    await tester.tap(find.text('重试').last);
     await tester.pumpAndSettle();
     expect(bridge.arguments['regenerateImage'], [
       '9007199254740994',

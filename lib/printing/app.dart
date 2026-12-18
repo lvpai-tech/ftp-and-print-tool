@@ -1788,6 +1788,26 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             _ when summary == null => '当前服务未提供原片预览',
             _ => '原片待核',
           }, style: _jobMeta);
+    // 同一镜头的问题和操作合并为一行，保留其他未关联的问题。
+    final retryIssues = <String, String>{};
+    for (final retry in retries) {
+      if (retry
+          case {
+            'taskId': String(),
+            'label': final String label,
+            'status': final String state,
+            'retryVersion': String(),
+          }
+          when state != 'RUNNING') {
+        for (final issue in issues) {
+          if (issue.startsWith('$label · ')) {
+            retryIssues[label] = issue;
+            break;
+          }
+        }
+      }
+    }
+    final issueStyle = _jobMeta.copyWith(color: WorkstationStyle.warn);
     final details = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1799,8 +1819,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           ),
         ),
         for (final issue in issues)
-          Text(issue, style: _jobMeta.copyWith(color: WorkstationStyle.warn)),
-        if (canRetry) Text('仅重试所选照片，供应商可能再次计费', style: _jobMeta),
+          if (!retryIssues.containsValue(issue)) Text(issue, style: issueStyle),
         if (generationStatus == 'UNKNOWN' && retries.isEmpty)
           Text('暂无可重试的照片，请刷新或联系管理员', style: _jobMeta),
         for (final retry in retries)
@@ -1812,14 +1831,37 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             if (state == 'RUNNING')
               Text('$label · 重试中', style: _jobMeta)
             else if (retry['retryVersion'] case final String version)
-              OutlinedButton(
-                onPressed:
-                    !bridge.canSend ||
-                        bridge.queueBusy ||
-                        widget.session == null
-                    ? null
-                    : () => perform('regenerateImage', [id, taskId, version]),
-                child: Text('重试 · $label'),
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    retryIssues[label] == '$label · 供应商尚未确认生成结果'
+                        ? '$label · 待确认'
+                        : retryIssues[label] ?? label,
+                    style: issueStyle,
+                  ),
+                  Tooltip(
+                    message: '${retryIssues[label] ?? label}\n仅重试此张，供应商可能再次计费',
+                    child: TextButton(
+                      style: _queueButtonStyle(
+                        foreground: WorkstationStyle.brandText,
+                        background: WorkstationStyle.accentSoft,
+                      ),
+                      onPressed:
+                          !bridge.canSend ||
+                              bridge.queueBusy ||
+                              widget.session == null
+                          ? null
+                          : () => perform('regenerateImage', [
+                              id,
+                              taskId,
+                              version,
+                            ]),
+                      child: const Text('重试'),
+                    ),
+                  ),
+                ],
               )
             else
               Text('$label · 暂不可重试，请刷新', style: _jobMeta),
