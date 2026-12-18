@@ -60,6 +60,7 @@ class NativePrintRuntime {
   Future<void>? _reconciling;
   final _reads = <Future<dynamic>>{};
   final _reservedPrinters = <String>{};
+  final _autoRecovering = <String>{};
   final _printing = <String, PrintJson>{};
   final _selectedPrints = <String, _SelectedPrintRun>{};
   final _printerErrors = <String, ({String message, bool device})>{};
@@ -295,7 +296,17 @@ class NativePrintRuntime {
         ],
         'printerStates': [
           for (final device in _devices)
-            _printerStates[device['printer']] ??
+            if (_printing[device['printer']]?['paperIssue'] case final String issue)
+              <String, dynamic>{
+                'printer': device['printer'],
+                'location': device['location'],
+                'autoPrint': device['autoPrint'],
+                'status': 'fault',
+                'reasonCode': issue,
+                'reason': NativePrintDevices.faults[issue],
+              }
+            else
+              _printerStates[device['printer']] ??
                 {
                   'printer': device['printer'],
                   'status': 'unavailable',

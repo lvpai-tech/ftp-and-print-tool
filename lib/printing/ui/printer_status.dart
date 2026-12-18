@@ -118,7 +118,7 @@ class PrinterQueueButton extends StatelessWidget {
     final printing = suffix == '打印中';
     return Tooltip(
       message: [
-        if (bridge.showPrinting) '正在打印，请勿关闭设备',
+        if (printing) '正在打印，请勿关闭设备',
         for (final r in readings) "${r['printer']} · ${_detail(r)}",
       ].join('\n'),
       child: TextButton.icon(

@@ -803,7 +803,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                         if (!value ||
                             await confirm(
                               '开启自动打印',
-                              '有新任务时会自动打印。请确认打印机和相纸已准备好。',
+                              '将优先续打本机中断工单中尚未送打的照片，再自动打印新任务。已送过的照片不会重打。',
                               '开启自动打印',
                             )) {
                           if (mounted) await perform('autoPrint', [value]);
@@ -821,6 +821,13 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           ),
       ],
     );
+  }
+
+  String? get _paperWarning {
+    final codes = bridge.printerStates.map((reading) => reading['reasonCode']);
+    if (codes.contains('PaperJam')) return '卡纸';
+    if (codes.contains('PaperOut')) return '缺纸';
+    return null;
   }
 
   Widget header() => Container(
@@ -842,7 +849,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             const SizedBox(height: 6),
             Text(
               bridge.configured
-                  ? '${bridge.config['scenicName']}${bridge.showPrinting ? ' · 正在打印，请勿关闭设备' : ''}'
+                  ? '${bridge.config['scenicName']}${bridge.showPrinting && _paperWarning == null ? ' · 正在打印，请勿关闭设备' : ''}'
                   : '连接景区，配置打印机后开始工作',
               style: const TextStyle(color: muted),
             ),
@@ -860,7 +867,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             const SizedBox(width: 6),
             Text(
               bridge.showPrinting
-                  ? '打印中'
+                  ? (_paperWarning ?? '打印中')
                   : bridge.connected
                   ? '打印服务已连接'
                   : '连接中',
@@ -1106,34 +1113,25 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     if (_localPoint == null) return const Text('无法确认本机打印点，请重新打开打印队列');
     final narrow = MediaQuery.sizeOf(context).width < 620;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Row(
+        spacing: 12,
         children: [
           if (!narrow)
-            const Text(
-              '打印点  ',
-              style: TextStyle(color: WorkstationStyle.muted),
+            Text(
+              '打印点',
+              style: WorkText.detail.copyWith(color: WorkstationStyle.muted),
             ),
           Expanded(
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
-                children: [
-                  for (final p in points)
-                    Tooltip(
-                      message: p['location'],
-                      child: _queueTab(
-                        "${_pointCode(p['id'])}${p['current'] == true ? ' · 本点' : ''}（${p['count']}）",
-                        _source == p['id'],
-                        () => _switchPoint(p),
-                      ),
-                    ),
-                ],
+                spacing: 8,
+                children: [for (final p in points) _pointTab(p)],
               ),
             ),
           ),
-          if (_remote)
-            Text('本机 ${_pointCode(_localPoint!)}  ', style: _jobMeta),
+          if (_remote) Text('本机 ${_pointCode(_localPoint!)}', style: _jobMeta),
           SizedBox(
             width: narrow ? 116 : 190,
             child: TextField(
@@ -1154,6 +1152,77 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _pointTab(Json point) {
+    final selected = _source == point['id'];
+    final name = point['location'] as String;
+    final title = point['id'] == '0'
+        ? name
+        : "${_pointCode(point['id'])} · $name";
+    final style = WorkText.detail.copyWith(fontWeight: FontWeight.w500);
+    return Tooltip(
+      message: "$title\n待打印 ${point['count']} 单",
+      child: Semantics(
+        selected: selected,
+        child: OutlinedButton(
+          onPressed: bridge.canSwitchQueueTab
+              ? () => _switchPoint(point)
+              : null,
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(56, 32),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            shape: WorkstationStyle.controlShape,
+            side: BorderSide(
+              color: selected ? WorkstationStyle.accent : WorkstationStyle.line,
+            ),
+            backgroundColor: selected
+                ? WorkstationStyle.accentSoft
+                : WorkstationStyle.card,
+            foregroundColor: selected
+                ? WorkstationStyle.brandText
+                : WorkstationStyle.ink,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 160),
+                child: Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: style,
+                ),
+              ),
+              if (point['current'] == true) Text(' · 本点', style: style),
+              const SizedBox(width: 8),
+              Container(
+                constraints: const BoxConstraints(minWidth: 18),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? WorkstationStyle.brandText
+                      : WorkstationStyle.bg,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  "${point['count']}",
+                  textAlign: TextAlign.center,
+                  style: WorkText.caption.copyWith(
+                    color: selected
+                        ? WorkstationStyle.card
+                        : WorkstationStyle.muted,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -2006,7 +2075,15 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             '来自 ${_pointCode(job['originalPointId'].toString())}',
             style: _jobMeta,
           ),
-        Text(summary, style: _jobMeta),
+        if (printStage == 'WAITING_PAPER' || printStage == 'WAITING_JAM')
+          Text(
+            printStage == 'WAITING_JAM'
+                ? '清除卡纸后队列正常 5 秒自动续打'
+                : '补纸后队列正常 5 秒自动续打',
+            style: _jobMeta.copyWith(color: WorkstationStyle.warn),
+          )
+        else
+          Text(summary, style: _jobMeta),
         if (state == 'PRINTING' && printer.isNotEmpty)
           Text(
             printerLocation.isEmpty ? printer : '$printerLocation · $printer',
@@ -2043,6 +2120,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       status:
           printStage ??
           switch (state) {
+            'RECOVERY_REQUIRED' when job['autoRecovering'] == true =>
+              'AUTO_RECOVERING',
             'FAILED' when reason.startsWith('操作员取消本单') => 'CANCELLED',
             'FAILED' when reason.contains('缺纸') => 'PAPER_OUT',
             _ => state,
@@ -2175,6 +2254,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       );
     }
     if (job['status'] == 'RECOVERY_REQUIRED') {
+      if (job['autoRecovering'] == true) return const SizedBox.shrink();
       return OutlinedButton(
         onPressed: bridge.working || bridge.state['manualPrintBusy'] == true
             ? null
@@ -2354,6 +2434,13 @@ class StatusBadge extends StatelessWidget {
       'PRINTED' => ('已打印', WorkstationStyle.ok, WorkstationStyle.okSoft),
       'FAILED' => ('需处理', WorkstationStyle.warn, WorkstationStyle.warnSoft),
       'PAPER_OUT' => ('缺纸中断', WorkstationStyle.warn, WorkstationStyle.warnSoft),
+      'WAITING_JAM' => ('等待清除卡纸', WorkstationStyle.warn, WorkstationStyle.warnSoft),
+      'AUTO_RECOVERING' => (
+        '准备续打',
+        WorkstationStyle.brandText,
+        WorkstationStyle.accentSoft,
+      ),
+      'WAITING_PAPER' => ('等待补纸', WorkstationStyle.warn, WorkstationStyle.warnSoft),
       'RETRY_AVAILABLE' => (
         '可重试',
         WorkstationStyle.warn,

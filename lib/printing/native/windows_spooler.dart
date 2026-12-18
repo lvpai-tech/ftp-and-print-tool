@@ -172,6 +172,8 @@ PrintJson _job(win.JOB_INFO_1 job) {
   final time = job.Submitted;
   return {
     'id': job.JobId,
+    'pagesPrinted': job.PagesPrinted,
+    'totalPages': job.TotalPages,
     'documentName': _text(job.pDocument),
     'status': _flagNames(job.Status, _jobFlags),
     'submittedAt': time.wYear == 0

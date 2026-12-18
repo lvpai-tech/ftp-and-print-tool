@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -392,6 +393,7 @@ void main() {
       'pageNum': 1,
       'printPoints': [
         {'id': '1', 'location': '东厅', 'current': true, 'count': 1},
+        {'id': '0', 'location': '待分配', 'current': false, 'count': 0},
         {'id': '2', 'location': '西厅', 'current': false, 'count': 3},
       ],
       'list': [
@@ -402,8 +404,24 @@ void main() {
       MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
     );
     await openCurrentPrintLocation(tester);
-    expect(find.text('D01 · 本点（1）'), findsOneWidget);
-    await tester.tap(find.text('D02（3）'));
+    final remote = find.widgetWithText(OutlinedButton, '西厅');
+    expect(find.widgetWithText(OutlinedButton, '东厅'), findsOneWidget);
+    expect(find.byTooltip('D01 · 东厅\n待打印 1 单'), findsOneWidget);
+    expect(find.byTooltip('待分配\n待打印 0 单'), findsOneWidget);
+    expect(
+      find.descendant(of: remote, matching: find.text('3')),
+      findsOneWidget,
+    );
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(remote));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('D02 · 西厅\n待打印 3 单'), findsOneWidget);
+    await mouse.moveTo(Offset.zero);
+    await tester.pumpAndSettle();
+    await tester.tap(remote);
     await tester.pumpAndSettle();
     expect(bridge.arguments['queryJobs']?.first['printPointId'], '2');
     expect(bridge.calls, isNot(contains('activateScenicProfile')));
@@ -411,7 +429,7 @@ void main() {
     await tester.tap(find.text('已打印'));
     await tester.pumpAndSettle();
     expect(bridge.arguments['queryJobs']?.first['printPointId'], '');
-    expect(find.text('D02（3）'), findsNothing);
+    expect(remote, findsNothing);
   });
 
   testWidgets('待打印工单的创建时间按北京时间显示', (tester) async {
@@ -1785,6 +1803,30 @@ void main() {
       expect(find.text('取消本单'), findsNothing);
       tester.view.physicalSize = const Size(820, 800);
     }
+    job['printStage'] = 'WAITING_PAPER';
+    job['completedSheets'] = 2;
+    bridge.snapshot['state']['printerStates'] = <Json>[
+      {'printer': 'A', 'status': 'fault', 'reason': '缺纸', 'reasonCode': 'PaperOut'},
+    ];
+    bridge.notifyListeners();
+    await tester.pump();
+    expect(find.text('等待补纸'), findsOneWidget);
+    expect(find.text('打印队列 · 缺纸'), findsOneWidget);
+    expect(find.text('补纸后队列正常 5 秒自动续打'), findsOneWidget);
+    expect(find.text('2 / 9 张'), findsOneWidget);
+    expect(find.text('打印中'), findsNothing);
+
+    job['printStage'] = 'WAITING_JAM';
+    bridge.snapshot['state']['printerStates'] = <Json>[
+      {'printer': 'A', 'status': 'fault', 'reason': '卡纸', 'reasonCode': 'PaperJam'},
+    ];
+    bridge.notifyListeners();
+    await tester.pump();
+    expect(find.text('等待清除卡纸'), findsOneWidget);
+    expect(find.text('打印队列 · 卡纸'), findsOneWidget);
+    expect(find.text('清除卡纸后队列正常 5 秒自动续打'), findsOneWidget);
+    expect(find.text('2 / 9 张'), findsOneWidget);
+    expect(find.text('打印中'), findsNothing);
   });
 
   testWidgets('工单刷新后留在待打印，缺纸时可从同一行续打', (tester) async {
@@ -2018,6 +2060,15 @@ void main() {
     );
     await openCurrentPrintLocation(tester);
     expect(find.text('打印本单'), findsNothing);
+    final interrupted = bridge.state['recoveryJobs'].single as Json;
+    interrupted['autoRecovering'] = true;
+    bridge.notifyListeners();
+    await tester.pump();
+    expect(find.text('准备续打'), findsOneWidget);
+    expect(find.text('核对打印'), findsNothing);
+    interrupted.remove('autoRecovering');
+    bridge.notifyListeners();
+    await tester.pump();
     await tester.tap(find.text('核对打印'));
     await tester.pumpAndSettle();
     expect(find.text('已确认完成'), findsOneWidget);
