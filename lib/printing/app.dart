@@ -20,6 +20,7 @@ import 'ui/job_thumbnails.dart';
 import 'ui/photo_batch_page.dart';
 import 'ui/preview_dialog.dart';
 import 'ui/print_locations_page.dart';
+import '../ui/point_binding.dart';
 import 'ui/print_log_dialog.dart';
 import 'ui/print_recovery_dialog.dart';
 import 'ui/print_selection_dialog.dart';
@@ -573,6 +574,16 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 style: WorkText.card.copyWith(color: WorkstationStyle.ink),
               ),
               actions: [
+                if (widget.visible &&
+                    showQueue &&
+                    _queueProfile != null &&
+                    MediaQuery.sizeOf(context).width < 760)
+                  BoundStations(
+                    bridge: bridge,
+                    profileId: _queueProfile!,
+                    queue: true,
+                    compact: true,
+                  ),
                 if (putControlsInHeader && bridge.canSend)
                   PrinterQueueButton(bridge: bridge),
                 if (putControlsInHeader && bridge.canSend && bridge.configured)
@@ -641,6 +652,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                         if (bridge.canSend) _recoveryBanner(),
                         Expanded(
                           child: PrintLocationsPage(
+                            visible: widget.visible && !showQueue,
                             bridge: bridge,
                             settingsButton: _printSettingsButton(),
                             onOpen: _openLocation,
@@ -692,6 +704,15 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (widget.visible &&
+              _queueProfile != null &&
+              (widget.onBack == null ||
+                  MediaQuery.sizeOf(context).width >= 760))
+            BoundStations(
+              bridge: bridge,
+              profileId: _queueProfile!,
+              queue: true,
+            ),
           if (!putControlsInHeader)
             Wrap(
               spacing: 10,
@@ -1793,7 +1814,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             else if (retry['retryVersion'] case final String version)
               OutlinedButton(
                 onPressed:
-                    !bridge.canSend || bridge.queueBusy || widget.session == null
+                    !bridge.canSend ||
+                        bridge.queueBusy ||
+                        widget.session == null
                     ? null
                     : () => perform('regenerateImage', [id, taskId, version]),
                 child: Text('重试 · $label'),

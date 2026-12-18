@@ -117,6 +117,7 @@ class NativePrintRuntime {
   };
   static const _kinds = {'COVER', 'SIZE_6', 'ORIGINAL', 'CREATIVE'};
   static const viewCommands = {
+    'getPointBinding',
     'browseScenicProfile',
     ...queryCommands,
     'previewJob',
@@ -435,6 +436,12 @@ class NativePrintRuntime {
     }
     if (!_configured) throw StateError('当前工作景区尚未开通打印');
     switch (method) {
+      case 'getPointBinding':
+        final profile = _allowed(_profiles)
+            .where((row) => row['id'] == first)
+            .firstOrNull;
+        if (profile == null) throw StateError('打印档案不属于当前景区');
+        return _json('/binding', token: _tokens[first]!);
       case 'saveConfig':
         return _saveSettings(printObject(first, '打印配置无效'));
       case 'activateScenicProfile':

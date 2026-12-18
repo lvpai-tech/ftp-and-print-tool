@@ -38,23 +38,99 @@ dialog{width:460px;color:inherit;border:0;border-radius:12px;padding:20px}dialog
 #demo{font-size:13px;color:var(--muted);text-align:left;padding:4px 8px;min-height:30px}
 @media(max-width:960px){main{margin-inline:12px}.line{grid-template-columns:36px 14fr 16fr 17fr 10fr 14fr 98px;gap:6px}.points{gap:2px}.points button{padding-inline:7px}}
 @media(max-width:770px){.line{grid-template-columns:32px 1fr 1fr 1fr}.heading{display:none}.line>:nth-child(5){grid-column:2}header{gap:4px}main{height:auto;min-height:75vh}#rows{overflow:visible}}
+
+[hidden]{display:none!important}
+.station{padding:14px 20px;gap:16px;border-bottom:1px solid var(--line)}
+.symbol{display:grid;place-items:center;width:44px;height:44px;background:var(--soft);color:var(--brand);border-radius:11px}
+.symbol svg{margin:0;width:23px;height:23px}
+.station small{margin-top:3px}
+.links{gap:6px}.chip{padding:4px 10px;border-radius:6px;background:#f2f5f8;font-weight:600}
+#pages{max-width:1160px;margin:24px auto;padding:0 20px}
+.panel{background:white;border-radius:12px;border:1px solid var(--line);margin-top:16px;box-shadow:0 6px 20px #20334a05}
+.panel .station{border:0;padding:20px}
+.folder{background:#f6f8fa;padding:14px;border-radius:8px;margin:0 18px}
+.stats{display:flex;padding:18px;gap:12px;flex-wrap:wrap}.stats div{flex:1;min-width:75px;border-right:1px solid var(--line)}
+.stats b{display:block;margin-top:6px;font-size:18px}
+.empty{text-align:center;padding:72px 0}
+dialog[open]{display:flex;flex-direction:column;max-height:90vh}
+.scroll{overflow:auto;margin:10px 0}.item{padding:14px 4px;border-bottom:1px solid var(--line)}
+nav .active,.points .active{color:var(--brand)}
+@media(max-width:980px){.station{gap:10px;padding:10px 14px}.links{margin-left:0;flex-basis:100%}}
 </style>
 <header id="head"></header>
-<main><div id="toolbar"></div><div id="filters"></div><div id="note" role="status"></div><div id="rows"></div><div class="pagination" id="bottom"></div></main>
+<section id="pages" hidden></section><main id="work"><div id="binding"></div><div id="toolbar"></div><div id="filters"></div><div id="note" role="status"></div><div id="rows"></div><div class="pagination" id="bottom"></div></main>
 <dialog id="modal"></dialog>
 <script>
 const paths={back:'M20 12H4m7-7-7 7 7 7',settings:'M3 6h7m4 0h7M3 17h11m4 0h3M10 3h4v6h-4zM14 14h4v6h-4z',calendar:'M4 5h16v16H4zM4 10h16M8 3v4m8-4v4',refresh:'M20 10A8 8 0 1 0 19 17M20 4v6h-6',history:'M4 10A8 8 0 1 1 5 17M4 4v6h6M12 8v5l3 2',print:'M6 9V3h12v6M6 18H2V9h20v9h-4M6 14h12v8H6zM16 12h3'}
 const icon=k=>'<svg viewBox="0 0 24 24"><path d="'+paths[k]+'"/></svg>'
 const $=id=>document.getElementById(id),points=['D01','D02','D03'],names={D01:'56 楼东厅',D02:'56 楼西厅',D03:'58 楼观景台'},label=p=>p+' · '+names[p],sum=a=>a.reduce((n,j)=>n+j.n,0)
 let me,view,tab,q,jobs,selected,broken
-function reset(){me='D01';broken=true;jobs=[
+paths.camera='M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0'
+const stations={A01:'东侧观景区',A02:'西侧观景区',A03:'玻璃栈道',A04:'58楼观景台',A05:'西厅入口',A06:'西厅长廊',A07:'西厅出口',A08:'汉京中心-56楼'}
+let bindings
+function reset(){
+bindings={A01:'D01',A02:'D02',A03:'D01',A04:'D03',A05:'D02',A06:'D02',A07:'D02',A08:'D01'}
+me='D01';broken=true;jobs=[
 ['6829','A01',3,'10:08','D01'],['6832','A01',5,'10:12','D01'],['6836','A03',2,'10:15','D01'],['6841','A01',4,'10:19','D01'],['6845','A03',3,'10:21','D01'],['6815','A01',2,'10:05','D01',3],
 ['6829','A02',2,'10:09','D02'],['6843','A02',6,'10:20','D02'],['6848','A04',4,'10:22','D03'],['6850','A01',3,'10:24','D01',1],['6851','A02',2,'10:25','D02',1],['6803','A01',5,'09:46','D01',2],['6808','A02',2,'09:53','D02',2]
 ].map(([code,a,n,t,p,s=0],id)=>({code,a,n,t,p,s,id,origin:p,history:''}));go(0,me)}
 function go(t,p,msg=''){tab=t;view=p;q='';selected=new Set();$('note').textContent=msg;render()}
 const list=p=>jobs.filter(j=>(tab?j.s===tab:j.s===0||j.s===3)&&(!p||j.p===p)),match=j=>[j.code,j.a,String(8391+j.id)].some(x=>x.includes(q.toUpperCase())),ready=p=>p!=='D01'||!broken
+const bound=p=>Object.keys(bindings).filter(a=>bindings[a]===p)
+function summary(p,entry=false){
+  const ids=bound(p)
+  return `<div class="row station"><div class="symbol">${icon('print')}</div>
+    <div><b class="code">${label(p)}</b><small>汉京中心（SOMA）${entry?'':' · 本机打印点'}</small></div>
+    <div class="row push links"><span class="muted">${icon('camera')}${ids.length?'绑定机位（'+ids.length+'）':'暂未绑定上传机位'}</span>
+    ${ids.slice(0,3).map(a=>'<span class="chip">'+a+'</span>').join('')}
+    ${ids.length>3?'<button onclick="details(&quot;'+p+'&quot;)">+'+(ids.length-3)+'</button>':''}
+    <button class="flat" onclick="details('${p}')">查看详情</button></div>
+    ${entry?`<button class="primary" onclick="me='${p}';go(0,me)">进入打印</button>`:''}</div>`
+}
+function popup(title,body,action=''){
+  const d=$('modal')
+  d.innerHTML=`<div class="row"><h2>${title}</h2><button class="flat push" aria-label="关闭" onclick="modal.close()">✕</button></div>
+  <div class="scroll">${body}</div><div class="row"><button class="push" onclick="modal.close()">${action?'取消':'关闭'}</button>${action}</div>`
+  d.showModal()
+}
+function details(p){
+  const ids=bound(p)
+  popup('绑定机位（'+ids.length+'）',`<p class="muted">${label(p)} · 汉京中心（SOMA）</p>
+  ${ids.map(a=>`<div class="row item"><b class="chip">${a}</b>${stations[a]}</div>`).join('')||'暂未绑定上传机位'}
+  <p class="muted">这里列出默认发往该点的机位。临时指派和代打不会改变绑定。</p>`)
+}
+function showPage(title,action,body){
+  $('work').hidden=true
+  $('pages').hidden=false
+  $('head').innerHTML=`<b>${title}</b><small class="push">交互原型 · 示例数据</small>${action}`
+  $('pages').innerHTML=body
+}
+function locations(){
+  showPage('打印照片','<button onclick="upload()">上传照片</button>',
+    '<h2>打印点</h2>'+points.map(p=>'<div class="panel">'+summary(p,true)+'</div>').join(''))
+}
+function upload(){
+  showPage('上传照片','<button onclick="locations()">打印点列表</button>',`
+  <div class="panel"><div class="station row"><div class="symbol">${icon('camera')}</div>
+  <div><div class="row"><h2>A08 · ${stations.A08}</h2><span class="badge">已暂停</span></div>
+  <div class="row"><span class="muted">汉京中心（SOMA）　|</span>${icon('print')}绑定打印点　<b>${label(bindings.A08)}</b><button class="flat" onclick="changePoint()">切换</button></div></div>
+  <button class="primary push" disabled>▷　开始监听</button></div>
+  <div class="row folder"><b>收图文件夹</b>　<span class="muted">D:／照片／A08</span><button disabled class="push">补扫目录已有照片</button></div>
+  <div class="stats">${['待准备','待传','上传中','已上传','失败'].map(t=>'<div><small>'+t+'</small><b>0</b></div>').join('')}<button disabled>导入照片</button></div></div>
+  <div class="panel"><nav><button class="active" disabled>照片批次</button><button disabled>本机上传</button></nav><div class="empty">当天暂无收图</div></div>`)
+}
+function changePoint(){
+  popup('切换打印点',`<p>A08 · ${stations.A08}</p><p class="muted">当前打印点　${label(bindings.A08)}</p>
+  <label>新打印点<select id="target">${points.filter(p=>p!==bindings.A08).map(p=>`<option value="${p}">${label(p)}${ready(p)?'':'（打印机故障）'}</option>`).join('')}</select></label>
+  <p class="alert">仅影响 A08 后续新建的打印任务。已有任务保留原打印点。</p>`,'<button class="primary" id="save">确认切换</button>')
+  $('save').onclick=()=>{bindings.A08=$('target').value;$('modal').close();upload()}
+}
 function render(){
-$('head').innerHTML=`<button class="flat" style="color:inherit;padding:4px" title="切换模拟打印点" onclick="demo()">${icon('back')}</button><b>打印照片</b>
+$('pages').hidden=true
+$('work').hidden=false
+$('binding').innerHTML=summary(me)
+
+$('head').innerHTML=`<button class="flat" style="color:inherit;padding:4px" title="返回打印点列表" onclick="locations()">${icon('back')}</button><b>打印照片</b><button class="flat" onclick="upload()">上传照片</button>
 <button class="push ${ready(me)?'ok':'bad'}" onclick="demo()">●　打印队列${ready(me)?'':' · 故障'}</button>
 <span>自动打印 <i class="switch"></i></span><span style="color:var(--brand);margin-inline:10px">${icon('settings')}打印设置</span>`
 $('filters').innerHTML=tab?'':`<div class="points"><span class="muted">打印点</span>${[me,...points.filter(p=>p!==me)].map(p=>`<button class="${view===p?'active':''}" onclick="go(0,'${p}')">${p}${p===me?' · 本点':''}（${list(p).length}）</button>`).join('')}${view===me?'':`<small>本机 ${me} · 仅查看 ${view} 队列</small>`}<input class="push" placeholder="搜索取片卡尾号 / 任务号" oninput="q=this.value.trim();selected.clear();draw()"></div>`
@@ -79,7 +155,7 @@ $('rows').innerHTML=`<div class="line heading"><div>${tab?'':`<input type="check
 <small>2026-12-17 ${j.t}</small>
 <div>${j.s===1?'':j.s===3?'<button onclick="only()">核对打印</button>':j.s===2?'<button class="print" onclick="only()">重新打印</button>':`<button class="print" style="padding-inline:8px" ${ready(me)?'':'disabled'} onclick="act(false,${j.id})">${me===view?'打印本单':'在 '+me+' 打印'}</button>`}</div></div>`).join('')||'<p style="text-align:center">暂无匹配工单</p>')
 $('bottom').innerHTML=`<button id="demo" class="flat" onclick="demo()">原型演示 · 切换本机（${me}）⌄</button><span class="push">${tab?'共':'排队'} ${rows.length} 单 · 第 1 页</span><span style="color:#a7aeb8;font-size:20px">‹　　 ›</span>`}
-function only(){$('note').textContent='本原型仅演示打印点切换、指派和代打。'}
+function only(){$('note').textContent='本原型仅演示机位绑定、打印点切换、指派和代打。'}
 function mark(){const d=$('modal');d.innerHTML=`<h2>确认已打印</h2><p>模拟登记已出纸的 ${selected.size} 单，不会再次打印。</p><div class="row"><button class="push" onclick="modal.close()">取消</button><button class="primary" id="mark">确认已打印</button></div>`;$('mark').onclick=()=>{for(const j of jobs)if(selected.has(j.id))j.s=2;d.close();go(0,me,'已模拟登记')};d.showModal()}
 function act(move,id){
 const a=jobs.filter(j=>!j.s&&(id===undefined?selected.has(j.id):id===j.id)),d=$('modal')

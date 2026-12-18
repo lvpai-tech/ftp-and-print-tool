@@ -49,19 +49,40 @@ class StationPhotoBatches {
       ),
       _ => throw StateError('不支持此照片批次操作'),
     };
+    return _request(verb, '/photo-batches$path', query, body, '照片批次');
+  }
+
+  Future<Map<String, dynamic>> printPoint({String? expected, String? target}) =>
+      _request(
+        target == null ? 'GET' : 'POST',
+        '/print-point',
+        null,
+        target == null
+            ? null
+            : {'expectedPointId': expected, 'printPointId': target},
+        '打印点',
+      );
+
+  Future<Map<String, dynamic>> _request(
+    String verb,
+    String path,
+    Map<String, String>? query,
+    Object? body,
+    String topic,
+  ) async {
     final request = http.Request(
       verb,
       profile.api.replace(
         path:
             '/api/operation/workstation-upload/stations/'
-            '${profile.stationId}/photo-batches$path',
+            '${profile.stationId}$path',
         queryParameters: query,
       ),
     )..followRedirects = false;
     request.headers['X-Workstation-Token'] = profile.token;
     if (personnelToken != null) {
       final token = personnelToken!();
-      if (token == null) throw StateError('请重新登录后查看或操作照片批次');
+      if (token == null) throw StateError('请重新登录后查看或操作$topic');
       request.headers['Authorization'] = 'Bearer $token';
     }
     if (body != null) {
@@ -75,35 +96,35 @@ class StationPhotoBatches {
           .then(http.Response.fromStream)
           .timeout(Duration(seconds: verb == 'POST' ? 120 : 30));
     } on TimeoutException {
-      throw StateError('照片批次请求超时，请刷新核对结果');
+      throw StateError('$topic请求超时，请刷新核对结果');
     }
     if (response.statusCode == 401 || response.statusCode == 403) {
       throw WorkstationResultError(
-        '当前账号或机位的照片批次授权无法使用',
+        '当前账号或机位的$topic授权无法使用',
         response.statusCode == 401 ? 40101 : 40301,
       );
     }
     if (response.statusCode != 200) {
-      throw StateError('照片批次请求失败（HTTP ${response.statusCode}）');
+      throw StateError('$topic请求失败（HTTP ${response.statusCode}）');
     }
     final Object? result;
     try {
       result = jsonDecode(utf8.decode(response.bodyBytes));
     } on FormatException {
-      throw StateError('照片批次响应格式无效');
+      throw StateError('$topic响应格式无效');
     }
-    if (result is! Map) throw StateError('照片批次响应格式无效');
+    if (result is! Map) throw StateError('$topic响应格式无效');
     final code = result['code'];
-    if (code is! int) throw StateError('照片批次响应缺少业务状态');
+    if (code is! int) throw StateError('$topic响应缺少业务状态');
     if (code != 200) {
       final message = result['message'];
       throw WorkstationResultError(
-        message is String && message.isNotEmpty ? message : '照片批次请求失败',
+        message is String && message.isNotEmpty ? message : '$topic请求失败',
         code,
       );
     }
     final data = result['data'];
-    if (data is! Map<String, dynamic>) throw StateError('照片批次响应缺少结果');
+    if (data is! Map<String, dynamic>) throw StateError('$topic响应缺少结果');
     return data;
   }
 

@@ -20,12 +20,14 @@ import 'workstation_selectable_text.dart';
 class AutoUploadPanel extends StatefulWidget {
   final StationUpload station;
   final Widget? batchTimeline;
+  final Widget? pointBinding;
   final bool allowDrop;
 
   const AutoUploadPanel({
     super.key,
     required this.station,
     this.batchTimeline,
+    this.pointBinding,
     this.allowDrop = true,
   });
 
@@ -285,11 +287,20 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
                     ),
                 ],
               ),
-              if (station.profile.scenicName case final name?)
-                Text(
-                  name,
-                  style: WorkText.body.copyWith(color: WorkstationStyle.muted),
-                ),
+              Wrap(
+                spacing: 12,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (station.profile.scenicName case final name?)
+                    Text(
+                      name,
+                      style: WorkText.body.copyWith(
+                        color: WorkstationStyle.muted,
+                      ),
+                    ),
+                  ?widget.pointBinding,
+                ],
+              ),
             ],
           ),
         ),

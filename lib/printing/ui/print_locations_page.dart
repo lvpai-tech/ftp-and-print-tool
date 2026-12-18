@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../ui/app_dialogs.dart';
 import '../../ui/design.dart';
+import '../../ui/point_binding.dart';
 import '../../ui/workstation_selectable_text.dart';
 import '../../workstation_session.dart';
 import '../print_bridge.dart';
@@ -18,9 +19,11 @@ class PrintLocationsPage extends StatelessWidget {
     required this.settingsButton,
     required this.onOpen,
     required this.perform,
+    this.visible = true,
     this.session,
   });
 
+  final bool visible;
   final PrintBridge bridge;
   final Widget settingsButton;
   final ValueChanged<String> onOpen;
@@ -241,12 +244,15 @@ class PrintLocationsPage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 4,
       children: [
-        Text(title, style: WorkText.card.copyWith(color: WorkstationStyle.ink)),
-        if (location != null)
-          Text(
-            scenic,
-            style: WorkText.body.copyWith(color: WorkstationStyle.muted),
-          ),
+        if (visible)
+          BoundStations(
+            bridge: bridge,
+            profileId: id,
+            fallbackTitle: location,
+            scenic: scenic,
+          )
+        else
+          Text(title, style: WorkText.card),
       ],
     );
     final active = current && bridge.canSend;

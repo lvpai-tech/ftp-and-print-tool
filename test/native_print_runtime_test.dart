@@ -270,6 +270,9 @@ class TestPrintServer {
     if (path == '/me') {
       expect(request.headers.value('Authorization'), 'Bearer staff-token');
       data = {'scenicId': '1', 'scenicName': '测试景区', 'scenicCode': 'test'};
+    } else if (path == '/binding') {
+      expect(request.headers.value('Authorization'), 'Bearer staff-token');
+      data = {'id': '1', 'location': '东厅', 'stations': []};
     } else if (path == '/jobs') {
       final filter = request.uri.queryParameters['printStatus'];
       final list = [
@@ -1582,6 +1585,14 @@ void main() {
       {'printer': 'A', 'location': 'A 取片', 'sheets': 1},
     ]);
     expect(await store.locations('2', 1), isNull);
+  });
+
+  test('绑定清单仅使用本机获准的设备凭据，不切换档案', () async {
+    await start();
+    final result = await runtime.call('getPointBinding', [profile]);
+    expect(result['location'], '东厅');
+    await expectLater(runtime.call('getPointBinding', ['other']), throwsStateError);
+    expect(snapshot['config']['activeScenicProfileId'], profile);
   });
 
   test('Dart 首次开通授权保存系统打印配置且不落盘凭据', () async {

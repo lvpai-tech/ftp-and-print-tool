@@ -24,6 +24,7 @@ import '../workstation_time.dart';
 import 'android_upload_panel.dart';
 import 'app_dialogs.dart';
 import 'auto_upload_panel.dart';
+import 'point_binding.dart';
 import 'cos_upload_dialog.dart';
 import 'design.dart';
 import 'update_button.dart';
@@ -899,6 +900,16 @@ class _TransferPageState extends State<TransferPage>
                           key: ValueKey(station.profile.stationId),
                           station: station,
                           allowDrop: widget.visible,
+                          pointBinding: widget.visible
+                              ? UploadPoint(
+                                  api: StationPhotoBatches(
+                                    _batchClient,
+                                    station.profile,
+                                    station.personnelToken,
+                                  ),
+                                  name: station.name,
+                                )
+                              : null,
                           batchTimeline: _batchTimeline(station),
                         ),
                 ),
