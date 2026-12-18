@@ -114,6 +114,12 @@ extension _PrintExecution on NativePrintRuntime {
     if (issue == null) return null;
     final faults = flags.where(NativePrintDevices.jobFaults.containsKey);
     for (final fault in faults) {
+      // CUPS may stop the queue or hold the job during paper handling.
+      // Never release it ourselves. Wait for the driver to resume.
+      if (Platform.isMacOS &&
+          (fault == 'Paused' || fault == 'RejectingJobs')) {
+        continue;
+      }
       if (fault == 'DoorOpen' && issue == 'PaperJam') continue;
       if (!const {
         'PaperJam', 'PaperOut', 'Offline', 'Error', 'UserIntervention',
@@ -457,10 +463,12 @@ extension _PrintExecution on NativePrintRuntime {
     _emit();
     try {
       _assertStorage(list);
-      if (_uncertain(printer)) throw StateError('默认打印机有出纸待核对，请先处理其中断工单');
       final ready = await _ready(
         config,
         printer,
+        // Old records protect their own order. Other orders may proceed
+        // once the system queue no longer has any active work.
+        idle: _uncertain(printer),
         ignorePaper: ignore,
         confirm: !ignore,
       );
@@ -968,7 +976,7 @@ extension _PrintExecution on NativePrintRuntime {
           .toList();
       if (jobs.length != 1) return jobs.isEmpty ? 'UNAVAILABLE' : 'ACTIVE';
       final flags = NativePrintDevices.flags(jobs.single['status']);
-      if (flags.any(const {'Deleted', 'Unconfirmed'}.contains)) {
+      if (flags.any(const {'Deleted', 'Unconfirmed', 'Aborted'}.contains)) {
         return 'UNAVAILABLE';
       }
       if (flags.contains('Transferred')) {
@@ -1244,9 +1252,12 @@ extension _PrintExecution on NativePrintRuntime {
               await _cancelSubmittedSheet(config, printer, name, spool);
               rethrow;
             }
-            try {
-              await devices.cancel(printer, name, spool);
-            } catch (_) {}
+            // Observation failure does not revoke a job accepted by cupsd.
+            if (!Platform.isMacOS) {
+              try {
+                await devices.cancel(printer, name, spool);
+              } catch (_) {}
+            }
             throw StateError('$error。请核对纸面和系统队列');
           }
           if (outcome == _SheetOutcome.retry) {
@@ -1406,9 +1417,24 @@ extension _PrintExecution on NativePrintRuntime {
       );
       final flags = NativePrintDevices.flags(status['printerStatus']);
       final combined = {...flags};
-      var terminal = !mac || jobs.length == 1;
+      final cupsJob = mac && spool != null;
+      final missingAfterPaper = cupsJob &&
+          all.isEmpty &&
+          _paperIssue(flags, paperIssue, ignorePaper) != null;
+      var terminal = !mac || jobs.length == 1 || missingAfterPaper;
       for (final job in jobs) {
         final flags = NativePrintDevices.flags(job['status']);
+        // Terminal IPP history can outlive the fault. A handoff does
+        // not certify physical output. Never retry these sheets.
+        if (cupsJob) {
+          combined.addAll(flags.intersection({'PaperJam', 'PaperOut'}));
+          final paper = _paperIssue(combined, paperIssue, ignorePaper);
+          final ended = flags.any(const {'Deleted', 'Aborted'}.contains);
+          if (ended ? paper == 'PaperJam'
+              : paper != null && flags.contains('Unconfirmed')) {
+            continue;
+          }
+        }
         // A disappearing Windows job normally means it was handed off.
         // Only retry an explicitly deleted, unprinted job after a jam.
         outputPossible |= flags.contains('Printing') ||
@@ -1455,18 +1481,25 @@ extension _PrintExecution on NativePrintRuntime {
       if (faults.isNotEmpty && issue == null) {
         throw StateError('已送打印机后出现异常：$printer（${faults.toSet().join('、')}）');
       }
-      if (faults.isEmpty &&
+      var ready = faults.isEmpty &&
           terminal &&
           !flags.any(NativePrintDevices.busy.contains) &&
-          flags.any(const {'Normal', 'Ready', 'Idle'}.contains) &&
-          (issue != 'PaperJam' || NativePrintDevices.describe(status)['status'] == 'ready')) {
+          flags.any(const {'Normal', 'Ready', 'Idle'}.contains);
+      if (ready && (issue == 'PaperJam' || (mac && issue != null))) {
+        // Get-Job-Attributes only describes this sheet. Check all active
+        // jobs throughout the stable window, excluding terminal history.
+        final queue = mac ? await devices.probe(config, printer) : status;
+        selected?.checkCancellation();
+        ready = NativePrintDevices.describe(queue)['status'] == 'ready';
+      }
+      if (ready) {
         stableSince ??= clock.elapsedMilliseconds;
         if (clock.elapsedMilliseconds - stableSince >= settle) {
           if (retry && !outputPossible) return _SheetOutcome.retry;
-          if (issue == 'PaperJam' && !verified) {
+          if ((issue == 'PaperJam' || (mac && issue != null)) && !verified) {
             final current = _printing[printer]!;
             final sheet = (current['completedSheets'] as int) + 1;
-            _log('工单 #${current['id']} 第 $sheet 张卡纸后出纸未确认，继续后续照片', 'warn');
+            _log('工单 #${current['id']} 第 $sheet 张${NativePrintDevices.faults[issue]}后出纸未确认，继续后续照片', 'warn');
           }
           return verified ? _SheetOutcome.verified : _SheetOutcome.transferred;
         }

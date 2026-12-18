@@ -95,7 +95,12 @@ class TestPrinter extends NativePrintDevices {
     return {
       'printer': printer,
       'printerStatus': states[printer] ?? 'Normal',
-      'jobs': [?jobs[printer]],
+      'jobs': [
+        // Get-Jobs excludes terminal history, Get-Job-Attributes retains it.
+        if (id != null ||
+            !const {'Unconfirmed', 'Aborted, Error'}.contains(jobs[printer]?['status']))
+          ?jobs[printer],
+      ],
     };
   }
 
@@ -146,6 +151,7 @@ class TestPrintServer {
   Object? confirmedCounts;
   bool distinctPhotos = false;
   bool includeCover = false;
+  int photoCount = 2;
   bool useCosDownloads = false;
   int cosStatus = HttpStatus.ok;
   void Function()? onSecondDownload;
@@ -163,7 +169,7 @@ class TestPrintServer {
     'attempt': attempts[id],
     'status': status[id],
     'completedSheets': completed[id] ?? 0,
-    'totalSheets': id == '1' ? (includeCover ? 3 : 2) : 1,
+    'totalSheets': id == '1' ? photoCount + (includeCover ? 1 : 0) : 1,
     'createdAt': '2026-11-27T02:00:00Z',
     'cardTail': 'ABC001',
     'items': [
@@ -175,7 +181,7 @@ class TestPrintServer {
         },
       {
         'kind': 'ORIGINAL',
-        'copies': id == '1' && !distinctPhotos ? 2 : 1,
+        'copies': id == '1' && !distinctPhotos ? photoCount : 1,
         'fileUrl':
             '/print-agents/jobs/$id/${preview ? 'preview-files' : 'files'}/PHOTO/$id',
       },
@@ -1211,6 +1217,56 @@ void main() {
     expect(state()['recoveryJobs'], isEmpty);
   }, skip: !Platform.isWindows);
 
+  for (final history in [null, 'Unconfirmed', 'Deleted', 'Aborted, Error']) {
+    test('macOS 卡纸暂停后原作业 $history，稳定五秒只送下一张', () async {
+      await savePrintJson(config, {
+        ...jsonDecode(await config.readAsString()) as PrintJson,
+        'printerWatchMaxMs': 9000,
+        'printerPollMs': 20,
+      });
+      backend.includeCover = true;
+      await start();
+      await runtime.call('refreshJobs', []);
+      final stable = Stopwatch();
+      device.firstObservation = () async {
+        device.states['A'] = 'PaperJam, Offline, Error, DoorOpen, Paused';
+        device.jobs['A']!['status'] = 'Paused';
+        device.firstObservation = () async {
+          expect(state()['activePrintJob']['printStage'], 'WAITING_JAM');
+          device.states['A'] = 'Idle';
+          if (history == null) {
+            device.jobs.remove('A');
+          } else {
+            device.jobs['A']!['status'] = history;
+          }
+          stable.start();
+        };
+      };
+      await runtime.call('printJobs', [
+        ['1'],
+      ]);
+      expect(stable.elapsedMilliseconds, greaterThanOrEqualTo(5000));
+      expect(device.submittedKinds, ['COVER', 'ORIGINAL', 'ORIGINAL']);
+      expect(device.cancelled, isEmpty);
+      expect(backend.reported.single['completedSheets'], 3);
+    }, skip: !Platform.isMacOS);
+  }
+
+  test('macOS 缺纸等待超时保留原作业', () async {
+    await start();
+    await runtime.call('refreshJobs', []);
+    device.firstObservation = () async {
+      device.states['A'] = 'PaperOut, Paused';
+      device.jobs['A']!['status'] = 'Blocked';
+    };
+    await expectLater(runtime.call('printJobs', [
+      ['1'],
+    ]), throwsStateError);
+    expect(device.cancelled, isEmpty);
+    expect(device.submitted, ['A']);
+    expect(state()['recoveryJobs'], hasLength(1));
+  }, skip: !Platform.isMacOS);
+
   test('缺纸等待时可取消本单，不再发送下一张', () async {
     await start();
     await runtime.call('refreshJobs', []);
@@ -1553,7 +1609,7 @@ void main() {
     expect(state()['recoveryJobs'], isEmpty);
   });
 
-  Future<void> prepareInterruptedOrder() async {
+  Future<void> prepareInterruptedOrder({int stopAt = 1}) async {
     final raw = jsonDecode(await config.readAsString()) as PrintJson;
     (raw['photoPrinters'] as List).removeLast();
     await savePrintJson(config, raw);
@@ -1561,7 +1617,7 @@ void main() {
     backend.status['3'] = 'PRINTED';
     await start();
     await runtime.call('refreshJobs', []);
-    device.stopAtSubmission = 1;
+    device.stopAtSubmission = stopAt;
     await expectLater(runtime.call('printJobs', [
       ['1'],
     ]), throwsStateError);
@@ -1572,8 +1628,27 @@ void main() {
     await waitFor(() => state()['printBusy'] == false);
   }
 
-  test('重启后原队列正常五秒，只续打未送部分，再领新单', () async {
+  test('历史待核对仅在队列仍忙时拦住其他新单', () async {
     await prepareInterruptedOrder();
+    Future<void> printNew() async {
+      await runtime.call('printJobs', [
+        ['2'],
+      ]);
+    }
+
+    await expectLater(printNew(), throwsStateError);
+    expect(device.submitted, ['A']);
+    device.jobs.clear();
+    await waitFor(() => state()['printBusy'] == false);
+    await printNew();
+    expect(backend.reported.single['id'], '2');
+    expect(state()['recoveryJobs'], hasLength(1));
+  });
+
+  test('重启后原队列正常五秒，20 张已送 6 张只续 14 张，再领新单', () async {
+    backend.photoCount = 19;
+    await prepareInterruptedOrder(stopAt: 6);
+    expect(device.submitted, hasLength(6));
     device.jobs.clear();
     final elapsed = Stopwatch()..start();
     await runtime.call('autoPrint', [true]);
@@ -1588,8 +1663,8 @@ void main() {
     await runtime.call('autoPrint', [false]);
     await waitFor(() => state()['printBusy'] == false);
     expect(backend.reported.map((r) => r['id']), ['1', '2']);
-    expect(backend.reported.first['completedSheets'], 3);
-    expect(device.submittedKinds, ['COVER', 'ORIGINAL', 'ORIGINAL', 'ORIGINAL']);
+    expect(backend.reported.first['completedSheets'], 20);
+    expect(device.submittedKinds.skip(6), List.filled(14 + 1, 'ORIGINAL'));
     expect(backend.calls.where((p) => p == '/jobs/1/recover'), hasLength(1));
     expect(state()['recoveryJobs'], isEmpty);
   });

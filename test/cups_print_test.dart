@@ -18,6 +18,9 @@ void main() {
         .writeAsString('%PDF-fixture');
     final requests = <(String, Uint8List)>[];
     int? rejected;
+    var jobState = 9;
+    var jobReason = 'none';
+    var jobCode = 0;
     var printerState = 3;
     var reasons = 'none';
     var accepting = true;
@@ -77,10 +80,10 @@ void main() {
         ]),
         2 => _reply(0, 2, 0x21, 'job-id', [0, 0, 0, 47]),
         10 => _replyAttributes(0, 1, []),
-        9 => _replyAttributes(0, 2, [
+        9 => _replyAttributes(jobCode, 2, [
           (0x21, 'job-id', [0, 0, 0, 47]),
-          (0x23, 'job-state', [0, 0, 0, 9]),
-          (0x44, 'job-state-reasons', utf8.encode('none')),
+          (0x23, 'job-state', [0, 0, 0, jobState]),
+          (0x44, 'job-state-reasons', utf8.encode(jobReason)),
           if (reportJobResolution)
             (0x32, 'printer-resolution', [0, 0, 2, 208, 0, 0, 1, 104, 3]),
         ]),
@@ -216,7 +219,31 @@ void main() {
     ]) {
       expect(photoJob, contains(option));
     }
+    for (final (state, reason, expected) in [
+      (3, 'none', 'Pending'),
+      (4, 'job-hold-until-specified', 'Paused'),
+      (5, 'none', 'Processing'),
+      (6, 'printer-stopped', 'Blocked'),
+      (7, 'job-canceled-by-user', 'Deleted'),
+      (8, 'aborted-by-system', 'Aborted, Error'),
+      (9, 'queued-in-device', 'Unconfirmed'),
+      (9, 'job-completed-successfully', 'Complete'),
+      (9, 'job-completed-with-errors', 'Aborted, Error'),
+    ]) {
+      jobState = state;
+      jobReason = reason;
+      final jobs = (await cups.probe('cards', 47))['jobs'] as List;
+      expect(jobs.single['status'], expected);
+    }
+    await expectLater(cups.probe('cards', 48), throwsStateError);
+    for (jobCode in [0x406, 0x407]) {
+      expect((await cups.probe('cards', 47))['jobs'], isEmpty);
+    }
     for (final (state, reason, accepts, flags) in [
+      (5, 'media-jam-error', true, 'PaperJam'),
+      (4, 'media-empty-warning', true, 'PaperOut, Printing'),
+      (5, 'media-needed', true, 'PaperOut'),
+      (5, 'cover-open-error', true, 'DoorOpen'),
       (3, 'offline-error', true, 'Offline'),
       (5, 'paused', true, 'Paused'),
       (3, 'none', false, 'RejectingJobs'),

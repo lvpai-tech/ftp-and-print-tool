@@ -54,6 +54,7 @@ class NativePrintDevices {
     ...faults,
     'Blocked': '被阻塞',
     'Deleting': '已被取消',
+    'Aborted': '异常终止',
     'Deleted': '已被取消',
     'Unconfirmed': '已转交设备，无法确认出纸',
   };

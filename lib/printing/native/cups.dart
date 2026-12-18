@@ -299,9 +299,16 @@ class PrintCups {
     ]);
     final (deviceCode, deviceGroups) = replies[0];
     final (jobCode, jobGroups) = replies[1];
-    if (deviceCode >= 0x100 ||
-        (jobCode >= 0x100 && !(id != null && jobCode == 0x406))) {
+    // Get-Job-Attributes may report not-found or gone after history expiry.
+    final missing = id != null && (jobCode == 0x406 || jobCode == 0x407);
+    if (deviceCode >= 0x100 || (jobCode >= 0x100 && !missing)) {
       throw StateError('无法读取 CUPS 打印机或作业状态');
+    }
+    if (id != null && !missing) {
+      final jobs = jobGroups.where((group) => group.$1 == 2);
+      if (jobs.length != 1 || jobs.single.$2['job-id']?.firstOrNull != id) {
+        throw StateError('CUPS 未返回匹配的作业状态');
+      }
     }
     final device = deviceGroups.where((group) => group.$1 == 4).firstOrNull?.$2;
     final state = device?['printer-state']?.firstOrNull;
@@ -327,7 +334,7 @@ class PrintCups {
       if (device?['device-uri']?.firstOrNull case final String port)
         'portType': port,
       'jobs': [
-        if (jobCode != 0x406)
+        if (!missing)
           for (final (tag, attrs) in jobGroups)
             if (tag == 2) _job(attrs, flags),
       ],
@@ -357,6 +364,7 @@ class PrintCups {
     }
     if (state == 7) flags.add('Deleted');
     if (state == 8 || reasons.contains('job-completed-with-errors')) {
+      if (state == 8 || state == 9) flags.add('Aborted');
       flags.add('Error');
     }
     if (state == 9 &&
