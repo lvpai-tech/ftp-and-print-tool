@@ -1507,6 +1507,8 @@ void main() {
     await tester.tap(find.widgetWithText(TextButton, '已打印'));
     await tester.pump();
     expect(bridge.arguments['queryJobs']?.first['printStatus'], 'PRINTED');
+    await bridge.run('autoPrint', [true]);
+    expect(bridge.arguments['autoPrint'], [true]);
     expect(bridge.working, isTrue);
   });
 
@@ -1770,7 +1772,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final bridge = ControlledBridge();
+    final bridge = LocationSwitchBridge();
     addTearDown(bridge.dispose);
     final job = {...bridge.jobs.single, 'status': 'PRINTING'};
     bridge.snapshot['state'] = {
@@ -1816,6 +1818,27 @@ void main() {
     expect(find.text('2 / 9 张'), findsOneWidget);
     expect(find.text('打印中'), findsNothing);
 
+    Future<void> tapDuringPrint(Finder target) async {
+      await tester.tap(target);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    await tapDuringPrint(find.byType(Switch));
+    expect(bridge.arguments['autoPrint'], [false]);
+    expect(find.text('当前单结束后停止'), findsNothing);
+    await tapDuringPrint(find.byTooltip('选择工单 #9007199254740993'));
+    await tapDuringPrint(find.text('标记未打印'));
+    expect(bridge.calls, isNot(contains('markWaitingJob')));
+    await tapDuringPrint(find.text('确认标记未打印'));
+    expect(bridge.arguments['markWaitingJob'], ['9007199254740993', 1, false]);
+    await tapDuringPrint(find.byType(Switch));
+    await tapDuringPrint(find.text('开启自动打印').last);
+    expect(bridge.arguments['autoPrint'], [true]);
+    expect(find.byTooltip('自动打印已开启'), findsOneWidget);
+    expect(find.text('等待补纸'), findsOneWidget);
+    expect(find.text('2 / 9 张'), findsOneWidget);
+
     job['printStage'] = 'WAITING_JAM';
     bridge.snapshot['state']['printerStates'] = <Json>[
       {'printer': 'A', 'status': 'fault', 'reason': '卡纸', 'reasonCode': 'PaperJam'},
@@ -1823,6 +1846,10 @@ void main() {
     bridge.notifyListeners();
     await tester.pump();
     expect(find.text('等待清除卡纸'), findsOneWidget);
+    expect(find.text('标记未打印前请先关闭自动打印'), findsOneWidget);
+    await tapDuringPrint(find.text('标记已打印'));
+    await tapDuringPrint(find.text('确认标记已打印'));
+    expect(bridge.arguments['markWaitingJob'], ['9007199254740993', 1, true]);
     expect(find.text('打印队列 · 卡纸'), findsOneWidget);
     expect(find.text('清除卡纸后队列正常 5 秒自动续打'), findsOneWidget);
     expect(find.text('2 / 9 张'), findsOneWidget);

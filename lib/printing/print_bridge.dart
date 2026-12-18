@@ -61,6 +61,8 @@ class PrintBridge extends ChangeNotifier {
       !working || snapshot['state']?['manualPrintBusy'] == true;
   bool get backgroundPrinting =>
       snapshot['state']?['backgroundPrintBusy'] == true;
+  bool get canStartAutoPrint =>
+      !working || snapshot['state']?['manualPrintBusy'] == true || backgroundPrinting;
   bool get queryBusy =>
       working || showPrinting && !readOnly && !backgroundPrinting;
   Iterable<Json> get printerStates =>
@@ -305,10 +307,10 @@ class PrintBridge extends ChangeNotifier {
 
   Future<dynamic> run(String method, [List<dynamic> args = const []]) async {
     if (method == 'cancelPrintJob' ||
+        method == 'markWaitingJob' ||
         method == 'queryJobs' && printing && canSwitchQueueTab ||
-        backgroundPrinting &&
-            (NativePrintRuntime.queryCommands.contains(method) ||
-                method == 'autoPrint')) {
+        printing && method == 'autoPrint' && canStartAutoPrint ||
+        backgroundPrinting && NativePrintRuntime.queryCommands.contains(method)) {
       return call(method, args);
     }
     final browse = readOnly && NativePrintRuntime.viewCommands.contains(method);

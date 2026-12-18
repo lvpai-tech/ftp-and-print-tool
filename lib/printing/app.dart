@@ -758,9 +758,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
 
   Widget _autoPrintControl() {
     final enabled = bridge.state['autoPrint'] == true;
-    final canToggle =
-        bridge.configured &&
-        (!bridge.busy || enabled || bridge.backgroundPrinting);
+    final canToggle = bridge.configured && (enabled || bridge.canStartAutoPrint);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -814,11 +812,6 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             ),
           ),
         ),
-        if (bridge.showPrinting && !enabled && !bridge.backgroundPrinting)
-          TextButton(
-            onPressed: () => perform('autoPrint', [false]),
-            child: const Text('当前单结束后停止'),
-          ),
       ],
     );
   }
@@ -896,10 +889,15 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         ? <String>{}
         : {
             for (final job in jobs)
-              if (_JobAction.values.any((action) => action.supports(job)))
+              if (job['markPending'] != true &&
+                  _JobAction.values.any((action) => action.supports(job)))
                 '${job['id']}',
           };
-    selected.retainAll(ids);
+    selected.retainAll({
+      ...ids,
+      for (final job in jobs)
+        if (_canMarkStoppedJob(job)) '${job['id']}',
+    });
     final jobPage = matchesFilter ? state['jobPage'] : null;
     final listError = matchesFilter ? state['listError'] as String? : null;
     final recoveryError = state['recoveryError'] as String? ?? '';
@@ -1049,7 +1047,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                             ),
                             itemBuilder: (context, index) => generating
                                 ? _generatingRow(jobs[index], table: table)
-                                : _jobRow(jobs[index], table: table),
+                                : _jobRow(jobs[index], table: table, batchIds: ids),
                           ),
                   ),
                   const Divider(height: 1, color: WorkstationStyle.line),
@@ -1490,7 +1488,61 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     ),
   );
 
+  bool _canMarkStoppedJob(Json job) =>
+      bridge.canSend &&
+      job['attempt'] is int &&
+      (job['markPending'] == true ||
+          job['status'] == 'PRINTING' &&
+              const {'WAITING_PAPER', 'WAITING_JAM'}.contains(job['printStage']));
+
+  Future<void> _markWaiting(Json job, bool printed) async {
+    final id = '${job['id']}';
+    final attempt = job['attempt'];
+    final retry = job['markPending'] == true;
+    final stop = retry
+        ? '请先确认原作业已退出系统队列。'
+        : '将停止后续送打并尝试取消本单的系统作业，已送入打印机的照片仍可能出纸。';
+    final action = printed ? '标记已打印' : '标记未打印';
+    final consequence = printed
+        ? '请确认整单实物已出齐。确认后按全部出齐登记，不再续打。'
+        : '将清空整单进度并重新排队，下次会从头打印。请核对实物，避免重复。';
+    if (await confirm(
+          action,
+          '工单 #$id 已完成 ${job['completedSheets']} / ${job['totalSheets']} 张。'
+          '$stop\n$consequence',
+          '确认$action',
+        ) &&
+        mounted) {
+      await perform(retry ? 'retryWaitingMark' : 'markWaitingJob', [id, attempt, printed]);
+    }
+  }
+
   Widget _batchToolbar(List<Json> jobs, {Widget? selectAll}) {
+    if (jobs.length == 1 && _canMarkStoppedJob(jobs.single)) {
+      final job = jobs.single;
+      final auto = bridge.state['autoPrint'] == true;
+      final busy = job['markPending'] == true && bridge.busy;
+      return Wrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text('工单 #${job['id']}'),
+          OutlinedButton(
+            onPressed: busy ? null : () => _markWaiting(job, true),
+            child: const Text('标记已打印'),
+          ),
+          OutlinedButton(
+            onPressed: auto || busy ? null : () => _markWaiting(job, false),
+            child: const Text('标记未打印'),
+          ),
+          if (auto) const Text('标记未打印前请先关闭自动打印'),
+          TextButton(
+            onPressed: () => setState(selected.clear),
+            child: const Text('取消选择'),
+          ),
+        ],
+      );
+    }
     final eligible = jobs.where(_JobAction.confirm.supports).toList();
     final actions = _JobAction.values.where(
       (action) => action == _JobAction.confirm
@@ -1736,7 +1788,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     message: '选择本页任务',
     child: Checkbox(
       tristate: true,
-      value: selected.isEmpty
+      value: selected.isEmpty || !ids.containsAll(selected)
           ? false
           : selected.length == ids.length
           ? true
@@ -1744,10 +1796,12 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       onChanged: bridge.queueBusy || ids.isEmpty
           ? null
           : (_) => setState(() {
-              if (selected.length == ids.length) {
+              if (selected.containsAll(ids)) {
                 selected.clear();
               } else {
-                selected.addAll(ids);
+                selected
+                  ..clear()
+                  ..addAll(ids);
               }
             }),
     ),
@@ -1977,7 +2031,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     );
   }
 
-  Widget _jobRow(Json job, {required bool table}) {
+  Widget _jobRow(Json job, {required bool table, required Set<String> batchIds}) {
     final id = '${job['id']}';
     final tail = '${job['cardTail'] ?? ''}'.trim();
     final phone = '${job['phone'] ?? ''}'.trim();
@@ -2015,11 +2069,14 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             child: Checkbox(
               value: isSelected,
               onChanged:
-                  bridge.queueBusy ||
-                      !_JobAction.values.any((action) => action.supports(job))
+                  !_canMarkStoppedJob(job) &&
+                      (bridge.queueBusy || !batchIds.contains(id))
                   ? null
                   : (checked) => setState(() {
                       if (checked == true) {
+                        if (_canMarkStoppedJob(job) || !batchIds.containsAll(selected)) {
+                          selected.clear();
+                        }
                         selected.add(id);
                       } else {
                         selected.remove(id);

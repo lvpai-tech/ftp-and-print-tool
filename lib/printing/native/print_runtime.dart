@@ -62,7 +62,8 @@ class NativePrintRuntime {
   final _reservedPrinters = <String>{};
   final _autoRecovering = <String>{};
   final _printing = <String, PrintJson>{};
-  final _selectedPrints = <String, _SelectedPrintRun>{};
+  final _runs = <String, _PrintRun>{};
+  bool get _backgroundPrinting => _runs.values.any((run) => run.background);
   final _printerErrors = <String, ({String message, bool device})>{};
   final _printerStates = <String, PrintJson>{};
   final _probing = <String, Future<PrintJson>>{};
@@ -101,6 +102,7 @@ class NativePrintRuntime {
     'continueJobs',
     'recoverPrintJob',
     'confirmInterrupted',
+    'retryWaitingMark',
     'trialPrintItem',
     'markUnprinted',
     'confirmPrinted',
@@ -274,7 +276,7 @@ class NativePrintRuntime {
         'printBusy': _busy,
         'pollingForJobs': _pollingForJobs,
         'manualPrintBusy': _manual,
-        'backgroundPrintBusy': _selectedPrints.isNotEmpty,
+        'backgroundPrintBusy': _backgroundPrinting,
         'autoPrint': _auto,
         'listBusy': _listing,
         'quietListing': _listing && _hasListResult,
@@ -335,13 +337,14 @@ class NativePrintRuntime {
     }
     final stopping = method == 'autoPrint' && args.firstOrNull == false;
     final backgroundControl =
-        _selectedPrints.isNotEmpty &&
-        (queryCommands.contains(method) || method == 'autoPrint');
+        _backgroundPrinting && queryCommands.contains(method) ||
+        method == 'autoPrint' && _busy && (!_mutating || _manual);
     // 切换标签只更新列表，_refresh 用查询版本丢弃过期响应。
     final browsing = method == 'queryJobs' && _busy && (!_mutating || _manual);
     final mutation =
         _mutations.contains(method) && !stopping && !backgroundControl;
-    if (_draining && (mutation || method == 'autoPrint' && !stopping)) {
+    if (_draining &&
+        (mutation || method == 'markWaitingJob' || method == 'autoPrint' && !stopping)) {
       throw StateError('工作台正在退出，已停止接受新任务');
     }
     final recovery =
@@ -557,6 +560,12 @@ class NativePrintRuntime {
         return _startSelectedPrintJob(first as List, args.elementAtOrNull(1));
       case 'cancelPrintJob':
         _cancelSelectedPrintJob(printId(first));
+        return snapshot();
+      case 'markWaitingJob':
+        await _markWaitingJob(printId(first), args[1] as int, args[2] as bool);
+        return snapshot();
+      case 'retryWaitingMark':
+        await _retryWaitingMark(printId(first), args[1] as int, args[2] as bool);
         return snapshot();
       case 'confirmInterrupted':
         await _confirmInterrupted(first as Map);

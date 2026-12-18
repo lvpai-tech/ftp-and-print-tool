@@ -51,6 +51,7 @@ class TestPrinter extends NativePrintDevices {
   final states = <String, String>{};
   Object? probeError;
   final queues = ['A', 'B'];
+  bool clearOnCancel = false;
   Future<void> Function()? firstObservation;
   int? stopAtSubmission;
 
@@ -133,6 +134,7 @@ class TestPrinter extends NativePrintDevices {
   @override
   Future<void> cancel(String printer, String document, int? id) async {
     cancelled.add((printer, document, id));
+    if (clearOnCancel) jobs.remove(printer);
   }
 }
 
@@ -293,8 +295,8 @@ class TestPrintServer {
       final body =
           jsonDecode(await utf8.decoder.bind(request).join()) as PrintJson;
       expect(body['ids'], [1]);
-      expect(body['attempts'], {'1': 2});
-      expect(body['statuses'], {'1': 'PRINTED'});
+      expect(body['attempts'], {'1': attempts['1']});
+      expect(body['statuses'], {'1': status['1']});
       status['1'] = 'QUEUED';
       data = [job('1')];
     } else if (path == '/jobs/confirm-printed') {
@@ -1267,6 +1269,45 @@ void main() {
     expect(state()['recoveryJobs'], hasLength(1));
   }, skip: !Platform.isMacOS);
 
+  for (final printed in [true, false, null]) {
+    test('自动单缺纸时人工标记 $printed，原作业未退出时保留核对记录', () async {
+      await savePrintJson(config, {
+        ...jsonDecode(await config.readAsString()) as PrintJson,
+        'printerWatchMaxMs': 5000,
+      });
+      device.states['B'] = 'Offline';
+      device.clearOnCancel = printed != null;
+      device.firstObservation = () async {
+        device.jobs['A']!['status'] = 'PaperOut';
+      };
+      await start();
+      await runtime.call('autoPrint', [true]);
+      await waitFor(() => state()['activePrintJob']?['printStage'] == 'WAITING_PAPER');
+      await expectLater(runtime.call('markWaitingJob', ['1', 1, false]), throwsStateError);
+      await runtime.call('autoPrint', [false]);
+      await expectLater(runtime.call('markWaitingJob', ['1', 2, true]), throwsStateError);
+      expect(device.cancelled, isEmpty);
+      final mark = runtime.call('markWaitingJob', ['1', 1, printed ?? false]);
+      if (printed == null) {
+        await expectLater(mark, throwsStateError);
+        await waitFor(() => state()['printBusy'] == false);
+        expect(state()['recoveryJobs'], hasLength(1));
+        expect(backend.reported, isEmpty);
+        expect(backend.calls, isNot(contains('/jobs/requeue')));
+        expect(state()['recoveryJobs'].single['markPending'], isTrue);
+        device.jobs.clear();
+        await runtime.call('retryWaitingMark', ['1', 1, false]);
+        expect(backend.status['1'], 'QUEUED');
+      } else {
+        await mark;
+        expect(backend.status['1'], printed ? 'PRINTED' : 'QUEUED');
+        expect(backend.reported.single['completedSheets'], printed ? 2 : 0);
+      }
+      expect(device.submitted, ['A']);
+      expect(device.cancelled, hasLength(1));
+    });
+  }
+
   test('缺纸等待时可取消本单，不再发送下一张', () async {
     await start();
     await runtime.call('refreshJobs', []);
@@ -1433,6 +1474,28 @@ void main() {
       device.blocking['A']!.complete();
       await printing;
     }
+  });
+
+  test('关闭自动打印只完成在途单，重新开启时空闲设备可接单', () async {
+    await start();
+    final a = device.blocking['A'] = Completer<void>();
+    final b = device.blocking['B'] = Completer<void>();
+    await runtime.call('autoPrint', [true]);
+    await waitFor(() => device.submitted.toSet().length == 2);
+    await runtime.call('autoPrint', [false]);
+    b.complete();
+    await waitFor(() => !(state()['occupiedPrinters'] as List).contains('B'));
+    expect(backend.reported, hasLength(1));
+    expect(state()['autoPrint'], isFalse);
+    expect(state()['printBusy'], isTrue);
+    await runtime.call('autoPrint', [true]);
+    await waitFor(() => backend.reported.length == 2);
+    expect(state()['autoPrint'], isTrue);
+    await runtime.call('autoPrint', [false]);
+    a.complete();
+    await waitFor(() => state()['printBusy'] == false);
+    expect(backend.reported.map((row) => row['id']), unorderedEquals(['1', '2', '3']));
+    expect(device.submitted, hasLength(4));
   });
 
   test('双设备同时工作，已报告进度和本机取片位置可读', () async {
