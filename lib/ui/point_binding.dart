@@ -192,14 +192,12 @@ class BoundStations extends StatefulWidget {
     this.queue = false,
     this.compact = false,
     this.fallbackTitle,
-    this.scenic,
   });
   final PrintBridge bridge;
   final String profileId;
   final bool queue;
   final bool compact;
   final String? fallbackTitle;
-  final String? scenic;
   @override
   State<BoundStations> createState() => _BoundStationsState();
 }
@@ -236,16 +234,11 @@ class _BoundStationsState extends State<BoundStations> {
     spacing: 4,
     children: [
       Text(title, style: WorkText.card),
-      if (widget.scenic case final scenic?)
-        Text(
-          scenic,
-          style: WorkText.body.copyWith(color: WorkstationStyle.muted),
-        ),
       ?bindings,
     ],
   );
 
-  Future<void> _queueDetails() async {
+  Future<void> _refreshAndShowDetails() async {
     final request = _load();
     setState(() {
       _point = request;
@@ -313,72 +306,44 @@ class _BoundStationsState extends State<BoundStations> {
       }
       final point = snapshot.requireData;
       final stations = point.stations;
-      if (widget.queue) {
-        final details = TextButton(
-          onPressed: snapshot.connectionState == ConnectionState.done
-              ? _queueDetails
-              : null,
-          style: TextButton.styleFrom(
-            foregroundColor: WorkstationStyle.brandText,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            minimumSize: const Size(0, 36),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            spacing: 4,
-            children: [
-              Text('绑定机位（${stations.length}）'),
-              const WorkGlyph(WorkIcon.chevR, size: 14),
-            ],
-          ),
-        );
-        if (widget.compact) return details;
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: _line([
-            const WorkGlyph(
-              WorkIcon.printer,
-              size: 20,
-              color: WorkstationStyle.accent,
-            ),
-            Text('本机打印点　${point.title}', style: WorkText.card),
-            const SizedBox(
-              height: 16,
-              child: VerticalDivider(width: 1, color: WorkstationStyle.line),
-            ),
-            details,
-          ]),
-        );
-      }
-      final bindings = _line([
-        const WorkGlyph(
-          WorkIcon.camera,
-          size: 17,
-          color: WorkstationStyle.muted,
+      final details = TextButton(
+        onPressed: snapshot.connectionState == ConnectionState.done
+            ? _refreshAndShowDetails
+            : null,
+        style: TextButton.styleFrom(
+          foregroundColor: WorkstationStyle.brandText,
+          padding: widget.queue
+              ? const EdgeInsets.symmetric(horizontal: 8)
+              : EdgeInsets.zero,
+          minimumSize: const Size(0, 36),
         ),
-        Text(stations.isEmpty ? '暂未绑定上传机位' : '绑定机位（${stations.length}）'),
-        for (final station in stations.take(3))
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: WorkstationStyle.bg,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Text(station.code),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 4,
+          children: [
+            Text('绑定机位（${stations.length}）'),
+            const WorkGlyph(WorkIcon.chevR, size: 14),
+          ],
+        ),
+      );
+      if (!widget.queue) return _identity(point.title, details);
+      if (widget.compact) return details;
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: _line([
+          const WorkGlyph(
+            WorkIcon.printer,
+            size: 20,
+            color: WorkstationStyle.accent,
           ),
-        if (stations.length > 3)
-          TextButton(
-            onPressed: () => _details(point),
-            child: Text('+${stations.length - 3}'),
+          Text('本机打印点　${point.title}', style: WorkText.card),
+          const SizedBox(
+            height: 16,
+            child: VerticalDivider(width: 1, color: WorkstationStyle.line),
           ),
-        if (stations.isNotEmpty)
-          TextButton(
-            onPressed: () => _details(point),
-            child: const Text('查看详情'),
-          ),
-        _refresh(_reload),
-      ]);
-      return _identity(point.title, bindings);
+          details,
+        ]),
+      );
     },
   );
 }

@@ -245,12 +245,7 @@ class PrintLocationsPage extends StatelessWidget {
       spacing: 4,
       children: [
         if (visible)
-          BoundStations(
-            bridge: bridge,
-            profileId: id,
-            fallbackTitle: location,
-            scenic: scenic,
-          )
+          BoundStations(bridge: bridge, profileId: id, fallbackTitle: title)
         else
           Text(title, style: WorkText.card),
       ],

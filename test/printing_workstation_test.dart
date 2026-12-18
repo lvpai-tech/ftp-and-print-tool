@@ -839,7 +839,7 @@ void main() {
     expect(find.text('打印点'), findsOneWidget);
     expect(find.text('本机已开通 2 个打印点'), findsOneWidget);
     expect(find.text('一楼取片区'), findsOneWidget);
-    expect(find.text('隔离测试景区'), findsOneWidget);
+    expect(find.text('隔离测试景区'), findsNothing);
     expect(find.text('另一景区 · NEXT'), findsOneWidget);
     expect(find.text('请在当前打印点关闭自动打印后再切换。'), findsOneWidget);
     expect(find.text('待打印'), findsNothing);

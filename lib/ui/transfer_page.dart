@@ -711,9 +711,6 @@ class _TransferPageState extends State<TransferPage>
                                 const SizedBox(height: 4),
                                 Text(
                                   [
-                                    if (station.profile.scenicName
-                                        case final String name)
-                                      name,
                                     if (_removing.contains(station))
                                       '正在移除…'
                                     else if (!const {
@@ -799,14 +796,6 @@ class _TransferPageState extends State<TransferPage>
                                           _stationLabel(station),
                                           style: WorkText.card,
                                         ),
-                                        if (station.profile.scenicName
-                                            case final String name)
-                                          Text(
-                                            name,
-                                            style: const TextStyle(
-                                              color: WorkstationStyle.muted,
-                                            ),
-                                          ),
                                         if (_removing.contains(station))
                                           const Text('正在移除…')
                                         else if (!const {

@@ -519,6 +519,20 @@ void main() {
     await showUpload(tester, session: session);
     await waitForStationUi(tester, find.text('运行中'));
     expect(find.text('A08 · 原机位'), findsOneWidget);
+    expect(
+      find.textContaining(_StationDetailsAccount.scenic.name),
+      findsNothing,
+    );
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 720);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pump();
+    expect(find.text('A08 · 原机位'), findsOneWidget);
+    expect(
+      find.textContaining(_StationDetailsAccount.scenic.name),
+      findsNothing,
+    );
 
     account.details = (
       scenic: _StationDetailsAccount.scenic,

@@ -83,7 +83,7 @@ void main() {
     expect(find.textContaining('D02 · 西厅'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
-  testWidgets('打印端展示前三个机位及详情，切换档案清除原清单', (tester) async {
+  testWidgets('打印点列表和队列只显示绑定数量，点击查看详情，切换档案清除原清单', (tester) async {
     final bridge = _Bridge();
     Future<void> show(String id) async {
       await tester.pumpWidget(
@@ -96,14 +96,17 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    var opened = false;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: BoundStations(
-            bridge: bridge,
-            profileId: '1',
-            scenic: '汉京中心（SOMA）',
-            fallbackTitle: '东厅',
+          body: InkWell(
+            onTap: () => opened = true,
+            child: BoundStations(
+              bridge: bridge,
+              profileId: '1',
+              fallbackTitle: '东厅',
+            ),
           ),
         ),
       ),
@@ -112,12 +115,20 @@ void main() {
     expect(find.text('D01 · 东厅'), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('D01 · 东厅')).dy,
-      lessThan(tester.getTopLeft(find.text('汉京中心（SOMA）')).dy),
+      lessThan(tester.getTopLeft(find.text('绑定机位（4）')).dy),
     );
-    await tester.tap(find.byTooltip('刷新绑定关系'));
+    expect(find.text('A01'), findsNothing);
+    expect(find.text('+1'), findsNothing);
+    expect(find.text('查看详情'), findsNothing);
+    expect(find.byTooltip('刷新绑定关系'), findsNothing);
+    await tester.tap(find.text('绑定机位（4）'));
     await tester.pumpAndSettle();
-    expect(find.text('A01'), findsOneWidget);
-    expect(find.text('+1'), findsOneWidget);
+    expect(opened, isFalse);
+    expect(find.textContaining('观景台4'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('D01 · 东厅'));
+    expect(opened, isTrue);
     await show('1');
     expect(find.text('本机打印点　D01 · 东厅'), findsOneWidget);
     expect(find.text('A01'), findsNothing);
