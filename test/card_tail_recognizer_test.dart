@@ -11,6 +11,25 @@ import 'package:lvpai_ftp_client/manual_batch/printed_card_regions.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  test('A08 相邻选区漏掉前缀开头时保留实际读到的完整印刷号', () {
+    const readings = ['HJZX-444', 'HJZX-444337', 'JZX-444337', 'HJZX-444337'];
+    final resolve = CardTailRecognizer.resolvePrintedMark;
+    expect(resolve(readings), 'HJZX-444337');
+    expect(resolve(['zx-012345', 'JZX-012345', 'HJZX-012345']), 'HJZX-012345');
+    expect(resolve(['HJZX-012345', 'ZX-012345']), 'HJZX-012345');
+    expect(resolve(['TEST-012345', 'TEST-012345']), 'TEST-012345');
+  });
+
+  test('不同尾号或不兼容的前缀仍冲突，不以多数票覆盖，单次读数不能归批', () {
+    final resolve = CardTailRecognizer.resolvePrintedMark;
+    const conflict = CardTailRecognizer.ambiguousPrintedMark;
+    const mark = 'HJZX-444337';
+    expect(resolve([mark, mark, 'JZX-444338']), conflict);
+    expect(resolve(['JZX-444337', mark, 'BJZX-444337']), conflict);
+    expect(resolve([mark, 'HJZ-444337']), conflict);
+    expect(resolve([null, '444337', 'HJ2X-444337', mark]), isNull);
+  });
+
   test('任一图案达标就标为卡照，分数须乘以物体置信度', () {
     final output = List<double>.filled(2100 * 7, 0);
     output[4] = .5;

@@ -1053,6 +1053,41 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+  testWidgets('生成失败仅重试第 2 套第 4 张', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = GeneratingQueueBridge()
+      ..generationStatus = 'FAILED'
+      ..retries = [
+        {
+          'taskId': '1989',
+          'label': '第 2 套 · 第 4 张',
+          'status': 'RESTART',
+          'retryVersion': 'b' * 64,
+        },
+      ];
+    final session = WorkstationSession(bridge);
+    addTearDown(session.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Workstation(bridge: bridge, embedded: true, session: session),
+      ),
+    );
+    await openCurrentPrintLocation(tester);
+    await tester.tap(find.text('生成中'));
+    await tester.pumpAndSettle();
+    expect(find.text('可重试'), findsOneWidget);
+    await tester.tap(find.text('重试 · 第 2 套 · 第 4 张'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['regenerateImage'], [
+      '9007199254740994',
+      '1989',
+      'b' * 64,
+    ]);
+    await tester.pumpWidget(const SizedBox());
+  });
   testWidgets('未确认的镜头一键重试，跳过查询和确认', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;

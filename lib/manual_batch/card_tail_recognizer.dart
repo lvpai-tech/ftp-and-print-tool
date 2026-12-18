@@ -217,8 +217,24 @@ class CardTailRecognizer {
     }
   }
 
-  /// Automatic upload records a complete printed mark only when multiple
-  /// crops agree. Distinct readings are retained as ambiguous.
+  /// 相邻选区可能截掉前缀左端。只保留实际读到的最长印刷号，
+  /// 由服务端核验制卡前缀和景区内尾号唯一性。
+  static String? resolvePrintedMark(Iterable<String?> readings) {
+    String? longest;
+    var matches = 0;
+    for (final reading in readings) {
+      final mark = reading?.toUpperCase();
+      if (mark == null || !_printedMark.hasMatch(mark)) continue;
+      if (longest == null || mark.endsWith(longest)) {
+        longest = mark;
+      } else if (!longest.endsWith(mark)) {
+        return ambiguousPrintedMark;
+      }
+      matches++;
+    }
+    return matches >= 2 ? longest : null;
+  }
+
   Future<String?> recognizePrintedCard(
     Uint8List bytes, {
     bool cardPhoto = false,
@@ -232,16 +248,9 @@ class CardTailRecognizer {
     }
     final finished = _scanInProgress = Completer<void>();
     try {
-      String? agreed;
-      var matches = 0;
-      for (final input in inputs) {
-        final mark = (await _readLine(input))?.toUpperCase();
-        if (mark == null || !_printedMark.hasMatch(mark)) continue;
-        if (agreed != null && agreed != mark) return ambiguousPrintedMark;
-        agreed = mark;
-        matches++;
-      }
-      return matches >= 2 ? agreed : null;
+      return resolvePrintedMark([
+        for (final input in inputs) await _readLine(input),
+      ]);
     } finally {
       _scanInProgress = null;
       finished.complete();
