@@ -76,6 +76,22 @@ List<(Float32List, int)> _printedInputs((Uint8List, bool) request) {
   ];
 }
 
+List<(Float32List, int)> _retryInputs(Uint8List bytes) {
+  final decoded = img.decodeImage(bytes);
+  if (decoded == null) return [];
+  final photo = enhancePrintedText(img.bakeOrientation(decoded));
+  return [
+    for (final line in printedTextRegions(photo, extendPrefix: true))
+      _input(
+        photo,
+        line.region,
+        angle: line.angle,
+        capWidth: true,
+        pixelCenters: true,
+      ),
+  ];
+}
+
 (Float32List, int) _input(
   img.Image photo,
   Rect selection, {
@@ -235,12 +251,27 @@ class CardTailRecognizer {
     return matches >= 2 ? longest : null;
   }
 
+  static Future<String?> resolveWithRetry(
+    List<String?> first, {
+    required bool cardPhoto,
+    required Future<List<String?>> Function() retry,
+  }) async {
+    final mark = resolvePrintedMark(first);
+    if (!cardPhoto || mark != null) return mark;
+    // Require two agreeing crops in the enhanced pass itself. An earlier
+    // conflicting reading still blocks automatic assignment.
+    final second = await retry();
+    final combined = resolvePrintedMark([...first, ...second]);
+    if (combined == ambiguousPrintedMark) return combined;
+    return resolvePrintedMark(second) == null ? null : combined;
+  }
+
   Future<String?> recognizePrintedCard(
     Uint8List bytes, {
     bool cardPhoto = false,
   }) async {
     final inputs = await compute(_printedInputs, (bytes, cardPhoto));
-    if (inputs.isEmpty) return null;
+    if (inputs.isEmpty && !cardPhoto) return null;
     while (true) {
       final active = _scanInProgress;
       if (active == null) break;
@@ -248,9 +279,14 @@ class CardTailRecognizer {
     }
     final finished = _scanInProgress = Completer<void>();
     try {
-      return resolvePrintedMark([
-        for (final input in inputs) await _readLine(input),
-      ]);
+      return await resolveWithRetry(
+        [for (final input in inputs) await _readLine(input)],
+        cardPhoto: cardPhoto,
+        retry: () async => [
+          for (final input in await compute(_retryInputs, bytes))
+            await _readLine(input),
+        ],
+      );
     } finally {
       _scanInProgress = null;
       finished.complete();

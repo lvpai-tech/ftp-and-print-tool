@@ -101,9 +101,40 @@ List<Rect> printedCardRegions(img.Image photo) {
   return result;
 }
 
+/// Enhance faint ink relative to the surrounding paper on a bounded image.
+/// The summed-area table keeps this linear even for large windows.
+img.Image enhancePrintedText(img.Image photo) {
+  final image = _locatorImage(photo);
+  final w = image.width, h = image.height;
+  final stride = w + 1;
+  final integral = Int32List(stride * (h + 1));
+  final gray = Uint8List(w * h);
+  for (final px in image) {
+    final i = px.y * w + px.x;
+    gray[i] = (px.luminanceNormalized * 255).round();
+    final j = i + px.y;
+    integral[j + stride + 1] =
+        gray[i] + integral[j + 1] + integral[j + stride] - integral[j];
+  }
+  final radius = math.max(12, math.min(w, h) ~/ 40);
+  final result = img.Image(width: w, height: h);
+  for (final px in result) {
+    final x0 = math.max(0, px.x - radius), x1 = math.min(w, px.x + radius + 1);
+    final y0 = math.max(0, px.y - radius), y1 = math.min(h, px.y + radius + 1);
+    final mean =
+        _sum(integral, stride, x0, y0, x1, y1) ~/ ((x1 - x0) * (y1 - y0));
+    final value = (230 + 4 * (gray[px.y * w + px.x] - mean)).clamp(0, 255);
+    px.setRgb(value, value, value);
+  }
+  return result;
+}
+
 /// Find rows of dark printed characters even when all barcode bars are hidden.
 /// Transposing the boxes lets us search both axes without rotating full photos.
-List<({Rect region, int angle})> printedTextRegions(img.Image photo) {
+List<({Rect region, int angle})> printedTextRegions(
+  img.Image photo, {
+  bool extendPrefix = false,
+}) {
   final image = _locatorImage(photo);
   final w = image.width;
   final h = image.height;
@@ -146,7 +177,17 @@ List<({Rect region, int angle})> printedTextRegions(img.Image photo) {
     }
     for (final angle in vertical ? [90, 270] : [0, 180]) {
       for (final region in crops) {
-        result.add((region: region, angle: angle));
+        // Faint leading letters may be absent from the connected components.
+        final pad = extendPrefix
+            ? (vertical ? region.width * w : region.height * h) * 2
+            : 0;
+        final expanded = Rect.fromLTRB(
+          angle == 0 ? math.max(0, region.left - pad / w) : region.left,
+          angle == 270 ? math.max(0, region.top - pad / h) : region.top,
+          angle == 180 ? math.min(1, region.right + pad / w) : region.right,
+          angle == 90 ? math.min(1, region.bottom + pad / h) : region.bottom,
+        );
+        result.add((region: expanded, angle: angle));
       }
     }
   }

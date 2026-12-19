@@ -107,6 +107,53 @@ void main() {
     }
   });
 
+  test('低对比度印刷行增强后可定位，重试最多处理三个文本行', () {
+    final photo = img.Image(width: 480, height: 270)
+      ..clear(img.ColorRgb8(220, 220, 220));
+    img.drawString(
+      photo,
+      'ABCD-012345',
+      font: img.arial24,
+      x: 120,
+      y: 170,
+      color: img.ColorRgb8(150, 150, 150),
+    );
+    expect(printedTextRegions(photo), isEmpty);
+    final regions = printedTextRegions(
+      enhancePrintedText(photo),
+      extendPrefix: true,
+    );
+    expect(regions.where((r) => r.angle == 0).length, greaterThanOrEqualTo(2));
+    expect(regions.length, lessThanOrEqualTo(18));
+  });
+
+  test('仅卡照证据不足时重试一次，冲突不覆盖，不能跨轮凑票', () async {
+    const a = 'HJZX-444337', b = 'HJZX-444338';
+    var retries = 0;
+    Future<String?> scan(
+      List<String> first,
+      List<String> second, {
+      bool card = true,
+    }) => CardTailRecognizer.resolveWithRetry(
+      first,
+      cardPhoto: card,
+      retry: () async {
+        retries++;
+        return second;
+      },
+    );
+    expect(await scan([], [a, a], card: false), isNull);
+    expect(await scan([a, a], [b, b]), a);
+    expect(await scan([a, b], [a, a]), CardTailRecognizer.ambiguousPrintedMark);
+    expect(retries, 0);
+    expect(await scan([], [a, 'JZX-444337']), a);
+    expect(retries, 1);
+    expect(await scan([a], [a]), isNull);
+    expect(await scan([b], [a, a]), CardTailRecognizer.ambiguousPrintedMark);
+    expect(await scan([], [a, b]), CardTailRecognizer.ambiguousPrintedMark);
+    expect(retries, 4);
+  });
+
   test('只有卡照启用四向扫描，重试复用已保存的检测结果', () async {
     final dir = await Directory.systemTemp.createTemp('ocr-orientation-');
     final file = File(p.join(dir.path, 'photo.jpg'));

@@ -43,7 +43,8 @@ class AutomaticCardOcr {
     bool scanOcr = true,
     bool? detectedCardPhoto,
   }) async {
-    if (barcodeAlreadyReported || await decodeEndingBarcode(photo) != null) {
+    final snapshot = barcodeAlreadyReported ? null : await photo.readAsBytes();
+    if (snapshot == null || await decodeEndingBarcodeBytes(snapshot) != null) {
       return (
         mark: null,
         unavailable: false,
@@ -52,7 +53,6 @@ class AutomaticCardOcr {
         detectorFailed: false,
       );
     }
-    final snapshot = await photo.readAsBytes();
     bool? cardPhoto = detectedCardPhoto;
     var detectorFailed = false;
     final detectorRetryAt = _detectorRetryAt;

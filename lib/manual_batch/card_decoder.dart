@@ -9,8 +9,10 @@ import 'package:zxing_lib/common.dart';
 Future<String?> decodeCard(File file) async =>
     compute(decodeCardBytes, await file.readAsBytes());
 
-Future<String?> decodeEndingBarcode(File file) async {
-  final bytes = await file.readAsBytes();
+Future<String?> decodeEndingBarcode(File file) async =>
+    decodeEndingBarcodeBytes(await file.readAsBytes());
+
+Future<String?> decodeEndingBarcodeBytes(Uint8List bytes) async {
   try {
     return await compute(_decodeEndingBarcode, bytes);
   } catch (_) {
