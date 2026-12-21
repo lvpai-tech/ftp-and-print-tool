@@ -234,7 +234,10 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
     final failed = result?['failed'] == true;
     final jobs = (result?['jobs'] as List?)?.cast<Json>();
     final issue = failed || result != null && _hasIssue(result);
-    final color = const {'offline', 'fault'}.contains(result?['status'])
+    final communication = _communication(result);
+    final color = communication
+        ? WorkstationStyle.warn
+        : const {'offline', 'fault'}.contains(result?['status'])
         ? WorkstationStyle.bad
         : issue
         ? WorkstationStyle.warn
@@ -246,7 +249,9 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
         ? '读取中…'
         : failed
         ? '队列读取失败'
-        : _primaryReason(_reason(result));
+        : communication
+        ? (issue ? '通信异常 · 暂不派单' : '通信警告 · 可派单')
+        : _queueReason(result);
     return DecoratedBox(
       decoration: BoxDecoration(
         border: Border.all(color: WorkstationStyle.line),
@@ -332,7 +337,13 @@ class _PrinterQueuesState extends State<_PrinterQueues> {
                       );
                       if (mounted) _refresh();
                     },
-                    child: Text(issue && !failed ? '故障详情' : '设备详情'),
+                    child: Text(
+                      communication
+                          ? '异常详情'
+                          : issue && !failed
+                          ? '故障详情'
+                          : '设备详情',
+                    ),
                   ),
                 ],
               ),

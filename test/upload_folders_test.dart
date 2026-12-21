@@ -434,13 +434,19 @@ void main() {
       digest: 'abc',
       snapshot: 'copy.jpg',
     );
-    for (final state in ['failed', 'accepted', 'ingested']) {
+    for (final state in ['pending', 'failed', 'accepted', 'ingested']) {
       job.state = state;
       await file.writeAsString(
         '${jsonEncode(job.toJson())}\n',
         mode: FileMode.append,
       );
       final before = await file.readAsBytes();
+      final restarted = await station(first);
+      if (state == 'ingested') {
+        await restarted.checkDeletable();
+      } else {
+        await expectLater(restarted.checkDeletable(), throwsStateError);
+      }
       await value.changeFolder((path: b.path, bookmark: null));
       expect(value.folder, state == 'ingested' ? b.path : a.path);
       expect(await file.readAsBytes(), before);

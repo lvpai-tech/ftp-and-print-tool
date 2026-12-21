@@ -443,6 +443,7 @@ extension _PrintOperations on NativePrintRuntime {
       'previewPhotoBatchSplit': ('/split-preview', 'query', 1, 0, -1),
       'savePhotoBatchSplit': ('/splits', 'query', 2, 0, 1),
       'movePhotoBatchPhoto': ('/moves', 'query', 2, 0, 1),
+      'regroupPhotoBatches': ('/regroup', 'query', 2, 0, 1),
       'removePhotoBatch': ('/removals', 'query', 2, 0, 1),
       'getBatchPhotoCapture': ('/capture', 'photo', 2, 0, -1),
       'removeBatchPhoto': ('/removals', 'photo', 3, 0, 2),
@@ -501,13 +502,50 @@ extension _PrintOperations on NativePrintRuntime {
     );
   }
 
+  void _cancelQuickChecks() {
+    for (final timer in _quickChecks.values) {
+      timer.cancel();
+    }
+    _quickChecks.clear();
+  }
+
+  // One extra read per Windows incident. Never release a held queue,
+  // override status flags, or interrupt observation of an existing job.
+  void _quickCheck(String printer, PrintJson reading, PrintJson? before) {
+    bool eligible(PrintJson? value) =>
+        value?['workOffline'] == false &&
+        const {0x02, 0x80, 0x82}.contains(value?['windowsStatus']);
+    bool monitoring() => _visible || (_auto && reading['autoPrint'] == true);
+    if (!eligible(reading) || !monitoring()) {
+      _quickChecks.remove(printer)?.cancel();
+      return;
+    }
+    if (eligible(before) || _quickChecks.containsKey(printer)) return;
+    final config = _config;
+    _quickChecks[printer] = Timer(const Duration(seconds: 2), () {
+      _quickChecks.remove(printer);
+      if (_closed ||
+          _locked ||
+          _draining ||
+          _mutating ||
+          _config != config ||
+          !_configured ||
+          _printing.containsKey(printer) ||
+          _reservedPrinters.contains(printer) ||
+          !monitoring()) {
+        return;
+      }
+      _track(_probe(printer));
+    });
+  }
+
   void _scheduleMonitor() {
     _monitorTimer?.cancel();
     if (_closed ||
         _locked ||
         !_configured ||
         _config['printerStatusAvailable'] != true ||
-        (!_auto && !_visible)) {
+        (!_auto && !_visible && !_reporting)) {
       return;
     }
     void refresh() {
@@ -515,7 +553,7 @@ extension _PrintOperations on NativePrintRuntime {
       for (final device in _devices) {
         final printer = device['printer'] as String;
         if (_printing.containsKey(printer) ||
-            (!_visible && device['autoPrint'] != true)) {
+            (!_visible && !_reporting && device['autoPrint'] != true)) {
           continue;
         }
         _track(_probe(printer));
@@ -523,7 +561,7 @@ extension _PrintOperations on NativePrintRuntime {
     }
 
     _monitorTimer = Timer.periodic(
-      Duration(seconds: _visible ? 5 : 15),
+      Duration(seconds: _visible ? 5 : (_auto ? 15 : 30)),
       (_) => refresh(),
     );
     refresh();
@@ -683,6 +721,10 @@ extension _PrintOperations on NativePrintRuntime {
       'driver': raw['driver'],
       'portType': raw['portType'],
       'reportedFlags': raw['printerStatus'],
+      if (raw['windowsStatus'] is int) ...{
+        'windowsStatus': raw['windowsStatus'],
+        'workOffline': raw['workOffline'],
+      },
       'jobs': queue,
     };
   }
@@ -725,7 +767,8 @@ extension _PrintOperations on NativePrintRuntime {
               before?['status'] != description['status'] ||
               before?['reasonCode'] != description['reasonCode'] ||
               before?['failure'] != failure ||
-              before?['reason'] != description['reason'];
+              before?['reason'] != description['reason'] ||
+              before?['workOffline'] != raw?['workOffline'];
           final issue = const {
             'offline',
             'fault',
@@ -750,9 +793,21 @@ extension _PrintOperations on NativePrintRuntime {
             'lastReadAt': raw != null ? now : before?['lastReadAt'],
             'elapsedMs': watch.elapsedMilliseconds,
             'reportedFlags': raw?['printerStatus'] ?? '',
+            if (raw != null) 'queued': NativePrintDevices.jobs(raw).length,
+            if (raw?['windowsStatus'] is int) ...{
+              'windowsStatus': raw?['windowsStatus'],
+              'workOffline': raw?['workOffline'],
+            },
             'driver': raw?['driver'] ?? before?['driver'],
             'portType': raw?['portType'] ?? before?['portType'],
           };
+          if (raw != null &&
+              raw['windowsStatus'] is int &&
+              NativePrintDevices.jobs(raw).isEmpty) {
+            _quickCheck(printer, reading, before);
+          } else {
+            _quickChecks.remove(printer)?.cancel();
+          }
           _printerStates[printer] = reading;
           if (_printerErrors[printer]?.device == true) {
             if (reading['status'] == 'ready') {
@@ -836,6 +891,7 @@ extension _PrintOperations on NativePrintRuntime {
             'at': now.toIso8601String(),
             'action': action,
             'adapter': 'Dart',
+            if (reading['windowsStatus'] is int) ...{'windowsStatus': reading['windowsStatus'], 'workOffline': reading['workOffline'] == true},
             'scope': _diagnosticScope,
             for (final key in ['since', 'occurrences', 'previousSince', 'previousCount'])
               if (reading[key] is int) key: reading[key],

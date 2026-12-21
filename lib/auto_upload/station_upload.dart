@@ -234,6 +234,19 @@ class StationUpload extends ChangeNotifier {
 
   Future<void> resume() => restore();
 
+  Future<void> checkDeletable() async {
+    if (active || uploading) throw StateError('请先停止机位监听并等待上传完成，再删除机位');
+    if (!uploader.queueDrained) throw StateError('机位还有待传或异常任务，请先处理后再删除');
+    final previous = await _previousQueueFolder();
+    if (previous != null) {
+      await uploader.checkQueueForChange(
+        previous,
+        profile,
+        deletingStation: true,
+      );
+    }
+  }
+
   Future<void> replaceProfile(
     CosUploadProfile next, {
     required bool start,

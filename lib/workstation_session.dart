@@ -32,6 +32,7 @@ class WorkstationSession extends ChangeNotifier {
   String? notice;
   bool updating = false;
   Future<void> Function()? exitClient;
+  Future<void> Function()? stopReporting;
   Future<void> Function(bool paused)? updateUploads;
 
   void setTransferActive(bool active) {
@@ -105,6 +106,7 @@ class WorkstationSession extends ChangeNotifier {
     if (uploadsOnly) return;
     await printBridge.pauseForExit();
     await printBridge.waitUntilIdle();
+    await stopReporting?.call();
     await printBridge.shutdown();
   }
 
@@ -151,6 +153,7 @@ class WorkstationSession extends ChangeNotifier {
       await updateUploads?.call(true);
       if (!uploadsOnly) {
         await printBridge.waitUntilIdle();
+        await stopReporting?.call();
         await printBridge.shutdown();
       }
       transferActive = transferUploading = false;

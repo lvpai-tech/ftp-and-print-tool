@@ -1,4 +1,5 @@
 import 'dart:ffi';
+import 'dart:io' show InternetAddress;
 
 import 'package:ffi/ffi.dart';
 import 'package:win32/win32.dart' as win;
@@ -125,6 +126,29 @@ List<String> listWindowsDrivers() => using((arena) {
   );
 });
 
+// Only expose the transport category, never the actual port or address.
+PrintJson windowsQueueFields(int status, int attributes, String port) {
+  final workOffline = attributes & _workOffline != 0;
+  final flags = status | (workOffline ? _printerOffline : 0);
+  final name = port.toUpperCase();
+  return {
+    'portType': switch (name) {
+      _ when name.startsWith('WSD-') => 'WSD',
+      _ when name.startsWith('USB') => 'USB',
+      _
+          when name.startsWith('EPEF') &&
+              RegExp(r'^EPEF[0-9]+:').hasMatch(name) =>
+        'EpsonNet',
+      _ when name.startsWith('IP_') || InternetAddress.tryParse(port) != null =>
+        'TCP/IP',
+      _ => '',
+    },
+    'windowsStatus': status,
+    'workOffline': workOffline,
+    'printerStatus': _flagNames(flags, _printerFlags, empty: 'Normal'),
+  };
+}
+
 PrintJson readWindowsQueue(String printer) => _withQueue(printer, (handle) {
   final status = _readSpooler(
     'GetPrinterW',
@@ -132,20 +156,14 @@ PrintJson readWindowsQueue(String printer) => _withQueue(printer, (handle) {
     (buffer, size) {
       _checkSize(size, 1, sizeOf<win.PRINTER_INFO_2>());
       final info = buffer.cast<win.PRINTER_INFO_2>().ref;
-      final port = _text(info.pPortName);
-      final flags =
-          info.Status |
-          (info.Attributes & _workOffline != 0 ? _printerOffline : 0);
       return <String, dynamic>{
         'printer': _text(info.pPrinterName),
         'driver': _text(info.pDriverName),
-        'portType': switch (port) {
-          _ when port.startsWith('WSD-') => 'WSD',
-          _ when port.startsWith('USB') => 'USB',
-          _ when port.startsWith('IP_') => 'TCP/IP',
-          _ => '',
-        },
-        'printerStatus': _flagNames(flags, _printerFlags, empty: 'Normal'),
+        ...windowsQueueFields(
+          info.Status,
+          info.Attributes,
+          _text(info.pPortName),
+        ),
       };
     },
   );

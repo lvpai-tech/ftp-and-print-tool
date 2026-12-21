@@ -504,6 +504,117 @@ void main() {
     }, () => client);
   });
 
+  for (final size in const [
+    Size(520, 580),
+    Size(1280, 720),
+    Size(1440, 900),
+    Size(1920, 1080),
+  ]) {
+    testWidgets('上传机位编辑打印点、删除保护和本机清理 $size', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final bridge = PrintBridge();
+      final account = _StationDetailsAccount(gateway);
+      final session = WorkstationSession(bridge, account: account)
+        ..scenic = _StationDetailsAccount.scenic;
+      addTearDown(session.dispose);
+      addTearDown(bridge.dispose);
+      const store = ProfileStore();
+      await store.saveCos(CosUploadProfile(gateway.origin, '317', 'a' * 64));
+      var deletes = 0;
+      final client = MockClient((request) async {
+        expect(request.headers['authorization'], 'Bearer staff');
+        expect(request.headers['x-workstation-token'], 'a' * 64);
+        final path = request.url.pathSegments.last;
+        if (path == 'edit') {
+          expect(jsonDecode(request.body), {
+            'name': '新机位',
+            'expectedName': '原机位',
+            'expectedPointId': '2',
+            'printPointId': '3',
+          });
+        }
+        if (path == 'delete') deletes++;
+        final denied = path == 'delete' && deletes == 1;
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'code': denied ? 40001 : 200,
+              'message': denied ? '已有取片卡，请停用机位' : '成功',
+              'data': switch (path) {
+                'print-point' => {
+                  'name': '原机位',
+                  'printPointId': '2',
+                  'canWrite': true,
+                  'points': [
+                    {'id': '2', 'location': '东厅'},
+                    for (var i = 4; i < 30; i++)
+                      {'id': '$i', 'location': '其他打印点$i'},
+                    {'id': '3', 'location': '西厅'},
+                  ],
+                },
+                'edit' => {
+                  'name': '新机位',
+                  'stationId': '317',
+                  'printPointId': '3',
+                },
+                'delete' => {'stationId': '317'},
+                _ => throw StateError(path),
+              },
+            }),
+          ),
+          200,
+        );
+      });
+      await showUpload(tester, session: session, batchClient: client);
+      Future<void> tap(String label) async {
+        await tester.tap(find.text(label).last);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('编辑');
+      await tester.enterText(find.byType(TextFormField), '新机位');
+      await tester.pump();
+      final savePosition = tester.getRect(find.text('保存'));
+      await tap('D02 · 东厅');
+      expect(tester.getRect(find.text('保存')), savePosition);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('新机位'), findsOneWidget);
+      await tap('D02 · 东厅');
+      await tester.scrollUntilVisible(
+        find.text('D03 · 西厅'),
+        160,
+        scrollable: find
+            .descendant(
+              of: find.byType(ListView).last,
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+      await tap('D03 · 西厅');
+      expect(tester.getRect(find.text('保存')), savePosition);
+      await tap('保存');
+      expect(find.text('A08 · 新机位'), findsOneWidget);
+      await tap('删除');
+      await tap('取消');
+      expect(deletes, 0);
+      await tap('删除');
+      await tap('删除');
+      expect(find.text('已有取片卡，请停用机位'), findsOneWidget);
+      await tap('知道了');
+      expect((await store.loadStations(gateway)).length, 1);
+      await tap('删除');
+      await tap('删除');
+      expect(deletes, 2);
+      expect(await store.loadStations(gateway), isEmpty);
+      expect(find.text('A08 · 新机位'), findsNothing);
+    });
+  }
+
   testWidgets('刷新已绑定机位的名称和编码，沿用原监听', (tester) async {
     const store = ProfileStore();
     final bridge = PrintBridge();
@@ -519,6 +630,11 @@ void main() {
     await showUpload(tester, session: session);
     await waitForStationUi(tester, find.text('运行中'));
     expect(find.text('A08 · 原机位'), findsOneWidget);
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('请先停止机位监听'), findsOneWidget);
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
     expect(
       find.textContaining(_StationDetailsAccount.scenic.name),
       findsNothing,
@@ -646,6 +762,9 @@ void main() {
 
 class _StationDetailsAccount extends WorkstationAccount {
   _StationDetailsAccount(super.origin);
+
+  @override
+  String get token => 'staff';
 
   static const scenic = (id: '5', name: '汉京中心', code: 'SOMA');
   ({WorkstationScenic scenic, String name, String code}) details = (

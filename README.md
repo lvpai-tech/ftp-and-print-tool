@@ -62,9 +62,9 @@ Windows 和 macOS 工作台首页提供「上传照片」与「打印照片」�
 
 打印照片页点「自动打印」旁的「打印队列」，左右滑动或用箭头切换设备，列内上下查看系统作业。队列只读，每 5 秒刷新。作业离开队列后仍需核对出纸。点「故障详情」查看事件、技术信息或复制诊断。自动打印开启时，重检恢复就绪后可能继续接单。
 
-在打印页「景区密钥档案 → 添加景区」输入从旅派运营后台获取的工作台打印密钥，再激活对应档案。每个档案只拉取该密钥授权的景区任务，各景区共用「打印设置」中选定的 6 寸照片打印机。打印中或自动打印开启时无法切换景区。
+在「打印照片 → 打印点」申请打印权限，运营审批后回到原电脑刷新申请记录并激活。切换打印点前关闭自动打印并等在途任务结束。各点共用本机打印机设置，详见主仓库[工作台开通](../docs/project/打印配置与运维.md#工作台开通)。
 
-打印运行、设备配置和逐张恢复由 [Dart 内核](lib/printing/native/print_runtime.dart)管理，打包见[发布手册](RELEASING.md)。景区档案名称应取自该档案密钥的服务端鉴权结果，验证两把景区密钥时分别检查显示名称与待打印列表。
+[打印内核](lib/printing/native/print_runtime.dart)负责设备配置、送打与逐张恢复。[状态上报](lib/runtime_reporter.dart)合并当前景区的上传机位和活动打印档案，运营端查看与现场核对见[设备监控](../docs/project/打印配置与运维.md#运营后台设备监控)。打包见[发布手册](RELEASING.md)。
 
 「打印照片 → 生成中」从 0.4.5+41 已确认支持按套号、张号单张重试。服务端返回 `retryVersion` 后显示按钮，点击直接调用 `regenerate`，供应商可能再次计费。仅有「需处理」时不能据此判断可以重试。0.4.5+37 没有此入口。
 
@@ -167,7 +167,7 @@ macOS 和 iPad 为每个自选目录保存独立安全书签。已有机位可�
 
 在使用 Zenpert 4T530 打印取片码的电脑上，打开 `Setup.exe`，如出现「安装取片码打印驱动」选项，勾选后按提示下载安装。向导会打开 [Seagull 官方驱动页](https://www.bartendersoftware.com/cn/resources/printer-drivers/zenpert/zenpert-4t530)，装完后点击「确定」检查 Windows 驱动登记。驱动已登记的电脑跳过此选项，静默更新跳过安装引导。连好打印机并在 Windows 添加队列后，在工作台「取片卡」送打时选择对应队列。工作台使用已生成的卡面 PDF 和系统打印队列，无需购买 BarTender。
 
-上传使用系统安全存储中的机位档案。联调其他环境时，通过 Flutter 的 `--dart-define=LVPAI_WORKSTATION_API_BASE=<HTTPS 网关地址>` 指定该环境的 HTTPS 网关根地址，再用对应环境签发的机位凭据配置。旧档案的网关地址与当前网关一致时可直接使用，切换网关后需填写当前网关的机位凭据。打印运营 API 默认是 `https://hilvpai.com/api/operation`，可在启动前用 `PRINT_AGENT_BASE` 显式选择；打印页需激活对应景区密钥档案。
+登录、上传和设备监控默认使用 `https://hilvpai.com`。联调时通过 `--dart-define=LVPAI_WORKSTATION_API_BASE=<HTTPS 网关根地址>` 选择环境，使用该环境签发的机位和打印档案。打印默认使用同一网关的 `/api/operation`，若设置 `PRINT_AGENT_BASE`，其协议、主机和端口须与人员会话一致。
 
 Windows 本地 Debug 构建已通过用户级 Flutter 3.50.1 验证。需要复现 CI 时使用上文的 FVM 配置。严格校验依赖锁文件时运行 `flutter pub get --enforce-lockfile`；下载工具链和依赖的镜像配置见上文的接续开发步骤。
 2026-11-18 已通过管理员命令补齐 **C++ CMake tools for Windows**、

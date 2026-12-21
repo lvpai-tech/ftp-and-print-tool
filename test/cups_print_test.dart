@@ -4,11 +4,190 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lvpai_ftp_client/printing/native/cups.dart';
+import 'package:lvpai_ftp_client/printing/native/print_devices.dart';
 import 'package:lvpai_ftp_client/printing/native/macos_pdf.dart';
 import 'package:lvpai_ftp_client/printing/native/macos_zenpert.dart';
 import 'package:lvpai_ftp_client/printing/pickup_cards/layout.dart';
 
 void main() {
+  test('仅 L8050 独立通信异常可凭同队列近期成功及连接复查恢复', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var reachable = false;
+    var checks = 0;
+    var historyReads = 0;
+    final cups = PrintCups(
+      connectionFactory: (_, _, _) =>
+          Socket.startConnect(server.address, server.port),
+      checkPort: (host) async {
+        expect(host, 'printer.local');
+        checks++;
+        return reachable;
+      },
+    );
+    var state = 3;
+    var accept = true;
+    var reason = PrintCups.communicationCode;
+    var model = 'EPSON L8050 Series';
+    var uri = 'socket://printer.local:9100';
+    var jobState = 9;
+    var jobReason = 'job-completed-successfully';
+    var active = false;
+    var extra = false;
+    var absent = false;
+    var age = 15;
+    var historyError = false;
+    var latest = 47;
+    var submissions = 0;
+    server.listen((request) async {
+      final bytes = (await request.fold(
+        BytesBuilder(),
+        (b, data) => b..add(data),
+      )).takeBytes();
+      final op = ByteData.sublistView(bytes).getUint16(2);
+      final text = utf8.decode(bytes, allowMalformed: true);
+      final history = op == 10 && !text.contains('not-completed');
+      if (op == 2) {
+        submissions++;
+        request.response.add(_reply(0, 2, 0x21, 'job-id', [0, 0, 0, 48]));
+        await request.response.close();
+        return;
+      }
+      expect(op, isIn([9, 10, 11]));
+      expect(request.uri.path, '/printers/epson');
+      if (history) {
+        historyReads++;
+        expect(text, contains('completed'));
+        expect(text, contains('limit'));
+        expect(text, isNot(contains('job-name')));
+      }
+      final seconds = DateTime.now().millisecondsSinceEpoch ~/ 1000 - age;
+      request.response.add(
+        op == 11
+            ? _replyAttributes(0, 4, [
+                (0x23, 'printer-state', [0, 0, 0, state]),
+                (0x44, 'printer-state-reasons', utf8.encode(reason)),
+                if (extra) (0x44, '', utf8.encode('media-jam-error')),
+                (0x22, 'printer-is-accepting-jobs', [accept ? 1 : 0]),
+                (0x41, 'printer-make-and-model', utf8.encode(model)),
+                (0x45, 'device-uri', utf8.encode(uri)),
+              ])
+            : history && historyError
+            ? _replyAttributes(0x500, 1, [])
+            : absent || (op == 10 && !history && !active)
+            ? _replyAttributes(op == 9 ? 0x406 : 0, 1, [])
+            : _replyAttributes(0, 2, [
+                (0x21, 'job-id', [0, 0, 0, latest]),
+                (0x23, 'job-state', [0, 0, 0, jobState]),
+                (0x44, 'job-state-reasons', utf8.encode(jobReason)),
+                (
+                  0x21,
+                  'time-at-completed',
+                  (ByteData(4)..setInt32(0, seconds)).buffer.asUint8List(),
+                ),
+              ]),
+      );
+      await request.response.close();
+    });
+    Future<String> read([int? id]) async {
+      final raw = await cups.probe('epson', id);
+      expect(raw.toString(), isNot(contains('printer.local')));
+      return raw['printerStatus'] as String;
+    }
+
+    reason = 'none';
+    expect(await read(), 'Idle');
+    reason = 'vendor-error';
+    expect(await read(), 'Error');
+    reason = PrintCups.communicationCode;
+    model = 'Other';
+    expect(await read(), 'Error');
+    model = 'EPSON L8050 Series';
+    extra = true;
+    expect(await read(), contains('PaperJam'));
+    extra = false;
+    accept = false;
+    expect(await read(), contains('RejectingJobs'));
+    accept = true;
+    state = 5;
+    expect(await read(), 'Error');
+    state = 4;
+    expect(await read(), contains('EpsonCommunication'));
+    state = 3;
+    active = true;
+    expect(await read(), 'EpsonCommunication');
+    active = false;
+    expect(historyReads, 0);
+    expect(await read(), 'EpsonCommunication');
+    reachable = true;
+    final recovered = await cups.probe('epson', null);
+    expect(recovered['printerStatus'], 'Idle');
+    expect(NativePrintDevices.describe(recovered), {
+      'status': 'ready',
+      'reasonCode': PrintCups.communicationCode,
+      'reason': '通信警告',
+    });
+    historyError = true;
+    expect(await read(), 'EpsonCommunication');
+    historyError = false;
+    age = 301;
+    expect(await read(), 'EpsonCommunication');
+    age = 1;
+    for (final bad in [
+      'queued-in-device',
+      'job-completed-with-errors',
+      'job-completed-with-warnings',
+    ]) {
+      jobReason = bad;
+      expect(await read(), 'EpsonCommunication');
+    }
+    jobReason = 'none';
+    for (final bad in [7, 8, 5]) {
+      jobState = bad;
+      expect(await read(), 'EpsonCommunication');
+    }
+    expect(await read(47), 'Printing');
+    jobState = 9;
+    expect(await read(47), 'Idle');
+    jobReason = 'job-completed-with-warnings';
+    expect(await read(47), 'EpsonCommunication');
+    jobReason = 'queued-in-device';
+    expect(await read(47), 'EpsonCommunication');
+    absent = true;
+    expect(await read(47), 'EpsonCommunication');
+    expect(await read(), 'EpsonCommunication');
+    absent = false;
+    jobReason = 'none';
+    expect(checks, 2);
+    uri = 'dnssd://EPSON._pdl-datastream._tcp.local./';
+    expect(await read(), 'EpsonCommunication');
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    age = 0;
+    expect(await read(), 'Idle');
+    expect(checks, 2);
+    expect(submissions, 0);
+    final scratch = await Directory.systemTemp.createTemp('cups-recovery-');
+    addTearDown(() => scratch.delete(recursive: true));
+    final page = await File('${scratch.path}/test.pdf')
+        .writeAsString('%PDF-test');
+    expect(
+      await cups.submit(
+        'epson',
+        page,
+        'test',
+        media: '4x6',
+        format: 'application/pdf',
+      ),
+      48,
+    );
+    uri = 'socket://printer.local:9100';
+    // History still shows the preceding success. Do not release another sheet.
+    expect(await read(), 'EpsonCommunication');
+    latest = 48;
+    expect(await read(), 'Idle');
+    expect(submissions, 1);
+  });
+
   test('CUPS 枚举本机队列，通过 IPP 送打并读取真实响应的作业号', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));

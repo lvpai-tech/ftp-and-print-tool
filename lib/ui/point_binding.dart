@@ -47,6 +47,84 @@ Widget _error(Object error, VoidCallback reload) => _line([
 
 typedef _Binding = ({String id, bool writable, Map<String, String> points});
 
+typedef StationEdit = ({
+  String name,
+  String pointId,
+  String oldName,
+  String oldPointId,
+});
+
+Future<StationEdit?> editStationDialog(
+  BuildContext context,
+  StationPhotoBatches api,
+) async {
+  final data = await api.printPoint();
+  if (data['canWrite'] != true) throw StateError('请登录工作台后编辑机位');
+  final oldName = _field(data['name']);
+  final oldPointId = _field(data['printPointId']);
+  final points = {
+    for (final point in data['points'] as List)
+      _field(point['id']): _field(point['location']),
+  };
+  var name = oldName;
+  var pointId = oldPointId;
+  if (!context.mounted) return null;
+  return showDialog<StationEdit>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, update) => WorkstationFormDialog(
+        title: '编辑上传机位',
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 16,
+          children: [
+            TextFormField(
+              initialValue: oldName,
+              autofocus: true,
+              maxLength: 50,
+              decoration: const InputDecoration(labelText: '机位名称'),
+              onChanged: (value) => update(() => name = value.trim()),
+            ),
+            DropdownField<String>(
+              label: '绑定打印点',
+              placeholder: oldPointId == '0'
+                  ? '未绑定'
+                  : _label(oldPointId, '已停用'),
+              searchHint: '搜索打印点',
+              options: points.keys.toList(),
+              labelFor: (id) => _label(id, points[id]!),
+              value: points.containsKey(pointId) ? pointId : null,
+              onChanged: (value) => update(() => pointId = value),
+            ),
+            const Text('修改对整个景区生效。切换打印点只影响后续新建的打印任务。'),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed:
+                name.isEmpty ||
+                    name.length > 50 ||
+                    (name == oldName && pointId == oldPointId)
+                ? null
+                : () => Navigator.pop(context, (
+                    name: name,
+                    pointId: pointId,
+                    oldName: oldName,
+                    oldPointId: oldPointId,
+                  )),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 class UploadPoint extends StatefulWidget {
   const UploadPoint({super.key, required this.api, required this.name});
   final StationPhotoBatches api;
@@ -181,7 +259,30 @@ class _UploadPointState extends State<UploadPoint> {
   );
 }
 
-typedef _Point = ({String title, List<({String code, String name})> stations});
+typedef PrintPointBinding = ({
+  String id,
+  String location,
+  String title,
+  List<({String code, String name})> stations,
+});
+
+Future<PrintPointBinding> loadPrintPoint(
+  PrintBridge bridge,
+  String profileId,
+) async {
+  final data = await bridge.call('getPointBinding', [profileId]);
+  final id = _field(data['id']);
+  final location = _field(data['location']);
+  return (
+    id: id,
+    location: location,
+    title: _label(id, location),
+    stations: [
+      for (final row in data['stations'] as List)
+        (code: _field(row['code']), name: _field(row['name'])),
+    ],
+  );
+}
 
 /// 档案凭据决定本机打印点，切换查看其他队列时不跟随筛选变化。
 class BoundStations extends StatefulWidget {
@@ -203,19 +304,9 @@ class BoundStations extends StatefulWidget {
 }
 
 class _BoundStationsState extends State<BoundStations> {
-  late Future<_Point> _point = _load();
-  Future<_Point> _load() async {
-    final data = await widget.bridge.call('getPointBinding', [
-      widget.profileId,
-    ]);
-    return (
-      title: _label(_field(data['id']), _field(data['location'])),
-      stations: [
-        for (final row in data['stations'] as List)
-          (code: _field(row['code']), name: _field(row['name'])),
-      ],
-    );
-  }
+  late Future<PrintPointBinding> _point = _load();
+  Future<PrintPointBinding> _load() =>
+      loadPrintPoint(widget.bridge, widget.profileId);
 
   @override
   void didUpdateWidget(BoundStations oldWidget) {
@@ -251,7 +342,7 @@ class _BoundStationsState extends State<BoundStations> {
     }
   }
 
-  void _details(_Point point) {
+  void _details(PrintPointBinding point) {
     showDialog<void>(
       context: context,
       builder: (context) => WorkstationFormDialog(
@@ -282,7 +373,7 @@ class _BoundStationsState extends State<BoundStations> {
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<_Point>(
+  Widget build(BuildContext context) => FutureBuilder<PrintPointBinding>(
     key: ValueKey(widget.profileId),
     future: _point,
     builder: (context, snapshot) {

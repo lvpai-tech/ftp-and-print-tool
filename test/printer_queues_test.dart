@@ -22,6 +22,9 @@ class _QueueBridge extends PrintBridge {
     calls.add(method);
     if (method == 'printerDiagnosticEvents') return <Json>[];
     if (method != 'readSystemPrintQueue') throw StateError('unexpected');
+    if (printerStates.length == 1) {
+      return {...printerStates.single, 'jobs': <Json>[]};
+    }
     if (args.first == 'B') throw StateError('failure');
     return {
       'printer': args.first,
@@ -42,6 +45,82 @@ class _QueueBridge extends PrintBridge {
 }
 
 void main() {
+  for (final (port, offline, label, hint) in [
+    ('USB', false, '系统报错', 'USB 连接线'),
+    ('TCP/IP', false, '系统报错', 'IP 地址'),
+    ('EpsonNet', false, '系统报错', 'EpsonNet 打印端口'),
+    ('WSD', false, '系统报错', '设备发现'),
+    ('USB', true, '脱机模式', '脱机使用打印机'),
+  ]) {
+    testWidgets('Windows 队列 $port $label 显示排查建议和原始状态', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(410, 540));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final bridge = _QueueBridge();
+      addTearDown(bridge.dispose);
+      bridge.snapshot['state']['printerStates'] = <Json>[
+        {
+          'printer': 'A',
+          'status': offline ? 'offline' : 'fault',
+          'reason': offline ? '离线' : '故障',
+          'windowsStatus': offline ? 0 : 2,
+          'workOffline': offline,
+          'portType': port,
+          'checkedAt': 123456789,
+        },
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: PrinterQueueButton(bridge: bridge)),
+        ),
+      );
+      await tester.tap(find.text('打印队列 · $label'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('故障详情'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(hint), findsOneWidget);
+      expect(find.text('连接类型　$port'), findsOneWidget);
+      expect(
+        find.textContaining(offline ? '0x00000000' : '0x00000002'),
+        findsOneWidget,
+      );
+      expect(find.text('重新检测').hitTestable(), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  for (final ready in [false, true]) {
+    testWidgets('通信异常复查后显示实际派单状态 ready=$ready', (tester) async {
+      final bridge = _QueueBridge();
+      addTearDown(bridge.dispose);
+      bridge.snapshot['state']['printerStates'] = <Json>[
+        {
+          'printer': 'Epson_L8058',
+          'status': ready ? 'ready' : 'fault',
+          'reason': ready ? '通信警告' : '通信异常',
+          'reasonCode': 'com.epson.COM_001-error',
+          'checkedAt': 123456789,
+        },
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: PrinterQueueButton(bridge: bridge)),
+        ),
+      );
+      await tester.tap(find.text(ready ? '打印队列 · 通信警告' : '打印队列 · 通信异常'));
+      await tester.pumpAndSettle();
+      expect(find.text(ready ? '通信警告 · 可派单' : '通信异常 · 暂不派单'), findsOneWidget);
+      await tester.tap(find.text('异常详情'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Epson 驱动报告通信异常'), findsOneWidget);
+      expect(
+        find.textContaining(ready ? '近期作业已由 Mac 报告完成' : '自动复查'),
+        findsOneWidget,
+      );
+      expect(find.text('重新检测'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   testWidgets('队列入口优先提示故障，区分忙碌和正在打印', (tester) async {
     final bridge = _QueueBridge();
     addTearDown(bridge.dispose);

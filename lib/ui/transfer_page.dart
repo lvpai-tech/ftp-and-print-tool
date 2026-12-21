@@ -17,6 +17,7 @@ import '../auto_upload/upload_slots.dart';
 import '../branding.dart';
 import '../printing/ui/photo_batch_page.dart';
 import '../profile_store.dart';
+import '../runtime_reporter.dart';
 import '../workstation_account.dart';
 import '../workstation_session.dart';
 import '../workstation_storage.dart';
@@ -64,7 +65,8 @@ class _TransferPageState extends State<TransferPage>
   final _api = CosUploadProfile.tryParseApiBase(workstationUploadApiBase);
   final _enrollmentPanel = GlobalKey<WorkstationEnrollmentPanelState>();
   final _stations = <String, StationUpload>{};
-  final _removing = <StationUpload>{};
+  RuntimeReporter? _reporter;
+  final _operating = <StationUpload>{};
   final _transferSlots = UploadSlots(3);
   final _preparationSlots = UploadSlots(2);
   late final _batchClient = widget.batchClient ?? http.Client();
@@ -95,6 +97,14 @@ class _TransferPageState extends State<TransferPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.session?.updateUploads = _pauseForUpdate;
+    final session = widget.session;
+    if (session != null && !session.uploadsOnly && session.account != null) {
+      _reporter = RuntimeReporter(
+        () => runtimeBody(session, _stations.values),
+        session.account!.reportRuntime,
+      )..start();
+      session.stopReporting = _reporter!.stop;
+    }
     if (_android) {
       _foreground =
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
@@ -352,7 +362,7 @@ class _TransferPageState extends State<TransferPage>
         final resume = _canRun;
         await Future.wait([
           for (final station in _stations.values)
-            if (!_removing.contains(station))
+            if (!_operating.contains(station))
               resume ? station.resume() : station.suspend(),
         ]);
       }),
@@ -378,13 +388,15 @@ class _TransferPageState extends State<TransferPage>
     if (_foreground == foreground) return;
     _foreground = foreground;
     for (final station in _stations.values) {
-      if (_removing.contains(station)) continue;
+      if (_operating.contains(station)) continue;
       unawaited(foreground ? station.resume() : station.suspend());
     }
   }
 
   @override
   void dispose() {
+    widget.session?.stopReporting = null;
+    _reporter?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     widget.session?.updateUploads = null;
     if (_android) {
@@ -475,6 +487,84 @@ class _TransferPageState extends State<TransferPage>
     }
   }
 
+  Future<void> _manageStation(
+    StationUpload station, {
+    required bool deleting,
+  }) async {
+    if (_operating.contains(station)) return;
+    setState(() => _operating.add(station));
+    final profile = station.profile;
+    final api = StationPhotoBatches(
+      _batchClient,
+      profile,
+      station.personnelToken,
+    );
+    try {
+      if (deleting) await station.checkDeletable();
+      if (!mounted) return;
+      if (station.personnelToken?.call() == null) throw StateError('请先登录工作台');
+      StationEdit? edit;
+      if (deleting) {
+        final agreed = await showAppConfirm(
+          context,
+          title: '删除上传机位？',
+          message:
+              '将从整个景区删除「${_stationLabel(station)}」，同时解除打印点绑定。本机收图文件会保留。仅想停止这台电脑上传，请选「从本机移除」。',
+          destructive: true,
+          action: '删除',
+        );
+        if (!agreed) return;
+      } else {
+        edit = await editStationDialog(context, api);
+        if (edit == null) return;
+      }
+      final draft = edit;
+      await _changeStations(() async {
+        if (!mounted) return;
+        final id = profile.stationId;
+        if (_stations[id] != station ||
+            station.profile.token != profile.token ||
+            widget.session?.scenic?.id != profile.scenicId) {
+          throw StateError('机位或工作景区已变化，请刷新后重试');
+        }
+        if (draft != null) {
+          await api.editStation(
+            expectedName: draft.oldName,
+            expectedPointId: draft.oldPointId,
+            name: draft.name,
+            printPointId: draft.pointId,
+          );
+          final next = CosUploadProfile.fromJson({
+            ...station.profile.toJson(),
+            'stationName': draft.name,
+          });
+          await station.replaceProfile(next, start: false);
+        } else {
+          await station.checkDeletable();
+          await api.deleteStation();
+          try {
+            await _store.removeCos(profile);
+          } catch (_) {
+            throw StateError('景区机位已删除，本机凭据清理失败，请刷新机位并检查安全存储权限。');
+          } finally {
+            if (mounted) _forgetStation(id);
+          }
+        }
+        if (mounted) _refresh();
+      });
+    } catch (error) {
+      if (mounted) {
+        await showAppMessage(
+          context,
+          title: deleting ? '删除机位' : '编辑机位',
+          message: error is StateError ? error.message : '请求失败，请刷新机位后重试',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _operating.remove(station));
+    }
+  }
+
   Future<void> _removeStation(StationUpload station) async {
     final action = _uploadsOnly ? '本机上传' : '这台电脑上的监听';
     final confirmed = await showAppConfirm(
@@ -487,7 +577,7 @@ class _TransferPageState extends State<TransferPage>
       action: '确认移除',
     );
     if (!confirmed || !mounted) return;
-    setState(() => _removing.add(station));
+    setState(() => _operating.add(station));
     try {
       await _changeStations(() async {
         final id = station.profile.stationId;
@@ -521,7 +611,7 @@ class _TransferPageState extends State<TransferPage>
         );
       }
     } finally {
-      if (mounted) setState(() => _removing.remove(station));
+      if (mounted) setState(() => _operating.remove(station));
     }
   }
 
@@ -542,13 +632,29 @@ class _TransferPageState extends State<TransferPage>
     final api = _api;
     final active = stations.where((station) => station.running).length;
     final uploading = stations.where((station) => station.uploading).length;
-    Widget actions(StationUpload station) => Row(
-      mainAxisSize: MainAxisSize.min,
+    Widget actions(StationUpload station) => Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
+        if (!_uploadsOnly) ...[
+          TextButton(
+            onPressed: _operating.contains(station)
+                ? null
+                : () => _manageStation(station, deleting: false),
+            child: const Text('编辑'),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: WorkstationStyle.bad),
+            onPressed: _operating.contains(station)
+                ? null
+                : () => _manageStation(station, deleting: true),
+            child: const Text('删除'),
+          ),
+        ],
         PopupMenuButton<String>(
           tooltip: '机位操作',
           icon: const WorkGlyph(WorkIcon.moreH),
-          enabled: !_removing.contains(station),
+          enabled: !_operating.contains(station),
           position: PopupMenuPosition.under,
           onSelected: (action) {
             switch (action) {
@@ -711,8 +817,8 @@ class _TransferPageState extends State<TransferPage>
                                 const SizedBox(height: 4),
                                 Text(
                                   [
-                                    if (_removing.contains(station))
-                                      '正在移除…'
+                                    if (_operating.contains(station))
+                                      '正在处理…'
                                     else if (!const {
                                       '监听中',
                                       '已暂停',
@@ -724,10 +830,15 @@ class _TransferPageState extends State<TransferPage>
                                       '最近入库 ${formatWallClock(shanghaiWallClock(time)).substring(0, 16)}',
                                   ].join('  ·  '),
                                 ),
+                                if (!_uploadsOnly)
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: actions(station),
+                                  ),
                               ],
                             ),
-                            trailing: actions(station),
-                            onTap: _removing.contains(station)
+                            trailing: _uploadsOnly ? actions(station) : null,
+                            onTap: _operating.contains(station)
                                 ? null
                                 : () => _selectStation(station),
                           ),
@@ -736,7 +847,7 @@ class _TransferPageState extends State<TransferPage>
                   ],
                 );
               }
-              const columns = [32, 13, 10, 10, 21, 12];
+              const columns = [29, 12, 8, 8, 20, 27];
               return Padding(
                 padding: const EdgeInsets.only(top: 20),
                 child: Material(
@@ -757,7 +868,10 @@ class _TransferPageState extends State<TransferPage>
                           Text('待传'),
                           Text('异常'),
                           Text('最近入库'),
-                          Text('操作'),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: Text('操作'),
+                          ),
                         ],
                       ),
                       for (final station in stations)
@@ -765,7 +879,7 @@ class _TransferPageState extends State<TransferPage>
                           key: ValueKey(station.profile.stationId),
                           hoverColor: WorkstationStyle.accentSoft,
                           focusColor: WorkstationStyle.accentSoft,
-                          onTap: _removing.contains(station)
+                          onTap: _operating.contains(station)
                               ? null
                               : () => _selectStation(station),
                           child: WorkTableRow(
@@ -796,8 +910,8 @@ class _TransferPageState extends State<TransferPage>
                                           _stationLabel(station),
                                           style: WorkText.card,
                                         ),
-                                        if (_removing.contains(station))
-                                          const Text('正在移除…')
+                                        if (_operating.contains(station))
+                                          const Text('正在处理…')
                                         else if (!const {
                                           '监听中',
                                           '已暂停',

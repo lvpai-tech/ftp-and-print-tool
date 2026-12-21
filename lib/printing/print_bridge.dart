@@ -21,6 +21,8 @@ const _occupiedMessage = '本机打印服务正在使用中';
 /// 工作台中的 Dart 打印内核及只读工单视图。
 class PrintBridge extends ChangeNotifier {
   NativePrintRuntime? _native;
+  Json? monitorReport(String scenic, String origin) =>
+      _native?.monitorReport(scenic, origin);
   NativePrintRuntime? _viewer;
   Future<NativePrintRuntime> Function()? _createViewer;
   Future<void>? _openingViewer;
@@ -62,7 +64,9 @@ class PrintBridge extends ChangeNotifier {
   bool get backgroundPrinting =>
       snapshot['state']?['backgroundPrintBusy'] == true;
   bool get canStartAutoPrint =>
-      !working || snapshot['state']?['manualPrintBusy'] == true || backgroundPrinting;
+      !working ||
+      snapshot['state']?['manualPrintBusy'] == true ||
+      backgroundPrinting;
   bool get queryBusy =>
       working || showPrinting && !readOnly && !backgroundPrinting;
   Iterable<Json> get printerStates =>
@@ -310,7 +314,8 @@ class PrintBridge extends ChangeNotifier {
         method == 'markWaitingJob' ||
         method == 'queryJobs' && printing && canSwitchQueueTab ||
         printing && method == 'autoPrint' && canStartAutoPrint ||
-        backgroundPrinting && NativePrintRuntime.queryCommands.contains(method)) {
+        backgroundPrinting &&
+            NativePrintRuntime.queryCommands.contains(method)) {
       return call(method, args);
     }
     final browse = readOnly && NativePrintRuntime.viewCommands.contains(method);

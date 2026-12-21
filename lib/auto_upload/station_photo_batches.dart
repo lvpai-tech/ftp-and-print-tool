@@ -39,6 +39,7 @@ class StationPhotoBatches {
       ),
       'savePhotoBatchSplit' => ('POST', '/splits', _range(scope), args[1]),
       'movePhotoBatchPhoto' => ('POST', '/moves', _range(scope), args[1]),
+      'regroupPhotoBatches' => ('POST', '/regroup', _range(scope), args[1]),
       'correctPhotoBatch' => ('POST', '/corrections', null, args[1]),
       'removePhotoBatch' => ('POST', '/removals', _range(scope), args[1]),
       'removeBatchPhoto' => (
@@ -62,6 +63,32 @@ class StationPhotoBatches {
             : {'expectedPointId': expected, 'printPointId': target},
         '打印点',
       );
+
+  Future<void> editStation({
+    required String expectedName,
+    required String expectedPointId,
+    required String name,
+    required String printPointId,
+  }) async {
+    final result = await _request('POST', '/edit', null, {
+      'expectedName': expectedName,
+      'expectedPointId': expectedPointId,
+      'name': name,
+      'printPointId': printPointId,
+    }, '编辑机位');
+    if (result['stationId'] != profile.stationId ||
+        result['name'] != name ||
+        result['printPointId'] != printPointId) {
+      throw StateError('机位保存结果不一致，请刷新核对');
+    }
+  }
+
+  Future<void> deleteStation() async {
+    final result = await _request('POST', '/delete', null, null, '删除机位');
+    if (result['stationId'] != profile.stationId) {
+      throw StateError('机位删除结果不一致，请刷新核对');
+    }
+  }
 
   Future<Map<String, dynamic>> _request(
     String verb,

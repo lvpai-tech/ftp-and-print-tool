@@ -20,6 +20,27 @@ String _stamp(Object? value) {
   return instant == null ? '未记录' : formatWallClock(shanghaiWallClock(instant));
 }
 
+String _windowsCode(int status) =>
+    '0x${status.toRadixString(16).toUpperCase().padLeft(8, '0')}';
+
+String? _windowsHint(Json reading, String reason) {
+  if (reading['windowsStatus'] is! int ||
+      !const {'故障', '离线', '不可用'}.contains(reason)) {
+    return null;
+  }
+  if (reading['workOffline'] == true) {
+    return 'Windows 已启用「脱机使用打印机」。请在系统打印队列中核对脱机设置。';
+  }
+  final check = switch (reading['portType']) {
+    'USB' => '请检查电源和 USB 连接线。',
+    'WSD' => '请检查电源、局域网连接和 Windows 设备发现状态。',
+    'EpsonNet' => '请检查电源、网络和 EpsonNet 打印端口配置。',
+    'TCP/IP' => '请检查电源、网络和打印机 IP 地址是否与端口配置一致。',
+    _ => '请检查电源、设备连接和系统打印队列。',
+  };
+  return '暂不向这台打印机派单。$check工作台会自动复查，已有作业请先核对出纸。';
+}
+
 String _eventText(Json row) {
   final status = row['action'] == '试打印'
       ? row['status']
@@ -150,7 +171,9 @@ class _PrinterDiagnosticsState extends State<_PrinterDiagnostics> {
             snapshot != null &&
             (snapshot['checkedAt'] as int) > (live['checkedAt'] as int? ?? 0) &&
             (live['status'] != snapshot['status'] ||
-                live['reason'] != snapshot['reason'])
+                live['reason'] != snapshot['reason'] ||
+                live['windowsStatus'] != snapshot['windowsStatus'] ||
+                live['workOffline'] != snapshot['workOffline'])
         ? snapshot
         : live;
     final close = TextButton(
@@ -165,10 +188,16 @@ class _PrinterDiagnosticsState extends State<_PrinterDiagnostics> {
       );
     }
     final issue = _hasIssue(r);
+    final communication = _communication(r);
     final auto = bridge.state['autoPrint'] == true && r['autoPrint'] != false;
     final reported = _reason(r);
     final reason = _primaryReason(reported);
+    final windowsHint = _windowsHint(r, reason);
     final facts = <String>[
+      if (r['windowsStatus'] case final int code) ...[
+        'Windows 状态　${_windowsCode(code)}',
+        '连接类型　${(r['portType'] as String?)?.isNotEmpty == true ? r['portType'] : '未识别'}',
+      ],
       '打印机　${widget.printer}',
       '自动打印　${auto ? '已开启' : '已关闭'}',
       '最近检测　${_stamp(r['checkedAt'])}',
@@ -179,11 +208,13 @@ class _PrinterDiagnosticsState extends State<_PrinterDiagnostics> {
       ],
     ];
     final technical = [
+      if (r['workOffline'] == true) 'Windows 脱机使用打印机　已启用',
       if (reported != reason) '系统报告　$reported',
       '工作台 $version · ${Platform.operatingSystem}',
       for (final e in {
         'driver': Platform.isMacOS ? 'CUPS 机型与驱动' : '驱动',
-        'portType': Platform.isMacOS ? '连接类型' : '端口类型',
+        if (r['windowsStatus'] == null)
+          'portType': Platform.isMacOS ? '连接类型' : '端口类型',
         'reportedFlags': '系统状态',
         'reasonCode': '状态码',
         'failure': '读取错误',
@@ -205,6 +236,9 @@ class _PrinterDiagnosticsState extends State<_PrinterDiagnostics> {
           for (final row in rows)
             [
               _eventText(row),
+              if (row['windowsStatus'] case final int status)
+                _windowsCode(status),
+              if (row['workOffline'] == true) '脱机模式',
               if (row['reportedFlags'] case final String flags
                   when flags.isNotEmpty)
                 flags,
@@ -213,14 +247,18 @@ class _PrinterDiagnosticsState extends State<_PrinterDiagnostics> {
         ].join('\n');
         return WorkstationFormDialog(
           width: 580,
-          title: issue ? '故障详情' : '打印机状态',
+          title: communication
+              ? '异常详情'
+              : issue
+              ? '故障详情'
+              : '打印机状态',
           content: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: issue
+                  color: issue || communication
                       ? const Color(0xfffff6e8)
                       : const Color(0xffeff5ff),
                   borderRadius: BorderRadius.circular(8),
@@ -229,15 +267,29 @@ class _PrinterDiagnosticsState extends State<_PrinterDiagnostics> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      issue && reason == '故障' ? '系统打印队列报告故障' : reason,
+                      communication
+                          ? 'Epson 驱动报告通信异常（COM_001）'
+                          : windowsHint != null
+                          ? 'Windows 打印队列 · ${_queueReason(r)}'
+                          : issue && reason == '故障'
+                          ? '系统打印队列报告故障'
+                          : reason,
                       style: TextStyle(
                         fontWeight: FontWeight.w600,
-                        color: issue
+                        color: issue || communication
                             ? WorkstationStyle.warn
                             : WorkstationStyle.ink,
                       ),
                     ),
-                    if (issue)
+                    if (communication)
+                      Text(
+                        issue
+                            ? '暂不向这台打印机派单，工作台会自动复查。请检查网络和设备面板。若队列空闲且面板正常，可用 Mac 打印测试页，确认出纸后点「重新检测」。'
+                            : '队列空闲，近期作业已由 Mac 报告完成。驱动仍有通信警告，请核对实际出纸。',
+                      )
+                    else if (windowsHint != null)
+                      Text(windowsHint)
+                    else if (issue)
                       Text(
                         r['status'] == 'unavailable'
                             ? '无法确认设备是否就绪，请检查系统打印队列。'

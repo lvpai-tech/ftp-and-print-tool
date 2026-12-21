@@ -60,7 +60,7 @@ class PhotoBatchTimeline extends StatefulWidget {
   State<PhotoBatchTimeline> createState() => _PhotoBatchTimelineState();
 }
 
-const _batchThumbnailHeight = 100.0;
+const _batchThumbnailHeight = 136.0;
 const _maxSelection = 100;
 const _batchStatuses = {
   'all': '全部状态',
@@ -212,6 +212,90 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
       !_working &&
       !_selecting &&
       photo.batch['id'] != target['id'];
+
+  Json _version(Json photo, {int advance = 0}) => {
+    'photoId': photo['id'],
+    'revision': (photo['revision'] as int) + advance,
+  };
+
+  Future<void> _regroup(
+    String action,
+    List<List<Json>> groups, {
+    List<List<Json>>? undo,
+  }) async {
+    if (!_canWrite || _loading || _working || _selecting) return;
+    final scope = _range;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.removeCurrentSnackBar();
+    setState(() => _working = true);
+    try {
+      final result = await widget.call('regroupPhotoBatches', [
+        scope,
+        {'groups': groups},
+      ]) as Json;
+      if (result['photoCount'] != groups.expand((g) => g).length ||
+          result['groupCount'] != groups.length) {
+        throw StateError('分组回执不完整，请刷新核对。');
+      }
+      if (!mounted) return;
+      await _load();
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(undo == null ? '已撤销$action' : '已$action，取片卡归属未变'),
+          duration: const Duration(seconds: 10),
+          action: undo == null
+              ? null
+              : SnackBarAction(
+                  label: '撤销$action',
+                  onPressed: () {
+                    if (mounted &&
+                        _station == scope['stationId'] &&
+                        _range['from'] == scope['from']) {
+                      _regroup(action, undo);
+                    }
+                  },
+                ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      await _load();
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('分组未确认，请核对最新结果：${appErrorMessage(error)}')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
+  void _repartition(String action, List<Json> batches, List<List<Json>> parts) {
+    _regroup(
+      action,
+      [
+        for (final part in parts)
+          if (part.isNotEmpty) part.map(_version).toList(),
+      ],
+      undo: [
+        for (final batch in batches)
+          [for (final photo in _photos(batch)) _version(photo, advance: 1)],
+      ],
+    );
+  }
+
+  void _drop(_Dragged item, Json target) {
+    if (!_canDrop(item, target)) return;
+    _repartition(
+      '移动',
+      [item.batch, target],
+      [
+        _photos(item.batch).where((p) => p['id'] != item.photo['id']).toList(),
+        [..._photos(target), item.photo],
+      ],
+    );
+  }
 
   Future<void> _move(_Dragged item, [Json? initialTarget]) async {
     final targets = _statusBatches
@@ -433,11 +517,14 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
 
   Future<void> _assign({
     _Dragged? single,
+    _SelectedGroup? whole,
     ({_SelectedGroup group, Json source, CardCodeChoice choice})? retry,
   }) async {
     if (!_canWrite || _working || _loading) return;
     final groups = <_SelectedGroup>[
-      if (retry != null)
+      if (whole != null)
+        whole
+      else if (retry != null)
         retry.group
       else if (single != null)
         (batch: single.batch, photos: [single.photo])
@@ -446,7 +533,8 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     ];
     if (groups.isEmpty) return;
     final photos = groups.expand((group) => group.photos).toList();
-    final byCode = groups.every((group) => _unassigned(group.batch));
+    final byCode =
+        whole != null || groups.every((group) => _unassigned(group.batch));
     final targets = _batches
         .where(
           (target) => groups.every((group) => _isTarget(group.batch, target)),
@@ -464,7 +552,8 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
           groups: groups,
           targets: targets,
           byCode: byCode,
-          singleCode: single != null,
+          singleCode: single != null || whole != null,
+          wholeBatch: whole != null,
           station: station == null ? '' : _stationName(station),
           candidate: single == null ? retry?.choice.code ?? _candidate : null,
           barcode: single == null
@@ -472,8 +561,15 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
               : null,
           initialCardPhotoId: retry?.source['id'] as String?,
           thumbnail: _thumbnail,
-          save: (fields, cardPhotoIds) =>
-              _saveCorrection(photos, fields, cardPhotoIds: cardPhotoIds),
+          save: (fields, cardPhotoIds) => _saveCorrection(photos, {
+            ...fields,
+            if (whole != null)
+              'batchScope': {
+                'from': _range['from'],
+                'to': _range['to'],
+                'members': _photos(whole.batch).map(_version).toList(),
+              },
+          }, cardPhotoIds: cardPhotoIds),
         ),
       );
       if (result != null && mounted) {
@@ -1211,82 +1307,54 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
 
   Widget _timelineItem(List<Json> batches, int index, {required bool wide}) {
     final batch = batches[index];
-    final first = index == 0;
     final last = index == batches.length - 1;
     final gap = last
         ? -1
         : _received(batch)
               .difference(_received(_photos(batches[index + 1]).last))
               .inSeconds;
-    final timestamp = _BatchTimestamp(wall: _wall(batch), wide: wide);
-    return Stack(
+    final next = last || _directory != 'all' || _cardTailQuery.isNotEmpty
+        ? null
+        : batches[index + 1];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (wide && !(first && last))
-          Positioned(
-            left: 7,
-            top: first ? 21 : 0,
-            bottom: last ? null : 0,
-            height: last ? 21 : null,
-            width: 2,
-            child: const ColoredBox(color: WorkstationStyle.line),
-          ),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            DragTarget<_Dragged>(
-              onWillAcceptWithDetails: (details) =>
-                  _canDrop(details.data, batch),
-              onAcceptWithDetails: (details) => _move(details.data, batch),
-              builder: (context, hovering, _) {
-                final card = _batchCard(batch, hovering.isNotEmpty);
-                return wide
-                    ? Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          SizedBox(width: 116, child: timestamp),
-                          Expanded(child: card),
-                        ],
-                      )
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [timestamp, card],
-                      );
-              },
-            ),
-            if (!last)
-              Padding(
-                padding: EdgeInsets.fromLTRB(wide ? 24 : 4, 6, 0, 6),
-                child: gap < 0
-                    ? const SizedBox(height: 8)
-                    : Row(
-                        children: [
-                          const Icon(
-                            Icons.schedule,
-                            size: 14,
-                            color: WorkstationStyle.muted,
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              '间隔 ${_gap(gap)}',
-                              style: WorkText.caption.copyWith(
-                                color: WorkstationStyle.muted,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-              ),
-          ],
+        DragTarget<_Dragged>(
+          onWillAcceptWithDetails: (details) => _canDrop(details.data, batch),
+          onAcceptWithDetails: (details) => _drop(details.data, batch),
+          builder: (context, hovering, _) =>
+              _batchCard(batch, hovering.isNotEmpty, next),
         ),
+        if (!last)
+          Padding(
+            padding: EdgeInsets.fromLTRB(wide ? 24 : 4, 6, 0, 6),
+            child: gap < 0
+                ? const SizedBox(height: 8)
+                : Row(
+                    children: [
+                      const Icon(
+                        Icons.schedule,
+                        size: 14,
+                        color: WorkstationStyle.muted,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          '间隔 ${_gap(gap)}',
+                          style: WorkText.caption.copyWith(
+                            color: WorkstationStyle.muted,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
       ],
     );
   }
 
-  Widget _batchCard(Json batch, bool hovering) {
+  Widget _batchCard(Json batch, bool hovering, Json? next) {
     final photos = [..._photos(batch)];
     if (photos.every((photo) => _shotAt(photo) != null)) {
       photos.sort((first, second) {
@@ -1297,6 +1365,21 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                   .compareTo(BigInt.parse(second['id'] as String));
       });
     }
+    final eligible = photos
+        .where((p) => _canSelect(p) && !_isDetectedCardPhoto(p))
+        .toList();
+    final cardIds = photos
+        .map((p) => p['assignedCardId'])
+        .whereType<String>()
+        .toSet();
+    final merge = next != null && _canWrite && !_selecting;
+    final abnormal =
+        _intervalThreshold != null &&
+        Iterable.generate(max(0, photos.length - 1)).any(
+          (i) =>
+              (_intervalSeconds(photos[i], photos[i + 1]) ?? 0) >
+              _intervalThreshold!,
+        );
     final status = batch['status'];
     final pending = _unassigned(batch);
     final canSelectGroup = _selecting && photos.any(_canSelect);
@@ -1324,7 +1407,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         WorkstationStyle.brandText,
         WorkstationStyle.accentSoft,
       ),
-      _ => (WorkstationStyle.muted, WorkstationStyle.bg),
+      _ => (WorkstationStyle.ok, WorkstationStyle.okSoft),
     };
     final textScaler = MediaQuery.textScalerOf(context);
     final lineHeight = WorkText.captionLineHeight(textScaler);
@@ -1376,6 +1459,28 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                           color: statusColor,
                           soft: statusBackground,
                         ),
+                        if (photos.isNotEmpty)
+                          Tooltip(
+                            message: '收图时间 ${_wall(batch)}',
+                            child: Text(
+                              '${_displayTime(photos.first)} – ${_displayTime(photos.last)}',
+                              style: WorkText.caption.copyWith(
+                                color: WorkstationStyle.muted,
+                              ),
+                            ),
+                          ),
+                        if (cardIds.length > 1)
+                          StatusTag(
+                            label: '涉及 ${cardIds.length} 张取片卡',
+                            color: const Color(0xffbb3266),
+                            soft: const Color(0xfffceff4),
+                          ),
+                        if (abnormal)
+                          const StatusTag(
+                            label: '异常间隔',
+                            color: Color(0xffbb3266),
+                            soft: Color(0xfffceff4),
+                          ),
                         Text(
                           '$count 张游客照${cardCount == 0 ? '' : ' · $cardCount 张卡片照'}'
                           '${detectedCount == 0 ? '' : ' · $detectedCount 张取片卡照片'}',
@@ -1410,6 +1515,20 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                         ),
                         label: const Text('重新识别'),
                       ),
+                    if (_canWrite && !_selecting)
+                      OutlinedButton.icon(
+                        onPressed:
+                            _loading ||
+                                _working ||
+                                eligible.isEmpty ||
+                                eligible.length > 100
+                            ? null
+                            : () => _assign(
+                                whole: (batch: batch, photos: eligible),
+                              ),
+                        icon: const Icon(Icons.qr_code, size: 17),
+                        label: const Text('设置取片码'),
+                      ),
                     if (canSelectGroup)
                       FilledButton.tonal(
                         onPressed: _loading || _working
@@ -1423,7 +1542,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                       ),
                     if (hovering)
                       Text(
-                        '松开后确认移动',
+                        '松开后仅调整分组',
                         style: WorkText.caption.copyWith(
                           color: WorkstationStyle.accent,
                         ),
@@ -1447,27 +1566,46 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                 ),
             ],
           ),
-          const Divider(height: 14, color: WorkstationStyle.line),
+          const SizedBox(height: 10),
           SizedBox(
             height:
-                _batchThumbnailHeight +
-                max(
-                  26.0,
-                  8 + lineHeight * (captionLines + (hasEstimatedTime ? 1 : 0)),
-                ),
+                _batchThumbnailHeight + (hasEstimatedTime ? lineHeight + 4 : 0),
             child: ListView.separated(
               key: PageStorageKey(batch['id']),
               primary: false,
               scrollDirection: Axis.horizontal,
-              itemCount: photos.length,
-              separatorBuilder: (_, index) =>
-                  _interval(photos[index], photos[index + 1]),
-              itemBuilder: (_, index) => _photoTile(
-                photos[index],
-                batch,
-                hasDestination,
-                captionLines,
-              ),
+              itemCount: photos.length + (merge ? 1 : 0),
+              separatorBuilder: (_, index) => index + 1 == photos.length
+                  ? const SizedBox(width: 12)
+                  : _interval(batch, photos, index),
+              itemBuilder: (_, index) => index == photos.length && next != null
+                  ? Center(
+                      child: TextButton(
+                        onPressed: _working || _loading
+                            ? null
+                            : () => _repartition(
+                                '合并',
+                                [batch, next],
+                                [
+                                  [...photos, ..._photos(next)],
+                                ],
+                              ),
+                        child: const Column(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: 5,
+                          children: [
+                            Icon(Icons.swap_horiz, size: 24),
+                            Text('合并后组'),
+                          ],
+                        ),
+                      ),
+                    )
+                  : _photoTile(
+                      photos[index],
+                      batch,
+                      hasDestination,
+                      captionLines,
+                    ),
             ),
           ),
         ],
@@ -1482,7 +1620,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     int captionLines,
   ) {
     final ending = photo['ending'] == true;
-    final time = _time(photo);
+    final time = _displayTime(photo);
     final id = photo['id'] as String;
     final canMove =
         _canWrite && !_selecting && hasDestination && !_working && !_loading;
@@ -1529,7 +1667,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
       ],
     );
     return SizedBox(
-      width: 136,
+      width: 110,
       child: Column(
         children: [
           SizedBox(
@@ -1632,21 +1770,40 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                       ),
                     ),
                   ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: const BoxDecoration(
+                        borderRadius: BorderRadius.vertical(
+                          bottom: Radius.circular(8),
+                        ),
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Colors.transparent, Color(0xbb000000)],
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(3, 18, 3, 6),
+                        child: Text(
+                          '${_photoType(photo)} $time',
+                          textAlign: TextAlign.center,
+                          maxLines: max(2, captionLines),
+                          overflow: TextOverflow.ellipsis,
+                          style: WorkText.caption.copyWith(
+                            fontSize: 11,
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ],
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '${_photoType(photo)} $time',
-            textAlign: TextAlign.center,
-            maxLines: captionLines,
-            overflow: TextOverflow.ellipsis,
-            style: WorkText.caption.copyWith(
-              fontWeight: ending ? FontWeight.w600 : FontWeight.w400,
-              fontFeatures: const [FontFeature.tabularFigures()],
-              color: ending
-                  ? WorkstationStyle.brandText
-                  : WorkstationStyle.muted,
             ),
           ),
           if (photo['estimatedReceivedAt'] == true)
@@ -1661,37 +1818,62 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     );
   }
 
-  Widget _interval(Json before, Json after) {
+  String _displayTime(Json photo) {
+    final shot = _shotAt(photo);
+    return shot == null ? _time(photo) : formatWallClock(shot).substring(11);
+  }
+
+  int? _intervalSeconds(Json before, Json after) {
     final first = _shotAt(before);
     final second = _shotAt(after);
-    final seconds = first == null || second == null
+    return first == null || second == null
         ? null
         : second.difference(first).inSeconds.abs();
+  }
+
+  Widget _interval(Json batch, List<Json> photos, int index) {
+    final before = photos[index], after = photos[index + 1];
+    final seconds = _intervalSeconds(before, after);
     final threshold = _intervalThreshold;
     final over = seconds != null && threshold != null && seconds > threshold;
     final label = seconds == null ? '拍摄间隔未知' : '间隔 ${_gap(seconds)}';
-    return SizedBox(
-      width: 46,
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: Padding(
-          padding: const EdgeInsets.only(top: _batchThumbnailHeight),
-          child: IconButton.outlined(
+    final text = seconds == null
+        ? '未知'
+        : "${(seconds ~/ 60).toString().padLeft(2, '0')}′${(seconds % 60).toString().padLeft(2, '0')}″";
+    final enabled = _canWrite && !_loading && !_working && !_selecting;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Tooltip(
+          message:
+              (over ? '$label，超过 $threshold 秒阈值' : label) +
+              (enabled ? ' · 点击切分，长按预览' : ''),
+          child: OutlinedButton(
             key: ValueKey('photo-interval-${before['id']}-${after['id']}'),
-            tooltip: over ? '$label，超过 $threshold 秒阈值' : label,
-            constraints: const BoxConstraints.tightFor(width: 26, height: 26),
-            style: IconButton.styleFrom(
-              padding: EdgeInsets.zero,
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 7),
+              minimumSize: const Size(54, 28),
               foregroundColor: over
-                  ? WorkstationStyle.warn
+                  ? const Color(0xffbc3067)
                   : WorkstationStyle.muted,
-              side: const BorderSide(color: WorkstationStyle.line),
+              backgroundColor: over
+                  ? const Color(0xfffceff4)
+                  : WorkstationStyle.subtle,
+              side: BorderSide(
+                color: over ? const Color(0xffee9cb9) : WorkstationStyle.line,
+              ),
+              textStyle: WorkText.caption,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-            onPressed: !_canWrite || _loading || _working
+            onPressed: !enabled
                 ? null
-                : () => _split(before, after, label),
-            icon: const Icon(Icons.schedule, size: 14),
+                : () => _repartition(
+                    '切分',
+                    [batch],
+                    [photos.sublist(0, index + 1), photos.sublist(index + 1)],
+                  ),
+            onLongPress: !enabled ? null : () => _split(before, after, label),
+            child: Text(text),
           ),
         ),
       ),
@@ -1699,6 +1881,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
   }
 
   Future<void> _split(Json before, Json after, String label) async {
+    ScaffoldMessenger.of(context).removeCurrentSnackBar();
     setState(() => _working = true);
     final point = {'beforePhotoId': before['id'], 'afterPhotoId': after['id']};
     try {
@@ -1996,71 +2179,6 @@ class _MovePhotoOptions extends StatelessWidget {
   }
 }
 
-class _BatchTimestamp extends StatelessWidget {
-  const _BatchTimestamp({required this.wall, required this.wide});
-
-  final String wall;
-  final bool wide;
-
-  @override
-  Widget build(BuildContext context) {
-    final time = Text(
-      wall.substring(11),
-      style: WorkText.card.copyWith(
-        color: WorkstationStyle.ink,
-        fontFeatures: const [FontFeature.tabularFigures()],
-      ),
-    );
-    final date = Text(
-      wall.substring(0, 10),
-      style: WorkText.caption.copyWith(
-        color: WorkstationStyle.muted,
-        fontFeatures: const [FontFeature.tabularFigures()],
-      ),
-    );
-    return Padding(
-      padding: wide
-          ? const EdgeInsets.only(top: 11, right: 8)
-          : const EdgeInsets.only(bottom: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const SizedBox(
-            width: 16,
-            height: 20,
-            child: Center(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: WorkstationStyle.accent,
-                  shape: BoxShape.circle,
-                  border: Border.fromBorderSide(
-                    BorderSide(color: WorkstationStyle.accentSoft, width: 2),
-                  ),
-                ),
-                child: SizedBox.square(dimension: 12),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: wide
-                ? Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [time, const SizedBox(height: 2), date],
-                  )
-                : Wrap(
-                    spacing: 8,
-                    runSpacing: 2,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [time, date],
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _BatchMessage extends StatelessWidget {
   const _BatchMessage({
     required this.icon,
@@ -2274,6 +2392,7 @@ class _AssignmentDialog extends StatefulWidget {
     required this.targets,
     required this.byCode,
     required this.singleCode,
+    required this.wholeBatch,
     required this.station,
     required this.candidate,
     required this.barcode,
@@ -2286,6 +2405,7 @@ class _AssignmentDialog extends StatefulWidget {
   final List<Json> targets;
   final bool byCode;
   final bool singleCode;
+  final bool wholeBatch;
   final String station;
   final String? candidate;
   final String? barcode;
@@ -2386,7 +2506,9 @@ class _AssignmentDialogState extends State<_AssignmentDialog> {
               '${widget.station.isEmpty ? '' : '${widget.station} · '}已选 $count 张照片',
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
-            if (available) ...[
+            if (widget.wholeBatch)
+              const Text('仅设置本批可处理的游客照。结束照、卡片照、取片卡照片及受限照片不参与。设置会改变游客扫码可见的照片。')
+            else if (available) ...[
               const Text(
                 '逐张确认是否游客照',
                 style: TextStyle(fontWeight: FontWeight.w700),
@@ -2429,7 +2551,9 @@ class _AssignmentDialogState extends State<_AssignmentDialog> {
                               subtitle: const Text('是否游客照'),
                               value: !_cardPhotoIds.contains(photo['id']),
                               onChanged:
-                                  editable && photo['assetRole'] == 'PHOTO'
+                                  !widget.wholeBatch &&
+                                      editable &&
+                                      photo['assetRole'] == 'PHOTO'
                                   ? (value) => setState(() {
                                       final id = photo['id'] as String;
                                       if (value == true) {

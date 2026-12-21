@@ -66,6 +66,7 @@ class NativePrintRuntime {
   bool get _backgroundPrinting => _runs.values.any((run) => run.background);
   final _printerErrors = <String, ({String message, bool device})>{};
   final _printerStates = <String, PrintJson>{};
+  final _quickChecks = <String, Timer>{};
   final _probing = <String, Future<PrintJson>>{};
   _TrialPrintImage? _trialImage;
   Timer? _trialImageExpiry;
@@ -96,6 +97,8 @@ class NativePrintRuntime {
     'activateScenicProfile',
     'browseScenicProfile',
     'deleteScenicProfile',
+    'renamePrintPoint',
+    'deletePrintPoint',
     'transferJobs',
     'printJobs',
     'startSelectedPrintJob',
@@ -114,6 +117,7 @@ class NativePrintRuntime {
     'correctPhotoBatch',
     'savePhotoBatchSplit',
     'movePhotoBatchPhoto',
+    'regroupPhotoBatches',
     'removePhotoBatch',
     'removeBatchPhoto',
     'autoPrint',
@@ -129,6 +133,56 @@ class NativePrintRuntime {
   static const queryCommands = {'queryJobs', 'refreshJobs'};
 
   bool get _configured => _profile != null;
+
+  bool _reporting = false;
+
+  /// 只供同源监控提交使用，密钥不得进入界面快照、日志及诊断包。
+  PrintJson? monitorReport(String scenic, String origin) {
+    final token = _tokens[_profile?['id']];
+    if (_closed ||
+        _locked ||
+        token == null ||
+        _personnel?['scenicId'] != scenic ||
+        Uri.parse(api.base).origin != origin ||
+        !(_profile!['scenicIds'] as List).contains(scenic)) {
+      return null;
+    }
+    if (!_reporting) {
+      _reporting = true;
+      _scheduleMonitor();
+    }
+    return {
+      'token': token,
+      'state': {
+        'autoPrint': _auto,
+        'printers': _devices.map((device) {
+          final name = device['printer'] as String;
+          final job = _printing[name];
+          final issue = job?['paperIssue'];
+          final reading = _printerStates[name];
+          final checked = reading?['checkedAt'] as int?;
+          final fresh =
+              checked != null &&
+              DateTime.now().millisecondsSinceEpoch - checked < 45000;
+          return {
+            'name': name,
+            'participating': device['autoPrint'] == true,
+            'status': issue != null
+                ? 'fault'
+                : fresh
+                ? reading!['status']
+                : 'unavailable',
+            'reason': issue ?? (fresh ? reading!['reasonCode'] : null),
+            'printing': job != null,
+            'completed': job?['completedSheets'],
+            'total': job?['totalSheets'],
+            'queued': fresh && job == null ? reading!['queued'] : null,
+          };
+        }).toList(),
+      },
+    };
+  }
+
   bool get _pollingForJobs =>
       (_dispatching != null || _reconciling != null) &&
       _printing.isEmpty &&
@@ -244,6 +298,7 @@ class NativePrintRuntime {
     _listTimer?.cancel();
     _autoTimer?.cancel();
     _monitorTimer?.cancel();
+    _cancelQuickChecks();
   }
 
   void _emit() {
@@ -298,7 +353,8 @@ class NativePrintRuntime {
         ],
         'printerStates': [
           for (final device in _devices)
-            if (_printing[device['printer']]?['paperIssue'] case final String issue)
+            if (_printing[device['printer']]?['paperIssue']
+                case final String issue)
               <String, dynamic>{
                 'printer': device['printer'],
                 'location': device['location'],
@@ -309,11 +365,11 @@ class NativePrintRuntime {
               }
             else
               _printerStates[device['printer']] ??
-                {
-                  'printer': device['printer'],
-                  'status': 'unavailable',
-                  'reason': '尚未检测',
-                },
+                  {
+                    'printer': device['printer'],
+                    'status': 'unavailable',
+                    'reason': '尚未检测',
+                  },
         ],
         'recoveryJobs': [
           for (final record in _store?.records.values ?? const <PrintJson>[])
@@ -344,7 +400,9 @@ class NativePrintRuntime {
     final mutation =
         _mutations.contains(method) && !stopping && !backgroundControl;
     if (_draining &&
-        (mutation || method == 'markWaitingJob' || method == 'autoPrint' && !stopping)) {
+        (mutation ||
+            method == 'markWaitingJob' ||
+            method == 'autoPrint' && !stopping)) {
       throw StateError('工作台正在退出，已停止接受新任务');
     }
     final recovery =
@@ -450,6 +508,40 @@ class NativePrintRuntime {
     }
     if (!_configured) throw StateError('当前工作景区尚未开通打印');
     switch (method) {
+      case 'renamePrintPoint':
+      case 'deletePrintPoint':
+        _assertCanSwitch();
+        if (_personnel == null) throw StateError('请先登录工作台');
+        final input = printObject(first, '打印点参数无效');
+        final id = input['id'];
+        if (!_allowed(_profiles).any((row) => row['id'] == id)) {
+          throw StateError('打印档案不属于当前景区');
+        }
+        final deleting = method == 'deletePrintPoint';
+        final expected = deleting ? input['pointId'] : input['location'];
+        if (expected is! String || expected.trim().isEmpty) {
+          throw StateError('打印点参数不完整');
+        }
+        final result = await _json(
+          deleting ? '/point/delete' : '/point/rename',
+          token: _tokens[id]!,
+          post: true,
+          body: deleting ? null : {'location': expected},
+        );
+        if (result != expected) throw StateError('打印点操作结果不一致，请刷新核对');
+        _pointsCache = null;
+        if (deleting) {
+          final remaining = _profiles.where((row) => row['id'] != id).toList();
+          await _persist({
+            ..._raw,
+            'scenicProfiles': remaining,
+            if (_profile?['id'] == id)
+              'activeScenicProfileId': _allowed(remaining).firstOrNull?['id'],
+          });
+          _tokens.remove(id);
+        }
+        if (_configured) _refreshLater();
+        return snapshot();
       case 'getPointBinding':
         final profile = _allowed(_profiles)
             .where((row) => row['id'] == first)
@@ -565,7 +657,11 @@ class NativePrintRuntime {
         await _markWaitingJob(printId(first), args[1] as int, args[2] as bool);
         return snapshot();
       case 'retryWaitingMark':
-        await _retryWaitingMark(printId(first), args[1] as int, args[2] as bool);
+        await _retryWaitingMark(
+          printId(first),
+          args[1] as int,
+          args[2] as bool,
+        );
         return snapshot();
       case 'confirmInterrupted':
         await _confirmInterrupted(first as Map);
@@ -646,6 +742,7 @@ class NativePrintRuntime {
       _clearPage();
       _lastError = _recoveryError = '';
     }
+    _cancelQuickChecks();
     _printerStates.clear();
     _printerErrors.clear();
     _emit();
@@ -976,13 +1073,7 @@ class NativePrintRuntime {
       'base': api.base,
       'autoPrint': false,
       'activeScenicProfileId': id,
-      'scenicProfiles': [
-        ..._profiles.where(
-          (row) =>
-              row['id'] != id && !(row['scenicIds'] as List).contains(scenic),
-        ),
-        entry,
-      ],
+      'scenicProfiles': [..._profiles.where((row) => row['id'] != id), entry],
     });
     _refreshLater();
     return snapshot();

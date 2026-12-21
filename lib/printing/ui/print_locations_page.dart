@@ -4,6 +4,7 @@ import '../../ui/app_dialogs.dart';
 import '../../ui/design.dart';
 import '../../ui/point_binding.dart';
 import '../../ui/workstation_selectable_text.dart';
+import '../../ui/workstation_form_dialog.dart';
 import '../../workstation_session.dart';
 import '../print_bridge.dart';
 import 'design.dart';
@@ -12,7 +13,7 @@ import 'print_enrollment_panel.dart';
 bool printLocationSwitchLocked(PrintBridge bridge) =>
     bridge.busy || bridge.state['autoPrint'] == true;
 
-class PrintLocationsPage extends StatelessWidget {
+class PrintLocationsPage extends StatefulWidget {
   const PrintLocationsPage({
     super.key,
     required this.bridge,
@@ -29,6 +30,15 @@ class PrintLocationsPage extends StatelessWidget {
   final ValueChanged<String> onOpen;
   final Perform perform;
   final WorkstationSession? session;
+
+  @override
+  State<PrintLocationsPage> createState() => _PrintLocationsPageState();
+}
+
+class _PrintLocationsPageState extends State<PrintLocationsPage> {
+  PrintBridge get bridge => widget.bridge;
+  bool _checking = false;
+  final _versions = <String, int>{};
 
   @override
   Widget build(BuildContext context) {
@@ -82,7 +92,7 @@ class PrintLocationsPage extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    settingsButton,
+                    widget.settingsButton,
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -95,7 +105,7 @@ class PrintLocationsPage extends StatelessWidget {
                 ],
                 PrintEnrollmentPanel(
                   bridge: bridge,
-                  session: session,
+                  session: widget.session,
                   buildLocations: (locations) => Padding(
                     padding: const EdgeInsets.only(top: 16),
                     child: profiles.isEmpty
@@ -181,7 +191,7 @@ class PrintLocationsPage extends StatelessWidget {
               wide: wide,
               location: locations[profile['id']],
               current: profile['id'] == activeId,
-              canRemove: bridge.canSend && profiles.length > 1 && !locked,
+              canManage: bridge.canSend && !locked && !_checking,
               locked: locked,
             ),
         ],
@@ -198,14 +208,14 @@ class PrintLocationsPage extends StatelessWidget {
       );
     },
   );
-  static const _columns = [55, 28, 17];
+  static const _columns = [49, 22, 29];
   Widget _locationCard(
     BuildContext context,
     Json profile, {
     required bool wide,
     required String? location,
     required bool current,
-    required bool canRemove,
+    required bool canManage,
     required bool locked,
   }) {
     final id = profile['id'] as String;
@@ -227,7 +237,7 @@ class PrintLocationsPage extends StatelessWidget {
         : '当前使用';
 
     final key = ValueKey('print-location-$id');
-    final onTap = current || !locked ? () => onOpen(id) : null;
+    final onTap = current || !locked ? () => widget.onOpen(id) : null;
     final leading = Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
@@ -244,8 +254,13 @@ class PrintLocationsPage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 4,
       children: [
-        if (visible)
-          BoundStations(bridge: bridge, profileId: id, fallbackTitle: title)
+        if (widget.visible)
+          BoundStations(
+            key: ValueKey((id, _versions[id])),
+            bridge: bridge,
+            profileId: id,
+            fallbackTitle: title,
+          )
         else
           Text(title, style: WorkText.card),
       ],
@@ -256,34 +271,34 @@ class PrintLocationsPage extends StatelessWidget {
       color: active ? WorkstationStyle.ok : WorkstationStyle.muted,
       soft: active ? WorkstationStyle.okSoft : WorkstationStyle.bg,
     );
-    final actions = Row(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.end,
+    final actions = Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        if (!current)
-          PopupMenuButton<String>(
-            tooltip: '打印点操作',
-            icon: const WorkGlyph(WorkIcon.moreH),
-            enabled: canRemove,
-            onSelected: (_) => _remove(context, id, title),
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'remove', child: Text('从本机移除')),
-            ],
-          ),
-        if (onTap == null)
-          const Icon(
-            Icons.lock_outline,
-            size: 20,
-            color: WorkstationStyle.muted,
-          )
-        else
-          const WorkGlyph(WorkIcon.chevR, color: WorkstationStyle.muted),
+        TextButton(
+          onPressed: canManage ? () => _manage(id, deleting: false) : null,
+          child: const Text('编辑'),
+        ),
+        TextButton(
+          style: TextButton.styleFrom(foregroundColor: WorkstationStyle.bad),
+          onPressed: canManage ? () => _manage(id, deleting: true) : null,
+          child: const Text('删除'),
+        ),
+        if (wide)
+          if (onTap == null)
+            const Icon(
+              Icons.lock_outline,
+              size: 20,
+              color: WorkstationStyle.muted,
+            )
+          else
+            const WorkGlyph(WorkIcon.chevR, color: WorkstationStyle.muted),
       ],
     );
     if (wide) {
       return InkWell(
         key: key,
-        onTap: onTap,
+        onTap: _checking ? null : onTap,
         hoverColor: WorkstationStyle.accentSoft,
         child: WorkTableRow(
           flex: _columns,
@@ -317,26 +332,107 @@ class PrintLocationsPage extends StatelessWidget {
           title: identity,
           subtitle: Padding(
             padding: const EdgeInsets.only(top: 4),
-            child: Align(alignment: Alignment.centerLeft, child: badge),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                badge,
+                Align(alignment: Alignment.centerRight, child: actions),
+              ],
+            ),
           ),
-          onTap: onTap,
-          trailing: actions,
+          onTap: _checking ? null : onTap,
+          trailing: onTap == null
+              ? null
+              : const WorkGlyph(WorkIcon.chevR, color: WorkstationStyle.muted),
         ),
       ),
     );
   }
 
-  Future<void> _remove(BuildContext context, String id, String title) async {
-    final agreed = await showAppConfirm(
-      context,
-      destructive: true,
-      title: '从本机移除打印点？',
-      message: '将从本机列表移除「$title」。景区的工单和打印记录会保留。',
-      action: '移除',
+  Future<void> _manage(String id, {required bool deleting}) async {
+    if (_checking) return;
+    setState(() => _checking = true);
+    try {
+      final point = await loadPrintPoint(bridge, id);
+      if (!mounted || !widget.visible) return;
+      if (deleting) {
+        if (point.stations.isNotEmpty) {
+          await showAppMessage(
+            context,
+            title: '请先解绑上传点',
+            message:
+                '「${point.title}」仍绑定 ${point.stations.length} 个上传点。请在「上传照片」中将这些机位切换到其他打印点，再回来删除。',
+          );
+          return;
+        }
+        final agreed = await showAppConfirm(
+          context,
+          destructive: true,
+          title: '删除打印点？',
+          message:
+              '将从整个景区删除「${point.title}」，并撤销该设备的打印授权。历史工单和打印记录保留，重新开通需再次申请。',
+          action: '删除',
+        );
+        if (!agreed || !mounted) return;
+        await widget.perform('deletePrintPoint', [
+          {'id': id, 'pointId': point.id},
+        ]);
+      } else {
+        final name = await _edit(point.location);
+        if (name == null || !mounted) return;
+        await widget.perform('renamePrintPoint', [
+          {'id': id, 'location': name},
+        ]);
+      }
+    } catch (error) {
+      if (mounted) {
+        await showAppMessage(
+          context,
+          title: '无法获取打印点信息',
+          message: appErrorMessage(error),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _checking = false;
+          _versions[id] = (_versions[id] ?? 0) + 1;
+        });
+      }
+    }
+  }
+
+  Future<String?> _edit(String original) {
+    var name = original;
+    return showDialog<String>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => WorkstationFormDialog(
+          title: '编辑打印点',
+          content: TextFormField(
+            initialValue: original,
+            autofocus: true,
+            maxLength: 100,
+            decoration: const InputDecoration(
+              labelText: '打印点名称',
+              helperText: '保存后对整个景区生效',
+            ),
+            onChanged: (value) => update(() => name = value.trim()),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: name.isEmpty || name == original || name.length > 100
+                  ? null
+                  : () => Navigator.pop(context, name),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
     );
-    if (!agreed || !context.mounted) return;
-    await perform('deleteScenicProfile', [
-      {'id': id},
-    ]);
   }
 }

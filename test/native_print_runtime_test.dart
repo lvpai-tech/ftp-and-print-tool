@@ -8,6 +8,7 @@ import 'package:lvpai_ftp_client/printing/native/print_api.dart';
 import 'package:lvpai_ftp_client/printing/native/print_devices.dart';
 import 'package:lvpai_ftp_client/printing/native/print_runtime.dart';
 import 'package:lvpai_ftp_client/printing/native/print_store.dart';
+import 'package:lvpai_ftp_client/printing/native/windows_spooler.dart';
 import 'package:path/path.dart' as p;
 
 const profile = '00000000-0000-4000-8000-000000000001';
@@ -49,6 +50,7 @@ class TestPrinter extends NativePrintDevices {
   final jobs = <String, PrintJson>{};
   final blocking = <String, Completer<void>>{};
   final states = <String, String>{};
+  final windows = <String, PrintJson>{};
   Object? probeError;
   final queues = ['A', 'B'];
   bool clearOnCancel = false;
@@ -96,6 +98,7 @@ class TestPrinter extends NativePrintDevices {
     return {
       'printer': printer,
       'printerStatus': states[printer] ?? 'Normal',
+      ...?windows[printer],
       'jobs': [
         // Get-Jobs excludes terminal history, Get-Job-Attributes retains it.
         if (id != null ||
@@ -147,6 +150,7 @@ class TestPrintServer {
   final status = <String, String>{'1': 'QUEUED', '2': 'QUEUED', '3': 'QUEUED'};
   final completed = <String, int>{};
   final calls = <String>[];
+  String? secondToken;
   final reported = <PrintJson>[];
   final selections = <PrintJson>[];
   final previewQueries = <Map<String, String>>[];
@@ -215,7 +219,8 @@ class TestPrintServer {
       '',
     );
     calls.add(path);
-    if (request.headers.value('X-Print-Agent-Token') != token) {
+    final agentToken = request.headers.value('X-Print-Agent-Token');
+    if (agentToken == null || (agentToken != token && agentToken != secondToken)) {
       response.statusCode = 401;
       await response.close();
       return;
@@ -278,9 +283,22 @@ class TestPrintServer {
     if (path == '/me') {
       expect(request.headers.value('Authorization'), 'Bearer staff-token');
       data = {'scenicId': '1', 'scenicName': '测试景区', 'scenicCode': 'test'};
+    } else if (path == '/point/rename' || path == '/point/delete') {
+      expect(request.method, 'POST');
+      expect(request.headers.value('Authorization'), 'Bearer staff-token');
+      if (path == '/point/rename') {
+        final input = jsonDecode(await utf8.decoder.bind(request).join());
+        data = input['location'];
+      } else {
+        data = agentToken == token ? '1' : '2';
+      }
     } else if (path == '/binding') {
       expect(request.headers.value('Authorization'), 'Bearer staff-token');
-      data = {'id': '1', 'location': '东厅', 'stations': []};
+      data = {
+        'id': agentToken == token ? '1' : '2',
+        'location': agentToken == token ? '东厅' : '西厅',
+        'stations': [],
+      };
     } else if (path == '/jobs') {
       final filter = request.uri.queryParameters['printStatus'];
       final list = [
@@ -1377,6 +1395,21 @@ void main() {
     expect(backend.reported.single['reason'], contains('HTTP 503'));
   });
 
+  test('监控只向同源当前景区提交多队列状态，凭据不会进入 UI 快照', () async {
+    await start();
+    final origin = Uri.parse(backend.base).origin;
+    expect(runtime.monitorReport('2', origin), isNull);
+    expect(runtime.monitorReport('1', 'https://other.invalid'), isNull);
+    device.states['A'] = 'PaperOut';
+    await runtime.call('refreshPrinterStatus', ['A']);
+    final report = runtime.monitorReport('1', origin)!;
+    final printers = report['state']['printers'] as List;
+    expect(printers.length, greaterThanOrEqualTo(2));
+    expect(printers.firstWhere((p) => p['name'] == 'A')['reason'], 'PaperOut');
+    expect(report['token'], token);
+    expect(snapshot.toString(), isNot(contains(token)));
+  });
+
   test('诊断记录按档案和队列隔离，重启仍可查看，读取失败不记录异常原文', () async {
     await start();
     Future<PrintJson> check(String name) async =>
@@ -1417,6 +1450,91 @@ void main() {
     );
     expect(await runtime.call('printerDiagnosticEvents', ['A', other]), isEmpty);
     expect(device.submitted, isEmpty);
+  });
+
+  test('Windows 只公开连接类别，原始脱机设置与设备离线分别保留', () {
+    for (final (port, type) in [
+      ('EPEF1:private', 'EpsonNet'),
+      ('WSD-private', 'WSD'),
+      ('USB001', 'USB'),
+      ('192.0.2.10', 'TCP/IP'),
+      ('IP_192.0.2.10', 'TCP/IP'),
+      ('private-port', ''),
+    ]) {
+      final fields = windowsQueueFields(0, 0x400, port);
+      expect(fields['portType'], type);
+      expect(fields.toString(), isNot(contains(port)));
+      expect(fields['printerStatus'], 'Offline');
+      expect(fields['windowsStatus'], 0);
+      expect(fields['workOffline'], isTrue);
+    }
+    expect(windowsQueueFields(0x80, 0, 'USB001')['workOffline'], isFalse);
+    expect(windowsQueueFields(0, 0, 'USB001')['printerStatus'], 'Normal');
+  });
+
+  test('Windows 空闲设备短暂报错自动复查并唤醒派单，另一台仍脱机', () async {
+    final raw = jsonDecode(await config.readAsString()) as PrintJson;
+    await savePrintJson(config, {...raw, 'autoPrintMs': 30000});
+    device.windows['A'] = windowsQueueFields(2, 0, 'WSD-private');
+    device.windows['B'] = windowsQueueFields(0, 0x400, 'USB001');
+    backend.status.updateAll((_, _) => 'PRINTED');
+    backend.status['1'] = 'QUEUED';
+    await start();
+    await runtime.call('autoPrint', [true]);
+    await waitFor(() => (state()['printerErrors'] as Map).length == 2);
+    expect(state()['printerErrors'], {'A': '故障', 'B': '离线'});
+    expect(backend.calls, isNot(contains('/jobs/claim')));
+    final queue = await runtime.call('readSystemPrintQueue', ['A', profile]);
+    expect(queue['windowsStatus'], 2);
+    expect(queue['portType'], 'WSD');
+    expect(queue.toString(), isNot(contains('private')));
+    device.windows['A'] = windowsQueueFields(0, 0, 'WSD-private');
+    await waitFor(() => backend.reported.isNotEmpty);
+    expect(state()['autoPrint'], isTrue);
+    expect(backend.reported.single['id'], '1');
+    expect(device.submitted.toSet(), {'A'});
+    final events = await runtime.call('printerDiagnosticEvents', ['A', profile])
+        as List<PrintJson>;
+    expect(events.any((e) => e['windowsStatus'] == 2), isTrue);
+    expect(events.any((e) => e['action'] == '恢复派单检查'), isTrue);
+    expect(events.toString(), isNot(contains('private')));
+    await runtime.call('autoPrint', [false]);
+  });
+
+  test('Windows 复查仍异常不派单，混合缺纸不加速复查', () async {
+    device.windows['A'] = windowsQueueFields(0x82, 0, 'IP_192.0.2.1');
+    device.windows['B'] = windowsQueueFields(0x92, 0, 'USB002');
+    await start();
+    await runtime.call('autoPrint', [true]);
+    List<PrintJson> readings() => (state()['printerStates'] as List).cast<PrintJson>();
+    await waitFor(() => (state()['printerErrors'] as Map).length == 2);
+    final counts = [for (final r in readings()) r['occurrences'] as int];
+    await waitFor(() => readings().first['occurrences'] > counts.first);
+    expect(readings().last['occurrences'], counts.last);
+    expect(readings().last['reason'], contains('缺纸'));
+    expect(backend.calls, isNot(contains('/jobs/claim')));
+    expect(device.submitted, isEmpty);
+    expect(state()['autoPrint'], isTrue);
+    await runtime.call('autoPrint', [false]);
+  });
+
+  test('通信异常暂停领取，设备恢复后保持开关并只向恢复的设备派单', () async {
+    device.states.addAll({'A': 'EpsonCommunication', 'B': 'Offline'});
+    backend.status.updateAll((_, _) => 'PRINTED');
+    backend.status['1'] = 'QUEUED';
+    await start();
+    await runtime.call('autoPrint', [true]);
+    await waitFor(() => (state()['printerErrors'] as Map).length == 2);
+    expect(state()['printerErrors'], {'A': '通信异常', 'B': '离线'});
+    expect(backend.calls, isNot(contains('/jobs/claim')));
+    expect(state()['autoPrint'], isTrue);
+    device.states['A'] = 'Idle';
+    await runtime.call('refreshPrinterStatus', ['A']);
+    await waitFor(() => backend.reported.isNotEmpty);
+    expect(state()['autoPrint'], isTrue);
+    await runtime.call('autoPrint', [false]);
+    expect(backend.reported.single['id'], '1');
+    expect(device.submitted.toSet(), {'A'});
   });
 
   test('自动派单只展示故障原因，恢复时逐台清除提示', () async {
@@ -1947,11 +2065,55 @@ void main() {
     expect(await store.locations('2', 1), isNull);
   });
 
+  test('景区改名和删除使用人员与设备凭据，删除唯一点后清空本机档案', () async {
+    await start();
+    await runtime.call('renamePrintPoint', [
+      {'id': profile, 'location': '南厅'},
+    ]);
+    expect(backend.calls, contains('/point/rename'));
+    await expectLater(runtime.call('deletePrintPoint', [
+      {'id': 'other', 'pointId': '1'},
+    ]), throwsStateError);
+    expect(backend.calls, isNot(contains('/point/delete')));
+    await runtime.call('deletePrintPoint', [
+      {'id': profile, 'pointId': '1'},
+    ]);
+    expect(backend.calls, contains('/point/delete'));
+    expect(snapshot['configured'], isFalse);
+    expect(jsonDecode(await config.readAsString())['scenicProfiles'], isEmpty);
+  });
+
   test('绑定清单仅使用本机获准的设备凭据，不切换档案', () async {
     await start();
     final result = await runtime.call('getPointBinding', [profile]);
     expect(result['location'], '东厅');
     await expectLater(runtime.call('getPointBinding', ['other']), throwsStateError);
+    expect(snapshot['config']['activeScenicProfileId'], profile);
+  });
+
+  test('同一景区可独立激活两个打印点，重复刷新不覆盖其他点', () async {
+    const second = '00000000-0000-4000-8000-000000000002';
+    final secret = 'b' * 64;
+    backend.secondToken = secret;
+    await start();
+    for (var i = 0; i < 2; i++) {
+      await runtime.call('installPrintAuthorization', [
+        {'id': second, 'token': secret, 'scenicId': '1'},
+      ]);
+    }
+    expect(snapshot['config']['activeScenicProfileId'], second);
+    final text = await config.readAsString();
+    expect(text, isNot(contains(secret)));
+    final saved = jsonDecode(text) as PrintJson;
+    expect((saved['scenicProfiles'] as List).map((p) => p['id']), [
+      profile,
+      second,
+    ]);
+    expect((await runtime.call('getPointBinding', [profile]))['id'], '1');
+    expect((await runtime.call('getPointBinding', [second]))['id'], '2');
+    await runtime.call('activateScenicProfile', [
+      {'id': profile},
+    ]);
     expect(snapshot['config']['activeScenicProfileId'], profile);
   });
 

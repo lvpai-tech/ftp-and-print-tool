@@ -29,6 +29,7 @@ class NativePrintDevices {
     'ManualFeed': '等待手动进纸',
     'Offline': '离线',
     'Error': '故障',
+    'EpsonCommunication': '通信异常',
     'Paused': '已暂停',
     'RejectingJobs': '拒收作业',
     'DoorOpen': '盖板打开',
@@ -90,7 +91,9 @@ class NativePrintDevices {
     if (blocked.isNotEmpty) {
       return {
         'status': current.contains('Offline') ? 'offline' : 'fault',
-        'reasonCode': current.contains('Offline') ? 'Offline' : blocked.first,
+        'reasonCode':
+            status['communicationCode'] ??
+            (current.contains('Offline') ? 'Offline' : blocked.first),
         'reason': blocked.map((flag) => faults[flag]).join('、'),
       };
     }
@@ -107,7 +110,11 @@ class NativePrintDevices {
       };
     }
     if (current.any(const {'Normal', 'Idle', 'Ready'}.contains)) {
-      return {'status': 'ready', 'reasonCode': null, 'reason': ''};
+      return {
+        'status': 'ready',
+        'reasonCode': status['communicationCode'],
+        'reason': status['communicationCode'] == null ? '' : '通信警告',
+      };
     }
     return {
       'status': 'unavailable',

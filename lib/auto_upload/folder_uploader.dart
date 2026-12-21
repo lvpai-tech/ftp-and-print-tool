@@ -244,6 +244,24 @@ class FolderUploader extends ChangeNotifier {
   }
 
   List<AutoJob> get jobs => _jobs.values.toList().reversed.toList();
+
+  /// 监控只需汇总量，避免反复复制和反转整个历史队列。
+  ({int pending, int failed, bool uploading, DateTime? latest}) get runtimeCounts {
+    var pending = settling;
+    var failed = 0;
+    var uploading = false;
+    DateTime? latest;
+    for (final job in _jobs.values) {
+      if (job.state == 'failed') failed++;
+      if (job.state == 'uploading') uploading = true;
+      if (const {'pending', 'uploading', 'accepted'}.contains(job.state)) {
+        pending++;
+      }
+      final time = job.ingestedAt;
+      if (time != null && (latest == null || time.isAfter(latest))) latest = time;
+    }
+    return (pending: pending, failed: failed, uploading: uploading, latest: latest);
+  }
   int get settling => _cos == null
       ? _observations.length
       : _waiting.fold(0, (count, group) => count + group.length);
@@ -836,6 +854,7 @@ class FolderUploader extends ChangeNotifier {
     String folder,
     CosUploadProfile profile, {
     bool recovering = false,
+    bool deletingStation = false,
   }) async {
     final file = _queueFile(_cosQueueKey(folder, profile));
     if (!await file.exists()) return false;
@@ -847,10 +866,12 @@ class FolderUploader extends ChangeNotifier {
       if (recovering) {
         await history._checkPendingSources();
       } else if (!history.queueDrained) {
+        if (deletingStation) throw StateError('收图队列仍有未完成任务，请先处理后再删除机位');
         throw StateError('请先恢复原目录监听，处理完未完成任务后再更换目录');
       }
       return events.isNotEmpty;
     } on FormatException {
+      if (deletingStation) throw StateError('收图队列日志损坏，无法确认待传任务，暂不能删除机位');
       throw StateError('收图队列日志损坏，请检查日志后再更换目录');
     } on FileSystemException {
       throw StateError('无法检查收图队列，请确认没有其他客户端占用且日志可读');

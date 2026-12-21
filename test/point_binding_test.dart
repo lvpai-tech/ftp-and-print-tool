@@ -8,11 +8,15 @@ import 'package:lvpai_ftp_client/auto_upload/cos_upload.dart';
 import 'package:lvpai_ftp_client/auto_upload/station_photo_batches.dart';
 import 'package:lvpai_ftp_client/printing/print_bridge.dart';
 import 'package:lvpai_ftp_client/ui/point_binding.dart';
+import 'package:lvpai_ftp_client/printing/ui/print_locations_page.dart';
 
 class _Bridge extends PrintBridge {
+  bool failBinding = false;
+
   @override
   Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
     expect(method, 'getPointBinding');
+    if (failBinding) throw StateError('网络中断');
     return {
       'id': args.single,
       'location': '东厅',
@@ -25,6 +29,84 @@ class _Bridge extends PrintBridge {
 }
 
 void main() {
+  for (final size in const [
+    Size(460, 560),
+    Size(1280, 720),
+    Size(1440, 900),
+    Size(1920, 1080),
+  ]) {
+    testWidgets('打印点编辑、绑定拦截与确认删除 $size', (tester) async {
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final bridge = _Bridge()..connected = true;
+      final calls = <String>[];
+      Future<void> render(String id) async {
+        bridge.snapshot = {
+          'configured': true,
+          'config': {
+            'activeScenicProfileId': id,
+            'scenicProfiles': [
+              {'id': id},
+            ],
+          },
+        };
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: PrintLocationsPage(
+                bridge: bridge,
+                settingsButton: const SizedBox(),
+                onOpen: (_) => fail('操作不应打开队列'),
+                perform: (method, [args = const []]) async {
+                  calls.add(method);
+                  expect(args.single['id'], id);
+                  if (method == 'renamePrintPoint') {
+                    expect(args.single['location'], '新东厅');
+                  }
+                  if (method == 'deletePrintPoint') {
+                    expect(args.single['pointId'], id);
+                  }
+                  return true;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> tap(String label) async {
+        await tester.tap(find.text(label).last);
+        await tester.pumpAndSettle();
+      }
+
+      await render('1');
+      await tap('删除');
+      expect(find.text('请先解绑上传点'), findsOneWidget);
+      await tap('知道了');
+      expect(calls, isEmpty);
+      await tap('编辑');
+      await tester.enterText(find.byType(TextFormField), ' 新东厅 ');
+      await tester.pump();
+      await tap('保存');
+      expect(calls, ['renamePrintPoint']);
+      await render('2');
+      bridge.failBinding = true;
+      await tap('删除');
+      expect(find.text('无法获取打印点信息'), findsOneWidget);
+      bridge.failBinding = false;
+      await tap('知道了');
+      expect(calls, ['renamePrintPoint']);
+      await tap('删除');
+      await tap('取消');
+      expect(calls, ['renamePrintPoint']);
+      await tap('删除');
+      await tap('删除');
+      expect(calls, ['renamePrintPoint', 'deletePrintPoint']);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('机位切换校验双凭据和原绑定，短窗可选择并确认', (tester) async {
     await tester.binding.setSurfaceSize(const Size(760, 440));
     addTearDown(() => tester.binding.setSurfaceSize(null));

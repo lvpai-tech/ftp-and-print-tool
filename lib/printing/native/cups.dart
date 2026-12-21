@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'print_api.dart';
 
 const cupsSocket = '/private/var/run/cupsd';
+typedef _Transport = ({String label, String? host});
 typedef _Attribute = (int, String, List<Object>);
 typedef _Group = (int, Map<String, List<Object>>);
 
@@ -13,7 +14,22 @@ final class CupsPrintRejected extends StateError {
 }
 
 class PrintCups {
-  PrintCups({this.connectionFactory});
+  PrintCups({this.connectionFactory, this.checkPort = _checkPort});
+
+  static const communicationCode = 'com.epson.COM_001-error';
+  final Future<bool> Function(String) checkPort;
+  final _firstWarning = <String, int>{};
+  final _lastSubmitted = <String, int>{};
+
+  static Future<bool> _checkPort(String host) async {
+    final socket = await Socket.connect(
+      host,
+      9100,
+      timeout: const Duration(seconds: 2),
+    );
+    socket.destroy();
+    return true;
+  }
 
   final Future<ConnectionTask<Socket>> Function(Uri, String?, int?)?
   connectionFactory;
@@ -40,6 +56,7 @@ class PrintCups {
     int operation,
     String? printer, {
     int? id,
+    bool completed = false,
     List<String> fields = const [],
     List<_Attribute> operationAttributes = const [],
     List<_Attribute> jobAttributes = const [],
@@ -64,7 +81,9 @@ class PrintCups {
       if (printer != null) (0x45, 'printer-uri', ['ipp://localhost$resource']),
       if (id != null) (0x21, 'job-id', [id]),
       (0x42, 'requesting-user-name', [Platform.environment['USER'] ?? '']),
-      if (operation == 0x0a) (0x44, 'which-jobs', ['not-completed']),
+      if (operation == 0x0a)
+        (0x44, 'which-jobs', [completed ? 'completed' : 'not-completed']),
+      if (completed) (0x21, 'limit', [1]),
       if (fields.isNotEmpty) (0x44, 'requested-attributes', fields),
       ...operationAttributes,
     ];
@@ -170,7 +189,7 @@ class PrintCups {
         0x23 when value.length == 4 => ByteData.sublistView(value).getInt32(0),
         0x22 when value.length == 1 && value[0] <= 1 => value[0] == 1,
         0x32 when value.length == 9 => _resolutionLabel(value),
-        0x45 when name == 'device-uri' => _portType(
+        0x45 when name == 'device-uri' => _transport(
           utf8.decode(value, allowMalformed: true),
         ),
         _ when name == 'device-uri' => null,
@@ -257,18 +276,80 @@ class PrintCups {
         'Error',
   };
 
-  // Retain only the transport label. A CUPS URI may contain credentials.
-  static String? _portType(String address) =>
-      switch (Uri.tryParse(address)?.scheme) {
-        'usb' => 'USB',
-        'ipp' => 'IPP',
-        'ipps' => 'IPPS',
-        'dnssd' || 'mdns' => 'Bonjour',
-        'socket' => 'TCP/IP',
-        'lpd' => 'LPD',
-        'smb' => 'SMB',
-        _ => null,
-      };
+  // Never expose the URI or credentials in diagnostics.
+  static _Transport? _transport(String address) {
+    final uri = Uri.tryParse(address);
+    final label = switch (uri?.scheme) {
+      'usb' => 'USB',
+      'ipp' => 'IPP',
+      'ipps' => 'IPPS',
+      'dnssd' || 'mdns' => 'Bonjour',
+      'socket' => 'TCP/IP',
+      'lpd' => 'LPD',
+      'smb' => 'SMB',
+      _ => null,
+    };
+
+    if (label == null || uri == null) return null;
+    final direct =
+        uri.scheme == 'socket' &&
+        uri.userInfo.isEmpty &&
+        (!uri.hasPort || uri.port == 9100) &&
+        uri.host.isNotEmpty;
+    return (label: label, host: direct ? uri.host : null);
+  }
+
+  static bool _cleanCompletion(Map<String, List<Object>> job) {
+    final reasons = job['job-state-reasons'];
+    return job['job-state']?.firstOrNull == 9 &&
+        reasons != null &&
+        reasons.isNotEmpty &&
+        reasons.every(const {'none', 'job-completed-successfully'}.contains);
+  }
+
+  // Only inspect the newest terminal job. Never skip past a cancellation,
+  // failed job or unconfirmed handoff to find an older success.
+  Future<bool> _canResume(String printer, _Transport port) async {
+    final host = port.host;
+    final started = _firstWarning[printer]!;
+    try {
+      final (code, groups) = await _call(
+        0x0a,
+        printer,
+        completed: true,
+        fields: [
+          'job-id',
+          'job-state',
+          'job-state-reasons',
+          'time-at-completed',
+        ],
+      );
+      final jobs = groups.where((g) => g.$1 == 2);
+      if (code != 0 || jobs.length != 1) return false;
+      final job = jobs.single.$2;
+      final id = job['job-id']?.firstOrNull;
+      final time = job['time-at-completed']?.firstOrNull;
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      if (id is! int ||
+          id < 1 ||
+          id < (_lastSubmitted[printer] ?? 1) ||
+          !_cleanCompletion(job) ||
+          time is! int ||
+          time > now ||
+          now - time > 300) {
+        return false;
+      }
+      // A Bonjour service name isn't a TCP host. Require a fresh transfer
+      // after the warning rather than guessing a network address.
+      if (_lastSubmitted[printer] == 0 && time <= started) return false;
+      if (host == null) return time > started || id == _lastSubmitted[printer];
+      return await checkPort(host);
+    } on Exception {
+      return false;
+    } on StateError {
+      return false;
+    }
+  }
 
   Future<PrintJson> probe(String printer, int? id) async {
     final replies = await Future.wait([
@@ -320,7 +401,46 @@ class PrintCups {
         accept is! bool) {
       throw StateError('CUPS 未返回完整的打印机状态');
     }
+    final port = device?['device-uri']?.firstOrNull;
     final flags = _faults(reasons);
+    final jobs = [
+      if (!missing)
+        for (final (tag, attrs) in jobGroups)
+          if (tag == 2) _job(attrs, flags),
+    ];
+    final communication =
+        reasons.length == 1 &&
+        reasons.single == communicationCode &&
+        device?['printer-make-and-model']?.firstOrNull ==
+            'EPSON L8050 Series' &&
+        port is _Transport &&
+        (port.host != null || port.label == 'Bonjour') &&
+        accept &&
+        state != 5;
+    if (communication) {
+      _firstWarning.putIfAbsent(
+        printer,
+        () => DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      );
+      // A targeted lookup can only observe an existing sheet. It cannot
+      // authorise a new submission, or treat a missing job as complete.
+      final observed = id == null || missing ? null : jobs.single['status'];
+      final pending = observed == 'Pending' || observed == 'Processing';
+      final completed =
+          observed == 'Complete' &&
+          _cleanCompletion(jobGroups.firstWhere((group) => group.$1 == 2).$2);
+      final resume =
+          id == null &&
+          state == 3 &&
+          jobs.isEmpty &&
+          await _canResume(printer, port);
+      flags.remove('Error');
+      if (pending) flags.add('Printing');
+      if (!pending && !completed && !resume) flags.add('EpsonCommunication');
+    } else if (id == null) {
+      _firstWarning.remove(printer);
+      _lastSubmitted.remove(printer);
+    }
     if (state == 5 && flags.isEmpty) flags.add('Paused');
     if (!accept) flags.add('RejectingJobs');
     if (state == 4) flags.add('Printing');
@@ -331,13 +451,9 @@ class PrintCups {
       if (device?['printer-make-and-model']?.firstOrNull case final String model
           when model.trim().isNotEmpty)
         'driver': model.trim(),
-      if (device?['device-uri']?.firstOrNull case final String port)
-        'portType': port,
-      'jobs': [
-        if (!missing)
-          for (final (tag, attrs) in jobGroups)
-            if (tag == 2) _job(attrs, flags),
-      ],
+      if (port is _Transport) 'portType': port.label,
+      if (communication) 'communicationCode': communicationCode,
+      'jobs': jobs,
     };
   }
 
@@ -456,6 +572,11 @@ class PrintCups {
                 ..setUint8(8, 3))
               .buffer
               .asUint8List();
+    // A failed / indeterminate submission cannot reuse an older success.
+    if (_firstWarning.containsKey(printer)) {
+      _firstWarning[printer] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      _lastSubmitted[printer] = 0;
+    }
     final (status, groups) = await _call(
       2,
       printer,
@@ -511,6 +632,7 @@ class PrintCups {
     if (status >= 0x100 || id is! int || id < 1) {
       throw StateError('CUPS 未返回可核对的作业编号，请核对系统队列');
     }
+    if (_firstWarning.containsKey(printer)) _lastSubmitted[printer] = id;
     return id;
   }
 

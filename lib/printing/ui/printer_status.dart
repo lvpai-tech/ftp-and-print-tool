@@ -14,9 +14,13 @@ import '../../ui/workstation_form_dialog.dart';
 import '../../ui/workstation_selectable_text.dart';
 import '../../workstation_time.dart';
 import '../print_bridge.dart';
+import '../native/cups.dart' show PrintCups;
 
 part 'printer_diagnostics.dart';
 part 'printer_queues.dart';
+
+bool _communication(Json? reading) =>
+    reading?['reasonCode'] == PrintCups.communicationCode;
 
 String _label(Object? status) => switch (status) {
   'ready' => '就绪',
@@ -61,6 +65,15 @@ String _primaryReason(String reason) {
   return reason;
 }
 
+String _queueReason(Json reading) {
+  final reason = _primaryReason(_reason(reading));
+  if (reading['windowsStatus'] is int) {
+    if (reason == '离线' && reading['workOffline'] == true) return '脱机模式';
+    if (reason == '故障') return '系统报错';
+  }
+  return reason;
+}
+
 String _detail(Json reading) {
   final status = _label(reading['status']);
   final reason = reading['reason'];
@@ -69,7 +82,7 @@ String _detail(Json reading) {
     if (reading['location'] case final String location when location.isNotEmpty)
       location,
     if (const {'offline', 'fault'}.contains(reading['status']))
-      _primaryReason(_reason(reading))
+      _queueReason(reading)
     else if (reason is String && reason.isNotEmpty && reason != status)
       '$status（$reason）'
     else
@@ -90,13 +103,14 @@ class PrinterQueueButton extends StatelessWidget {
       return const SizedBox.shrink();
     }
     final issues = readings.where(_hasIssue).toList();
+    final warning = readings.any(_communication);
     final fault = issues.any(
       (r) => const {'offline', 'fault'}.contains(r['status']),
     );
     final (suffix, color) = switch (issues) {
       [final r] when fault => (
-        _primaryReason(_reason(r)),
-        WorkstationStyle.bad,
+        _queueReason(r),
+        _communication(r) ? WorkstationStyle.warn : WorkstationStyle.bad,
       ),
       [_] => ('状态未知', WorkstationStyle.warn),
       [_, _, ...] => (
@@ -113,6 +127,7 @@ class PrinterQueueButton extends StatelessWidget {
         '忙碌',
         WorkstationStyle.brandText,
       ),
+      _ when warning => ('通信警告', WorkstationStyle.warn),
       _ => ('', WorkstationStyle.ok),
     };
     final printing = suffix == '打印中';
@@ -123,7 +138,9 @@ class PrinterQueueButton extends StatelessWidget {
       ].join('\n'),
       child: TextButton.icon(
         style: TextButton.styleFrom(
-          foregroundColor: issues.isEmpty ? WorkstationStyle.ink : color,
+          foregroundColor: issues.isEmpty && !warning
+              ? WorkstationStyle.ink
+              : color,
           backgroundColor: color.withValues(alpha: .08),
           shape: WorkstationStyle.controlShape,
           minimumSize: const Size(0, 40),
@@ -160,7 +177,7 @@ class PrinterQueueButton extends StatelessWidget {
           constraints: const BoxConstraints(maxWidth: 168),
           child: Text(
             suffix.isEmpty ? '打印队列' : '打印队列 · $suffix',
-            style: issues.isEmpty ? null : TextStyle(color: color),
+            style: issues.isEmpty && !warning ? null : TextStyle(color: color),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
@@ -422,6 +439,7 @@ class _PrinterNotReadyDialogState extends State<_PrinterNotReadyDialog> {
 
 String _hint(String reported) {
   final reason = _primaryReason(reported);
+  if (reason == '通信异常') return '请检查打印机面板、网络和系统队列，工作台会自动复查';
   if (reason == '离线') return '请检查打印机电源和连接';
   if (reason == '卡纸') return '请清除卡纸后重新检测';
   if (reason == '缺纸') return '请补充纸张后重新检测';

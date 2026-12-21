@@ -289,6 +289,20 @@ class WorkstationAccount {
 
   static const _invalidResponse = WorkstationAccountError('工作台服务返回了无效的登录数据');
 
+  Future<void> reportRuntime(Map<String, Object> body) async {
+    final bearer = token;
+    if (bearer == null) throw const WorkstationAccountError('工作台未登录');
+    final receipt = await _request(
+      'POST',
+      '/api/operation/workstation-session/runtime/report',
+      bearer: bearer,
+      body: body,
+    );
+    if (receipt?['accepted'] is! int || receipt?['rejected'] != 0) {
+      throw const WorkstationAccountError('部分设备未通过监控授权');
+    }
+  }
+
   Future<Map<String, dynamic>?> _request(
     String method,
     String route, {

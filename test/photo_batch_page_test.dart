@@ -6,7 +6,6 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lvpai_ftp_client/printing/ui/photo_batch_page.dart';
 import 'package:lvpai_ftp_client/printing/ui/photo_batch_split_dialog.dart';
-import 'package:lvpai_ftp_client/ui/design.dart' show WorkstationStyle;
 import 'package:lvpai_ftp_client/ui/upload_task_list.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -439,13 +438,14 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('${inline ? '上传任务列表' : '打印查看批次'}中拖动和批量归集各自确认，取消时不写入', (
+    testWidgets('${inline ? '上传任务列表' : '打印查看批次'}中拖动直接整理，菜单移动和批量归集保持确认', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(1120, 850));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final writes = <Map<String, dynamic>>[];
       final moved = <Map<String, dynamic>>[];
+      final regrouped = <List>[];
       final removals = <Map<String, dynamic>>[];
       final groupRemovals = <Map<String, dynamic>>[];
       final batches = <Map<String, dynamic>>[
@@ -561,6 +561,14 @@ void main() {
                 'messages': ['切分已保存'],
               };
             }(),
+            'regroupPhotoBatches' => () {
+              final groups = (args.last as Map)['groups'] as List;
+              regrouped.add(groups);
+              return <String, dynamic>{
+                'photoCount': groups.expand((g) => g as List).length,
+                'groupCount': groups.length,
+              };
+            }(),
             'movePhotoBatchPhoto' => () {
               moved.add(args.last as Map<String, dynamic>);
               return {'photoId': args.last['photoId'], 'targetPhotoId': '2'};
@@ -639,14 +647,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('已归集').last);
       await tester.pumpAndSettle();
-      expect(find.text('10:01:00'), findsNothing);
+      expect(find.textContaining('10:01:00 –'), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.tap(find.text('已归集').first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('全部状态').last);
       await tester.pumpAndSettle();
-      final newer = find.text('10:04:05').first;
-      final older = find.text('10:01:00').first;
+      final newer = find.textContaining('10:04:05 –').first;
+      final older = find.textContaining('10:01:00 –').first;
       final gap = find.text('间隔 3 分 0 秒');
       expect(
         tester.getTopLeft(gap).dy,
@@ -655,22 +663,37 @@ void main() {
       expect(tester.getTopLeft(gap).dy, lessThan(tester.getTopLeft(older).dy));
       expect(
         tester.getCenter(find.text('游客照 10:01:00')).dx,
-        lessThan(tester.getCenter(find.text('游客照 10:01:05')).dx),
+        lessThan(tester.getCenter(find.text('游客照 10:03:05')).dx),
       );
 
-      final movablePhoto = find.byKey(const ValueKey('drag-photo-1'));
+      expect(find.byKey(const ValueKey('drag-photo-1')), findsOneWidget);
       expect(find.byIcon(Icons.drag_indicator), findsNothing);
       expect(find.byKey(const ValueKey('drag-photo-2')), findsOneWidget);
       expect(find.byKey(const ValueKey('drag-photo-3')), findsOneWidget);
-      final interval = tester.widget<IconButton>(
-        find.byKey(const ValueKey('photo-interval-1-3')),
-      );
-      expect(interval.tooltip, '间隔 2 分 5 秒，超过 120 秒阈值');
+      final interval = find.byKey(const ValueKey('photo-interval-1-3'));
+      expect(find.text('02′05″'), findsOneWidget);
       expect(
-        interval.style!.foregroundColor!.resolve({}),
-        WorkstationStyle.warn,
+        tester
+            .widget<OutlinedButton>(interval)
+            .style!
+            .foregroundColor!
+            .resolve({}),
+        const Color(0xffbc3067),
       );
-      await tester.tap(find.byKey(const ValueKey('photo-interval-1-3')));
+      await tester.tap(interval);
+      await tester.pumpAndSettle();
+      expect(find.text('切分结果预览'), findsNothing);
+      expect(regrouped.single, hasLength(2));
+      await tester.tap(find.text('撤销切分'));
+      await tester.pumpAndSettle();
+      expect(regrouped.last.single.first['revision'], 1);
+      await tester.tap(find.text('合并后组'));
+      await tester.pumpAndSettle();
+      expect(regrouped.last.single, hasLength(4));
+      await tester.tap(find.text('撤销合并'));
+      await tester.pumpAndSettle();
+      expect(regrouped.last, hasLength(2));
+      await tester.longPress(interval);
       await tester.pumpAndSettle();
       expect(find.text('切分结果预览'), findsOneWidget);
       await tester.tap(find.text('保存切分'));
@@ -697,12 +720,24 @@ void main() {
         await tester.pump();
         await gesture.moveTo(to);
         await tester.pump();
-        expect(find.text('松开后确认移动'), findsOneWidget);
+        expect(find.text('松开后仅调整分组'), findsOneWidget);
         await gesture.up();
         await tester.pumpAndSettle();
       }
 
       await dragToBatch(find.byKey(const ValueKey('drag-photo-4')), older);
+      expect(find.text('确认移动照片'), findsNothing);
+      expect(regrouped.last.last.last['photoId'], '4');
+      await tester.tap(find.text('撤销移动'));
+      await tester.pumpAndSettle();
+      Future<void> moveViaMenu(String id) async {
+        await tester.tap(find.byKey(ValueKey('photo-actions-$id')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('移动到其他批次'));
+        await tester.pumpAndSettle();
+      }
+
+      await moveViaMenu('4');
       expect(find.text('确认移动照片'), findsOneWidget);
       expect(find.text('移动方式'), findsOneWidget);
       final unavailable = find.widgetWithText(RadioListTile<bool>, '归入取片卡');
@@ -716,7 +751,7 @@ void main() {
       final sourcePhoto = (sourceBatch['photos'] as List).first as Map;
       final otherCardPhoto = (batches.last['photos'] as List).last as Map;
       otherCardPhoto['assignedCardId'] = '100';
-      await dragToBatch(movablePhoto, newer);
+      await moveViaMenu('1');
       expect(find.text('确认移动'), findsOneWidget);
       expect(find.text('移动并归卡'), findsNothing);
       await tester.tap(find.text('归入取片卡 123456'));
@@ -731,7 +766,7 @@ void main() {
       sourceBatch['cardTail'] = '123456';
       sourceBatch['targetCardId'] = '99';
       sourcePhoto['assignedCardId'] = '99';
-      await dragToBatch(movablePhoto, newer);
+      await moveViaMenu('1');
       final sameCardChoice = find.widgetWithText(
         RadioListTile<bool>,
         '归入取片卡 123456',
@@ -752,7 +787,7 @@ void main() {
       });
       sourcePhoto['assignedCardId'] = null;
 
-      await dragToBatch(movablePhoto, newer);
+      await moveViaMenu('1');
       expect(find.text('确认移动照片'), findsOneWidget);
       expect(find.text('仅整理工作台分组'), findsOneWidget);
       expect(find.text('归入取片卡 123456'), findsOneWidget);
@@ -765,14 +800,14 @@ void main() {
       expect(writes, isEmpty);
 
       sourcePhoto.remove('assignedCardId');
-      await dragToBatch(movablePhoto, newer);
+      await moveViaMenu('1');
       await tester.tap(find.text('移动并归卡'));
       await tester.pumpAndSettle();
       expect(writes.single['targetPhotoId'], '2');
       expect(writes.single['targetCardId'], '99');
       sourceBatch.remove('cardTail');
       sourceBatch.remove('targetCardId');
-      await dragToBatch(find.byKey(const ValueKey('drag-photo-3')), newer);
+      await moveViaMenu('3');
       await tester.tap(find.text('确认移动'));
       await tester.pumpAndSettle();
       expect(moved, hasLength(2));
@@ -892,6 +927,21 @@ void main() {
       }
       await tester.binding.setSurfaceSize(const Size(1120, 850));
       await tester.pumpAndSettle();
+      final wholeCode = find.descendant(
+        of: batchTarget(older),
+        matching: find.widgetWithText(OutlinedButton, '设置取片码'),
+      );
+      await tester.ensureVisible(wholeCode);
+      await tester.tap(wholeCode);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, '654321');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认归集'));
+      await tester.pumpAndSettle();
+      expect(writes.last['cardCode'], '654321');
+      expect((writes.last['batchScope'] as Map)['members'], hasLength(2));
+      expect((writes.last['photos'] as List).single['photoId'], '1');
+
       Future<void> selectPhotoAction(String id, String action) async {
         await tester.tap(find.byKey(ValueKey('photo-actions-$id')));
         await tester.pumpAndSettle();
@@ -899,7 +949,7 @@ void main() {
         expect(find.text('删除照片'), findsOneWidget);
         expect(find.text('查询拍摄信息'), findsOneWidget);
         expect(find.text('查看图片'), findsOneWidget);
-        await tester.tap(find.text(action));
+        await tester.tap(find.text(action).hitTestable());
         await tester.pumpAndSettle();
       }
 
@@ -914,11 +964,11 @@ void main() {
       await tester.pumpAndSettle();
       await selectPhotoAction('1', '识别取片码');
       expect(find.text('识别取片码'), findsOneWidget);
-      expect(find.text('设置取片码'), findsNothing);
+      expect(find.text('设置取片码').hitTestable(), findsNothing);
       await tester.tap(find.text('关闭'));
       await tester.pumpAndSettle();
       await selectPhotoAction('1', '设置取片码');
-      expect(find.text('设置取片码'), findsOneWidget);
+      expect(find.text('设置取片码').hitTestable(), findsOneWidget);
       expect(
         find.byKey(const ValueKey('assignment-visitor-1')),
         findsOneWidget,
