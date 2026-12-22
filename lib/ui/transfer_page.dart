@@ -24,6 +24,7 @@ import '../workstation_storage.dart';
 import '../workstation_time.dart';
 import 'android_upload_panel.dart';
 import 'app_dialogs.dart';
+import 'assignment_empty_state.dart';
 import 'auto_upload_panel.dart';
 import 'point_binding.dart';
 import 'design.dart';
@@ -640,6 +641,13 @@ class _TransferPageState extends State<TransferPage>
             ),
           );
     final api = _api;
+    final unassigned =
+        api != null &&
+        widget.session?.account != null &&
+        scenicId != null &&
+        stations.isEmpty &&
+        _choices.isEmpty &&
+        _error == null;
     final active = stations.where((station) => station.running).length;
     final uploading = stations.where((station) => station.uploading).length;
     Widget actions(StationUpload station) => Wrap(
@@ -679,7 +687,7 @@ class _TransferPageState extends State<TransferPage>
               '上传机位',
               style: WorkText.page.copyWith(color: WorkstationStyle.ink),
             ),
-            if (api != null)
+            if (api != null && !unassigned)
               TextButton.icon(
                 onPressed: _refreshing ? null : _refreshStations,
                 icon: const WorkGlyph(WorkIcon.refresh),
@@ -687,7 +695,7 @@ class _TransferPageState extends State<TransferPage>
               ),
           ],
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: unassigned ? 20 : 8),
         if (_error case final String error) ...[
           Text(error, style: const TextStyle(color: WorkstationStyle.bad)),
           if (api != null)
@@ -695,7 +703,12 @@ class _TransferPageState extends State<TransferPage>
               alignment: Alignment.centerLeft,
               child: TextButton(onPressed: _load, child: const Text('重试读取机位')),
             ),
-        ] else if (stations.isEmpty)
+        ] else if (unassigned)
+          AssignmentEmptyState(
+            printing: false,
+            onRefresh: _refreshing ? null : _refreshStations,
+          )
+        else if (stations.isEmpty)
           Text(
             _uploadsOnly
                 ? '本机还没有绑定机位。连接机位后可导入照片。'
@@ -738,12 +751,11 @@ class _TransferPageState extends State<TransferPage>
             ),
           ),
         const SizedBox(height: 16),
-        if (api != null && _error == null)
+        if (api != null && _error == null && _choices.isNotEmpty)
           Wrap(
             spacing: 10,
             runSpacing: 8,
             children: [
-              if (_choices.isEmpty) const Text('暂无分配的上传机位，请联系商户管理员'),
               for (final r in _choices)
                 if (!_leases.containsKey(r.id))
                   OutlinedButton(

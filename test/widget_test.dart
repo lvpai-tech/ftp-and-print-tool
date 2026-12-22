@@ -380,6 +380,24 @@ void main() {
     expect(find.text('申请机位'), findsNothing);
   });
 
+  testWidgets('未分配时只显示一处刷新入口，分配后可直接连接上传机位', (tester) async {
+    final bridge = PrintBridge();
+    final account = _StationDetailsAccount(gateway)..hasAssignment = false;
+    final session = WorkstationSession(bridge, account: account)
+      ..scenic = _StationDetailsAccount.scenic;
+    addTearDown(session.dispose);
+    addTearDown(bridge.dispose);
+    await showUpload(tester, session: session);
+    expect(find.text('暂未分配上传机位'), findsOneWidget);
+    expect(find.textContaining('这台电脑还没有绑定机位'), findsNothing);
+    expect(find.text('刷新机位'), findsOneWidget);
+    account.hasAssignment = true;
+    await tester.tap(find.text('刷新机位'));
+    await tester.pumpAndSettle();
+    expect(find.text('暂未分配上传机位'), findsNothing);
+    expect(find.text('连接 A08 · 原机位'), findsOneWidget);
+  });
+
   testWidgets('仅显示已分配的上传机位，连接和释放使用同一份临时凭据', (tester) async {
     final bridge = PrintBridge();
     final account = _StationDetailsAccount(gateway);
@@ -499,16 +517,18 @@ class _StationDetailsAccount extends WorkstationAccount {
   ) async => details;
 
   final actions = <String, String>{};
+  bool hasAssignment = true;
   @override
   Future<List<AssignedResource>> assigned(String site, String kind) async => [
-    AssignedResource(site, {
-      'id': '317',
-      'grantId': '1',
-      'name': '原机位',
-      'code': 'A08',
-      'kind': kind,
-      'occupied': false,
-    }),
+    if (hasAssignment)
+      AssignedResource(site, {
+        'id': '317',
+        'grantId': '1',
+        'name': '原机位',
+        'code': 'A08',
+        'kind': kind,
+        'occupied': false,
+      }),
   ];
   @override
   Future<void> connection(

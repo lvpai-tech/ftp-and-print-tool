@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/assignment_empty_state.dart';
 import '../../workstation_account.dart';
 import '../../workstation_session.dart';
 import '../print_assignment.dart';
@@ -11,10 +12,12 @@ class PrintAssignmentPanel extends StatefulWidget {
     required this.bridge,
     this.session,
     this.buildLocations,
+    this.showEmptyState = false,
   });
   final PrintBridge bridge;
   final WorkstationSession? session;
   final Widget Function(Map<String, String>)? buildLocations;
+  final bool showEmptyState;
   @override
   State<PrintAssignmentPanel> createState() => _PanelState();
 }
@@ -22,7 +25,7 @@ class PrintAssignmentPanel extends StatefulWidget {
 class _PanelState extends State<PrintAssignmentPanel> {
   bool busy = false;
   String? error;
-  List<AssignedResource> points = [];
+  List<AssignedResource>? points;
   Map<String, String> locations = {};
 
   @override
@@ -66,36 +69,45 @@ class _PanelState extends State<PrintAssignmentPanel> {
   }
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          OutlinedButton(
-            onPressed: busy ? null : () => _refresh(),
-            child: Text(busy ? '正在连接…' : '刷新分配'),
-          ),
-          if (error != null)
-            Text(error!)
-          else if (!busy && points.isEmpty)
-            const Text('暂无分配的打印点，请联系商户管理员'),
-          for (final r in points)
+  Widget build(BuildContext context) {
+    final available = points;
+    if (widget.showEmptyState && error == null && available?.isEmpty == true) {
+      return AssignmentEmptyState(
+        printing: true,
+        onRefresh: busy ? null : () => _refresh(),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
             OutlinedButton(
-              onPressed:
-                  busy ||
-                      !widget.bridge.canSend ||
-                      widget.bridge.busy ||
-                      widget.bridge.state['autoPrint'] == true
-                  ? null
-                  : () => _refresh(r),
-              child: Text('连接 ${r.title}'),
+              onPressed: busy ? null : () => _refresh(),
+              child: Text(busy ? '正在连接…' : '刷新分配'),
             ),
-        ],
-      ),
-      if (widget.buildLocations != null) widget.buildLocations!(locations),
-    ],
-  );
+            if (error != null)
+              Text(error!)
+            else if (!busy && available?.isEmpty == true)
+              const Text('暂无分配的打印点，请联系商户管理员'),
+            for (final r in available ?? const <AssignedResource>[])
+              OutlinedButton(
+                onPressed:
+                    busy ||
+                        !widget.bridge.canSend ||
+                        widget.bridge.busy ||
+                        widget.bridge.state['autoPrint'] == true
+                    ? null
+                    : () => _refresh(r),
+                child: Text('连接 ${r.title}'),
+              ),
+          ],
+        ),
+        if (widget.buildLocations != null) widget.buildLocations!(locations),
+      ],
+    );
+  }
 }

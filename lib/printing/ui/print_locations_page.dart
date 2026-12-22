@@ -49,6 +49,10 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
       ...saved.where((profile) => profile['id'] != activeId),
     ];
     final locked = printLocationSwitchLocked(bridge);
+    final awaitingAssignment =
+        profiles.isEmpty &&
+        widget.session?.account != null &&
+        widget.session?.scenic != null;
     final autoPrint = bridge.state['autoPrint'] == true;
     final lockMessage = bridge.printing
         ? '当前正在打印，完成后可切换打印点。'
@@ -78,13 +82,15 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
                               color: WorkstationStyle.ink,
                             ),
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '本机已开通 ${profiles.length} 个打印点',
-                            style: WorkText.body.copyWith(
-                              color: WorkstationStyle.muted,
+                          if (profiles.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              '本机已开通 ${profiles.length} 个打印点',
+                              style: WorkText.body.copyWith(
+                                color: WorkstationStyle.muted,
+                              ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                     ),
@@ -103,27 +109,38 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
                 PrintAssignmentPanel(
                   bridge: bridge,
                   session: widget.session,
-                  buildLocations: (locations) => Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: profiles.isEmpty
-                        ? _emptyState()
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (locked)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 12),
-                                  child: Text(
-                                    lockMessage,
-                                    style: const TextStyle(
-                                      color: WorkstationStyle.warn,
+                  showEmptyState: awaitingAssignment,
+                  buildLocations: awaitingAssignment
+                      ? null
+                      : (locations) => Padding(
+                          padding: const EdgeInsets.only(top: 16),
+                          child: profiles.isEmpty
+                              ? _emptyState()
+                              : Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    if (locked)
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          bottom: 12,
+                                        ),
+                                        child: Text(
+                                          lockMessage,
+                                          style: const TextStyle(
+                                            color: WorkstationStyle.warn,
+                                          ),
+                                        ),
+                                      ),
+                                    _locations(
+                                      profiles,
+                                      locations,
+                                      activeId,
+                                      locked,
                                     ),
-                                  ),
+                                  ],
                                 ),
-                              _locations(profiles, locations, activeId, locked),
-                            ],
-                          ),
-                  ),
+                        ),
                 ),
               ],
             ),

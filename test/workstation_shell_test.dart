@@ -180,6 +180,9 @@ class _RefreshingAccount extends WorkstationAccount {
   int refreshCount = 0;
 
   @override
+  Future<List<AssignedResource>> assigned(String site, String kind) async => [];
+
+  @override
   String? get token => current == null ? null : 'test-workstation-session';
 
   @override
@@ -522,7 +525,10 @@ void main() {
     await tester.pumpAndSettle();
     await open(tester, 'open-print');
     expect(find.text('打印点'), findsOneWidget);
-    expect(find.text('还没有打印点'), findsOneWidget);
+    expect(find.text('暂未分配打印点'), findsOneWidget);
+    expect(find.text('刷新打印点'), findsOneWidget);
+    expect(find.text('本机已开通 0 个打印点'), findsNothing);
+    expect(find.text('还没有打印点'), findsNothing);
     await tester.tap(switchScenic);
     await tester.pumpAndSettle();
     expect(
