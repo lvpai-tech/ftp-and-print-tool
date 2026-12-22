@@ -9,11 +9,8 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:lvpai_ftp_client/printing/app.dart';
 import 'package:lvpai_ftp_client/printing/print_bridge.dart';
-import 'package:lvpai_ftp_client/printing/print_enrollment.dart';
 import 'package:lvpai_ftp_client/ui/workstation_form_dialog.dart';
 import 'package:lvpai_ftp_client/workstation_session.dart';
-
-import 'support/mock_workstation_credentials.dart';
 
 class ControlledBridge extends PrintBridge {
   final calls = <String>[];
@@ -831,18 +828,11 @@ void main() {
     expect(bridge.calls, isNot(contains('printJobs')));
   });
 
-  testWidgets('打印点使用同一授权的点位名称，并在自动打印时只允许进入当前点', (tester) async {
+  testWidgets('未提供点位名称时显示所属景区，并在自动打印时只允许进入当前点', (tester) async {
     tester.view.physicalSize = const Size(375, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    setMockWorkstationCredentials({
-      '${PrintEnrollment.prefix}default': jsonEncode({
-        'id': 'default',
-        'location': '一楼取片区',
-        'createdAt': '2026-11-24T00:00:00Z',
-      }),
-    });
     final bridge = LocationSwitchBridge();
     addTearDown(bridge.dispose);
     await tester.pumpWidget(
@@ -861,8 +851,7 @@ void main() {
     final other = find.byKey(const ValueKey('print-location-other'));
     expect(find.text('打印点'), findsOneWidget);
     expect(find.text('本机已开通 2 个打印点'), findsOneWidget);
-    expect(find.text('一楼取片区'), findsOneWidget);
-    expect(find.text('隔离测试景区'), findsNothing);
+    expect(find.text('隔离测试景区'), findsOneWidget);
     expect(find.text('另一景区 · NEXT'), findsOneWidget);
     expect(find.text('请在当前打印点关闭自动打印后再切换。'), findsOneWidget);
     expect(find.text('待打印'), findsNothing);
@@ -900,79 +889,6 @@ void main() {
       find.descendant(of: current, matching: find.text('当前使用')),
       findsOneWidget,
     );
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('首次进入打印点列表可申请或查记录', (tester) async {
-    setMockWorkstationCredentials({});
-    final bridge = ControlledBridge(configured: false)
-      ..snapshot['config'] = <String, dynamic>{};
-    await tester.pumpWidget(
-      MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('还没有打印点'), findsOneWidget);
-    expect(find.text('申请打印权限'), findsOneWidget);
-    await tester.tap(find.text('申请记录（0）'));
-    await tester.pumpAndSettle();
-    expect(find.text('打印申请记录'), findsOneWidget);
-    expect(find.text('暂无打印申请记录'), findsOneWidget);
-    expect(find.text('待打印'), findsNothing);
-    await tester.tap(find.widgetWithText(FilledButton, '关闭'));
-    await tester.pumpAndSettle();
-    expect(find.text('暂无打印申请记录'), findsNothing);
-    expect(find.text('还没有打印点'), findsOneWidget);
-  });
-
-  testWidgets('短窗口可滚动查看打印申请记录，关闭按钮位置固定', (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(375, 300);
-    addTearDown(tester.view.reset);
-    setMockWorkstationCredentials({
-      for (var index = 1; index <= 6; index++)
-        '${PrintEnrollment.prefix}print-$index': jsonEncode({
-          'id': 'print-$index',
-          'scenicName': '测试景区',
-          'location': '点位 $index',
-          'status': 'PENDING',
-          'createdAt': DateTime.utc(2026, 11, index).toIso8601String(),
-        }),
-    });
-    addTearDown(() => setMockWorkstationCredentials({}));
-    final bridge = ControlledBridge();
-    addTearDown(bridge.dispose);
-    await tester.pumpWidget(
-      MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
-    );
-    await tester.pumpAndSettle();
-
-    final open = find.text('申请记录（6）');
-    final printPoint = find.byKey(const ValueKey('print-location-default'));
-    final printPointBounds = tester.getRect(printPoint);
-    final newest = find.text('测试景区 · 点位 6');
-    final oldest = find.text('测试景区 · 点位 1');
-    expect(newest, findsNothing);
-    await tester.tap(open);
-    await tester.pumpAndSettle();
-    final dialog = find.byType(WorkstationFormDialog);
-    final close = find.widgetWithText(FilledButton, '关闭');
-    final closeBounds = tester.getRect(close);
-    expect(newest.hitTestable(), findsOneWidget);
-    expect(oldest.hitTestable(), findsNothing);
-    await tester.scrollUntilVisible(
-      oldest,
-      100,
-      scrollable: find
-          .descendant(of: dialog, matching: find.byType(Scrollable))
-          .first,
-    );
-    expect(oldest.hitTestable(), findsOneWidget);
-    expect(tester.getRect(close), closeBounds);
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
-    expect(dialog, findsNothing);
-    expect(open.hitTestable(), findsOneWidget);
-    expect(tester.getRect(printPoint), printPointBounds);
     expect(tester.takeException(), isNull);
   });
 
@@ -1203,164 +1119,6 @@ void main() {
       ]);
     });
   }
-  testWidgets('首次启动显示打印申请和申请记录', (tester) async {
-    final bridge = ControlledBridge(configured: false);
-    await tester.pumpWidget(MaterialApp(home: Workstation(bridge: bridge)));
-    await tester.pumpAndSettle();
-    expect(find.widgetWithText(FilledButton, '申请打印权限'), findsOneWidget);
-    expect(find.text('#9007199254740993'), findsNothing);
-    expect(find.byType(TextField), findsNothing);
-    await tester.tap(find.text('申请记录（0）'));
-    await tester.pumpAndSettle();
-    expect(find.text('暂无打印申请记录'), findsOneWidget);
-  });
-
-  testWidgets('打印申请景区使用浮层，点外收起且不移动点位输入框', (tester) async {
-    setMockWorkstationCredentials({});
-    addTearDown(() => setMockWorkstationCredentials({}));
-    final bridge = ControlledBridge(configured: false)
-      ..snapshot['config'] = <String, dynamic>{};
-    addTearDown(bridge.dispose);
-    Map<String, dynamic>? submitted;
-    final client = MockClient((request) async {
-      final Object data;
-      if (request.url.path == '/api/miniprogram/scenics') {
-        data = [
-          {'id': '1', 'name': '景区甲'},
-          {'id': '2', 'name': '景区乙'},
-          {'id': '3', 'name': '景区丙'},
-        ];
-      } else if (request.method == 'POST') {
-        expect(
-          request.url.path,
-          '/api/operation/print-workstation-enrollment/applications',
-        );
-        final body = jsonDecode(request.body) as Map<String, dynamic>;
-        submitted = body;
-        data = {
-          'id': body['requestId'],
-          'scenicId': body['scenicId'],
-          'status': 'PENDING',
-        };
-      } else {
-        expect(request.method, 'GET');
-        expect(
-          request.url.path,
-          '/api/operation/print-workstation-enrollment/applications/${submitted!['requestId']}',
-        );
-        data = {
-          'id': submitted!['requestId'],
-          'scenicId': submitted!['scenicId'],
-          'status': 'REJECTED',
-          'reviewReason': '请核对打印点名称',
-        };
-      }
-      return http.Response(
-        jsonEncode({'code': 200, 'data': data}),
-        200,
-        headers: {'content-type': 'application/json; charset=utf-8'},
-      );
-    });
-    await http.runWithClient(() async {
-      await tester.pumpWidget(
-        MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('申请打印权限'));
-      // The progress indicator behind the dialog animates until it closes.
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 350));
-
-      final dialog = find.byType(WorkstationFormDialog);
-      final picker = find.widgetWithText(OutlinedButton, '选择景区');
-      final name = find.widgetWithText(TextField, '申请人姓名');
-      final location = find.widgetWithText(TextField, '具体地点');
-      final submit = find.widgetWithText(FilledButton, '提交申请');
-      for (final label in ['0/20', '0/60']) {
-        final counter = find.text(label);
-        final container = InputDecorator.containerOf(tester.element(counter))!;
-        final bounds = container.localToGlobal(Offset.zero) & container.size;
-        expect(bounds.contains(tester.getCenter(counter)), isTrue);
-      }
-      await tester.tap(submit);
-      await tester.pump();
-      expect(find.text('请选择景区').hitTestable(), findsWidgets);
-      expect(find.text('请填写申请人姓名'), findsOneWidget);
-      expect(find.text('请填写具体地点'), findsOneWidget);
-      expect(submitted, isNull);
-
-      final fieldBefore = tester.getRect(location);
-      final buttonBefore = tester.getRect(submit);
-      final close = find.byTooltip('关闭弹窗');
-      expect(
-        tester.getRect(close).right,
-        greaterThan(tester.getRect(picker).center.dx),
-      );
-      expect(
-        tester.getRect(close).bottom,
-        lessThan(tester.getRect(picker).top),
-      );
-      await tester.tap(picker);
-      await tester.pump();
-      final lastOption = find.text('景区丙');
-      final menu = tester.getRect(
-        find.ancestor(of: lastOption, matching: find.byType(ListView)).first,
-      );
-      final trigger = tester.getRect(picker);
-      expect(menu.top, greaterThan(trigger.bottom));
-      expect(menu.left, trigger.left);
-      expect(menu.width, trigger.width);
-      expect(tester.getRect(location), fieldBefore);
-      expect(tester.getRect(submit), buttonBefore);
-      await tester.tap(find.text('申请打印权限').last);
-      await tester.pump();
-      expect(lastOption, findsNothing);
-      expect(location.hitTestable(), findsOneWidget);
-      await tester.enterText(name, '  李四  ');
-      await tester.tap(picker);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 350));
-      await tester.tap(find.text('景区乙'));
-      await tester.pump();
-      final longestLocation = '前台' * 30;
-      final overlongLocation = '东$longestLocation';
-      await tester.enterText(location, overlongLocation);
-      await tester.pump();
-      expect(find.text('61/60'), findsOneWidget);
-      await tester.tap(submit);
-      await tester.pump();
-      expect(find.text('地点最多 60 个字符'), findsOneWidget);
-      expect(find.text(overlongLocation), findsOneWidget);
-      expect(submitted, isNull);
-      await tester.enterText(location, '\u{20000}' * 49);
-      await tester.tap(submit);
-      await tester.pump();
-      expect(find.text('姓名和地点合计过长，请缩短后提交'), findsOneWidget);
-      expect(submitted, isNull);
-      await tester.enterText(location, longestLocation);
-      await tester.tap(submit);
-      await tester.pumpAndSettle();
-
-      expect(submit, findsNothing);
-      expect(dialog, findsOneWidget);
-      expect(find.text('打印申请记录'), findsOneWidget);
-      expect(submitted, containsPair('scenicId', '2'));
-      expect(submitted, containsPair('location', '李四 · $longestLocation'));
-      expect(find.text('景区乙 · 李四 · $longestLocation'), findsOneWidget);
-      expect(find.text('待审核'), findsOneWidget);
-      await tester.tap(find.text('刷新申请状态'));
-      await tester.pumpAndSettle();
-      expect(find.text('已驳回'), findsOneWidget);
-      expect(find.text('请核对打印点名称'), findsOneWidget);
-      await tester.tap(find.widgetWithText(FilledButton, '关闭'));
-      await tester.pumpAndSettle();
-      expect(dialog, findsNothing);
-      expect(find.text('申请记录（1）'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-    }, () => client);
-  });
-
   testWidgets('打印记录随内容收起，窄窗口可滚动、复制全部和关闭', (tester) async {
     tester.view.physicalSize = const Size(1000, 700);
     tester.view.devicePixelRatio = 1;
@@ -1808,7 +1566,12 @@ void main() {
     job['printStage'] = 'WAITING_PAPER';
     job['completedSheets'] = 2;
     bridge.snapshot['state']['printerStates'] = <Json>[
-      {'printer': 'A', 'status': 'fault', 'reason': '缺纸', 'reasonCode': 'PaperOut'},
+      {
+        'printer': 'A',
+        'status': 'fault',
+        'reason': '缺纸',
+        'reasonCode': 'PaperOut',
+      },
     ];
     bridge.notifyListeners();
     await tester.pump();
@@ -1841,7 +1604,12 @@ void main() {
 
     job['printStage'] = 'WAITING_JAM';
     bridge.snapshot['state']['printerStates'] = <Json>[
-      {'printer': 'A', 'status': 'fault', 'reason': '卡纸', 'reasonCode': 'PaperJam'},
+      {
+        'printer': 'A',
+        'status': 'fault',
+        'reason': '卡纸',
+        'reasonCode': 'PaperJam',
+      },
     ];
     bridge.notifyListeners();
     await tester.pump();

@@ -513,7 +513,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             _settingsContent(embedded: false),
             bridge.configured
                 ? jobsView()
-                : const Center(child: Text('请先在「打印设置」申请景区打印权限。')),
+                : const Center(child: Text('请先连接商户管理员分配的打印点。')),
             if (bridge.canSend) logsView() else _serviceStatus(),
           ],
         ),

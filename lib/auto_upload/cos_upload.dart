@@ -31,7 +31,7 @@ class CosUploadProfile {
   }) : api = tryParseApiBase(apiBase) ?? (throw StateError('上传服务地址无效')) {
     if (!RegExp(r'^[1-9][0-9]{0,17}$').hasMatch(stationId) ||
         !RegExp(r'^[a-f0-9]{64}$').hasMatch(token)) {
-      throw StateError('请填写机位 ID 和有效机位密钥');
+      throw StateError('机位连接已失效，请重新连接');
     }
   }
 

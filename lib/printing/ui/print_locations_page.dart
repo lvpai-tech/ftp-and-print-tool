@@ -4,11 +4,10 @@ import '../../ui/app_dialogs.dart';
 import '../../ui/design.dart';
 import '../../ui/point_binding.dart';
 import '../../ui/workstation_selectable_text.dart';
-import '../../ui/workstation_form_dialog.dart';
 import '../../workstation_session.dart';
 import '../print_bridge.dart';
 import 'design.dart';
-import 'print_enrollment_panel.dart';
+import 'print_assignment_panel.dart';
 
 bool printLocationSwitchLocked(PrintBridge bridge) =>
     bridge.busy || bridge.state['autoPrint'] == true;
@@ -37,8 +36,6 @@ class PrintLocationsPage extends StatefulWidget {
 
 class _PrintLocationsPageState extends State<PrintLocationsPage> {
   PrintBridge get bridge => widget.bridge;
-  bool _checking = false;
-  final _versions = <String, int>{};
 
   @override
   Widget build(BuildContext context) {
@@ -103,7 +100,7 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
                   ),
                   const SizedBox(height: 12),
                 ],
-                PrintEnrollmentPanel(
+                PrintAssignmentPanel(
                   bridge: bridge,
                   session: widget.session,
                   buildLocations: (locations) => Padding(
@@ -153,7 +150,7 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
         ),
         const SizedBox(height: 8),
         Text(
-          bridge.canSend ? '申请打印权限。运营审批后，在申请记录中刷新以开通。' : '恢复打印服务后可申请或开通打印权限。',
+          bridge.canSend ? '请选择已分配的打印点进行连接。' : '恢复打印服务后可连接打印点。',
           textAlign: TextAlign.center,
           style: const TextStyle(color: WorkstationStyle.muted),
         ),
@@ -191,7 +188,6 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
               wide: wide,
               location: locations[profile['id']],
               current: profile['id'] == activeId,
-              canManage: bridge.canSend && !locked && !_checking,
               locked: locked,
             ),
         ],
@@ -215,7 +211,6 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
     required bool wide,
     required String? location,
     required bool current,
-    required bool canManage,
     required bool locked,
   }) {
     final id = profile['id'] as String;
@@ -256,7 +251,7 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
       children: [
         if (widget.visible)
           BoundStations(
-            key: ValueKey((id, _versions[id])),
+            key: ValueKey(id),
             bridge: bridge,
             profileId: id,
             fallbackTitle: title,
@@ -275,15 +270,6 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
       alignment: WrapAlignment.end,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        TextButton(
-          onPressed: canManage ? () => _manage(id, deleting: false) : null,
-          child: const Text('编辑'),
-        ),
-        TextButton(
-          style: TextButton.styleFrom(foregroundColor: WorkstationStyle.bad),
-          onPressed: canManage ? () => _manage(id, deleting: true) : null,
-          child: const Text('删除'),
-        ),
         if (wide)
           if (onTap == null)
             const Icon(
@@ -298,7 +284,7 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
     if (wide) {
       return InkWell(
         key: key,
-        onTap: _checking ? null : onTap,
+        onTap: onTap,
         hoverColor: WorkstationStyle.accentSoft,
         child: WorkTableRow(
           flex: _columns,
@@ -340,97 +326,10 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
               ],
             ),
           ),
-          onTap: _checking ? null : onTap,
+          onTap: onTap,
           trailing: onTap == null
               ? null
               : const WorkGlyph(WorkIcon.chevR, color: WorkstationStyle.muted),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _manage(String id, {required bool deleting}) async {
-    if (_checking) return;
-    setState(() => _checking = true);
-    try {
-      final point = await loadPrintPoint(bridge, id);
-      if (!mounted || !widget.visible) return;
-      if (deleting) {
-        if (point.stations.isNotEmpty) {
-          await showAppMessage(
-            context,
-            title: '请先解绑上传点',
-            message:
-                '「${point.title}」仍绑定 ${point.stations.length} 个上传点。请在「上传照片」中将这些机位切换到其他打印点，再回来删除。',
-          );
-          return;
-        }
-        final agreed = await showAppConfirm(
-          context,
-          destructive: true,
-          title: '删除打印点？',
-          message:
-              '将从整个景区删除「${point.title}」，并撤销该设备的打印授权。历史工单和打印记录保留，重新开通需再次申请。',
-          action: '删除',
-        );
-        if (!agreed || !mounted) return;
-        await widget.perform('deletePrintPoint', [
-          {'id': id, 'pointId': point.id},
-        ]);
-      } else {
-        final name = await _edit(point.location);
-        if (name == null || !mounted) return;
-        await widget.perform('renamePrintPoint', [
-          {'id': id, 'location': name},
-        ]);
-      }
-    } catch (error) {
-      if (mounted) {
-        await showAppMessage(
-          context,
-          title: '无法获取打印点信息',
-          message: appErrorMessage(error),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _checking = false;
-          _versions[id] = (_versions[id] ?? 0) + 1;
-        });
-      }
-    }
-  }
-
-  Future<String?> _edit(String original) {
-    var name = original;
-    return showDialog<String>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, update) => WorkstationFormDialog(
-          title: '编辑打印点',
-          content: TextFormField(
-            initialValue: original,
-            autofocus: true,
-            maxLength: 100,
-            decoration: const InputDecoration(
-              labelText: '打印点名称',
-              helperText: '保存后对整个景区生效',
-            ),
-            onChanged: (value) => update(() => name = value.trim()),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: name.isEmpty || name == original || name.length > 100
-                  ? null
-                  : () => Navigator.pop(context, name),
-              child: const Text('保存'),
-            ),
-          ],
         ),
       ),
     );

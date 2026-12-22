@@ -11,11 +11,9 @@ import 'workstation_storage.dart';
 class ProfileStore {
   static const _key = 'ftp.profile.v1';
   static const _cosKey = 'cos.auto.profile.v1';
-  static const _enrollmentKey = 'cos.enrollment.v1';
   static const _stationPrefix = 'cos.station.v2.';
   static const _watchPrefix = 'cos.watch.v2.';
   static const _oldWatchKey = 'ftp.watch.v1';
-  static const _applicationPrefix = 'cos.application.v2.';
   final FlutterSecureStorage _storage;
 
   const ProfileStore({this._storage = workstationCredentials});
@@ -46,15 +44,6 @@ class ProfileStore {
         await saveCos(profile, keepManagedDefault: true);
       }
     }
-    final enrollment = await _read(_enrollmentKey);
-    if (enrollment?['api'] == api.origin) {
-      final id =
-          (enrollment!['draft'] as Map<String, dynamic>)['requestId'] as String;
-      if (await loadEnrollment(api, id) == null) {
-        await saveEnrollment(api, id, enrollment);
-      }
-      await _storage.delete(key: _enrollmentKey);
-    }
   }
 
   Future<List<CosUploadProfile>> loadStations(Uri api) async => [
@@ -81,7 +70,7 @@ class ProfileStore {
     final key = '$_stationPrefix${uploadKey(profile)}';
     final saved = await _read(key);
     if (saved != null && saved['token'] != profile.token) {
-      throw StateError('机位密钥已更新，请刷新后再移除');
+      throw StateError('机位连接已更新，请刷新后再移除');
     }
     final legacy = await _read(_cosKey);
     if (legacy?['api'] == profile.api.origin &&
@@ -145,26 +134,9 @@ class ProfileStore {
     return folders;
   }
 
-  Future<List<Map<String, dynamic>>> loadEnrollments(Uri api) async => [
-    for (final value in (await _storage.readEntries(
-      prefix: '$_applicationPrefix${uploadScope(api)}.',
-    )).values)
-      jsonDecode(value) as Map<String, dynamic>,
-  ];
-
-  Future<Map<String, dynamic>?> loadEnrollment(Uri api, String id) =>
-      _read('$_applicationPrefix${uploadScope(api)}.$id');
-
   Future<Map<String, dynamic>?> _read(String key) async {
     final value = await _storage.read(key: key);
     return value == null ? null : jsonDecode(value) as Map<String, dynamic>;
-  }
-
-  Future<void> saveEnrollment(Uri api, String id, Map<String, dynamic>? value) {
-    final key = '$_applicationPrefix${uploadScope(api)}.$id';
-    return value == null
-        ? _storage.delete(key: key)
-        : _storage.write(key: key, value: jsonEncode(value));
   }
 
   Future<void> save(ServerProfile profile) =>

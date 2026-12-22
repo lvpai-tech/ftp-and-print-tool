@@ -11,7 +11,7 @@ import 'native/print_devices.dart';
 import 'native/print_runtime.dart';
 import 'native/print_store.dart';
 import 'native/windows_printing.dart';
-import 'print_enrollment.dart';
+import 'print_assignment.dart';
 
 typedef Json = Map<String, dynamic>;
 typedef ZipExportProgress = ({int completed, int total, bool saving});
@@ -20,6 +20,7 @@ const _occupiedMessage = '本机打印服务正在使用中';
 
 /// 工作台中的 Dart 打印内核及只读工单视图。
 class PrintBridge extends ChangeNotifier {
+  Future<Set<String>> Function()? grantedPoints;
   NativePrintRuntime? _native;
   Json? monitorReport(String scenic, String origin) =>
       _native?.monitorReport(scenic, origin);
@@ -132,7 +133,7 @@ class PrintBridge extends ChangeNotifier {
     try {
       occupied = false;
       otherWorkstationAvailable = false;
-      final printOrigin = PrintEnrollment.origin;
+      final printOrigin = PrintAssignment.origin;
       if (personnelOrigin != null &&
           personnelOrigin.origin != printOrigin.origin) {
         throw StateError('打印服务须与工作台登录使用同一网关地址');
@@ -165,7 +166,9 @@ class PrintBridge extends ChangeNotifier {
       await checkMacWorkstationCredentials();
       final Map<String, String> credentials;
       try {
-        credentials = await PrintEnrollment.credentials();
+        credentials = await PrintAssignment.credentials(
+          await grantedPoints?.call() ?? <String>{},
+        );
       } on PlatformException catch (error) {
         if (!Platform.isMacOS) rethrow;
         throw macWorkstationStorageError(error);

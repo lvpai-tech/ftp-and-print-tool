@@ -14,7 +14,7 @@ import '../../workstation_session.dart';
 import '../native/macos_epson_setup.dart';
 import '../print_bridge.dart';
 import 'design.dart';
-import 'print_enrollment_panel.dart';
+import 'print_assignment_panel.dart';
 
 /// Detects Epson L8050 from a queue name and CUPS/Windows driver label.
 bool isEpsonL8050Printer({
@@ -1327,13 +1327,13 @@ class _SettingsPanelState extends State<SettingsPanel> {
                       const SizedBox(height: 8),
                       Text(
                         widget.bridge.configured
-                            ? '可申请多个景区，共用本机打印机。打印中或自动打印开启时不能切换。'
-                            : '通过审批并激活后，可选择本机打印机。',
+                            ? '可连接多个已分配的打印点。打印中或自动打印开启时不能切换。'
+                            : '连接打印点后，可选择本机打印机。',
                         style: const TextStyle(color: muted),
                       ),
                       const SizedBox(height: 16),
                       if (widget.bridge.configured) _profileList(),
-                      PrintEnrollmentPanel(
+                      PrintAssignmentPanel(
                         bridge: widget.bridge,
                         session: widget.session,
                       ),

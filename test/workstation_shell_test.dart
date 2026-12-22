@@ -321,7 +321,7 @@ void main() {
     bridge.dispose();
   });
 
-  testWidgets('上传存储检查失败时首页提示，重试通过后开放机位申请', (tester) async {
+  testWidgets('上传存储检查失败时首页提示，重试通过后开放机位列表', (tester) async {
     var accessible = false;
     final bridge = WorkstationBridge();
     final session = WorkstationSession(
@@ -341,7 +341,7 @@ void main() {
     accessible = true;
     await tester.tap(find.text('重试读取机位'));
     await tester.pumpAndSettle();
-    expect(find.text('申请机位'), findsOneWidget);
+    expect(find.text('刷新机位'), findsOneWidget);
   });
 
   testWidgets('桌面最小窗口的更多菜单提供检查更新入口', (tester) async {
@@ -668,7 +668,7 @@ void main() {
       }
       await open(tester, 'open-upload');
       expect(find.byType(TransferPage), findsOneWidget);
-      expect(find.text('申请机位'), findsOneWidget);
+      expect(find.text('刷新机位'), findsOneWidget);
       expect(version, findsNothing);
       final transferState = tester.state(find.byType(TransferPage));
       await tester.tap(find.byTooltip('返回工作台'));
@@ -1319,7 +1319,7 @@ void main() {
     await tester.pumpWidget(PhotoFtpApp(session: session));
     await tester.pumpAndSettle();
     await open(tester, 'open-upload');
-    expect(find.text('申请机位'), findsOneWidget);
+    expect(find.text('刷新机位'), findsOneWidget);
 
     session.setTransferActive(true);
     session.setTransferUploading(true);
@@ -1662,7 +1662,7 @@ void main() {
     expect(uninstall, findsNothing);
   }, skip: !Platform.isWindows);
 
-  testWidgets('打印不可用时，上传仍能打开机位配置', (tester) async {
+  testWidgets('打印不可用时，上传仍能查看机位分配', (tester) async {
     final bridge = ControlledBridge()
       ..connected = false
       ..error = '隔离测试内核故障';
@@ -1670,11 +1670,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<Text>(keyed('status-print')).data, '暂不可用');
     await open(tester, 'open-upload');
-    await tester.tap(find.text('手动绑定机位'));
-    await tester.pumpAndSettle();
-    expect(find.text('COS 自动直传'), findsOneWidget);
-    await tester.tap(find.text('保存配置'));
-    await tester.pumpAndSettle();
-    expect(find.text('请填写机位 ID 和有效机位密钥'), findsOneWidget);
+    expect(find.text('手动绑定机位'), findsNothing);
+    expect(find.text('刷新机位'), findsOneWidget);
   });
 }

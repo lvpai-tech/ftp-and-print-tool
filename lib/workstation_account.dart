@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -33,6 +34,29 @@ class WorkstationAccountError implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// 以授权编号隔离同一资源的撤销与重新分配。
+class AssignedResource {
+  AssignedResource(this.site, Map row)
+    : id = row['id'] as String,
+      grant = row['grantId'] as String,
+      name = row['name'] as String,
+      kind = row['kind'] as String,
+      code = row['code'] as String,
+      occupied = row['occupied'] as bool;
+  final String site, id, grant, kind, name, code;
+  final bool occupied;
+  String get title =>
+      kind == 'PRINT' ? 'D${id.padLeft(2, '0')} · $name' : '$code · $name';
+}
+
+String deviceProof() {
+  final random = Random.secure();
+  return List.generate(
+    32,
+    (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
 }
 
 class WorkstationAccount {
@@ -288,6 +312,44 @@ class WorkstationAccount {
   }
 
   static const _invalidResponse = WorkstationAccountError('工作台服务返回了无效的登录数据');
+
+  Future<List<AssignedResource>> assigned(String site, String kind) async {
+    final data = await _request(
+      'GET',
+      '/api/operation/workstation-session/scenics/$site/allocations',
+      bearer: token,
+    );
+    if (data?['items'] is! List) throw _invalidResponse;
+    return (data!['items'] as List)
+        .map((r) => AssignedResource(site, r as Map))
+        .where((r) => r.kind == kind)
+        .toList();
+  }
+
+  Future<void> connection(
+    AssignedResource r,
+    String action,
+    String proof, {
+    String? device,
+  }) async {
+    if (token == null) throw const WorkstationAccountError('请先登录工作台');
+    final result = await _request(
+      'POST',
+      '/api/operation/workstation-session/scenics/${r.site}/allocations',
+      bearer: token,
+      body: {
+        'action': action,
+        'kind': r.kind,
+        'id': r.id,
+        'grantId': r.grant,
+        'proof': proof,
+        'device': ?device,
+        if (device != null)
+          'name': String.fromCharCodes(Platform.localHostname.runes.take(90)),
+      },
+    );
+    if (result?['ok'] != true) throw _invalidResponse;
+  }
 
   Future<void> reportRuntime(Map<String, Object> body) async {
     final bearer = token;

@@ -202,17 +202,6 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  Future<void> settleStorage(
-    WidgetTester tester,
-    Future<void> Function() operation,
-  ) async {
-    await operation();
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-    });
-    await tester.pumpAndSettle();
-  }
-
   Future<void> waitForStationUi(
     WidgetTester tester,
     Finder finder, {
@@ -293,7 +282,9 @@ void main() {
     const Size(812, 375),
     const Size(1280, 900),
   ]) {
-    testWidgets('首次申请入口和手动绑定在 ${size.width}×${size.height} 可用', (tester) async {
+    testWidgets('旧申请和手动绑定入口在 ${size.width}×${size.height} 不再显示', (
+      tester,
+    ) async {
       setMockWorkstationCredentials({
         'ftp.profile.v1': jsonEncode({'host': 'ftp.invalid'}),
       });
@@ -302,36 +293,13 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       await showUpload(tester);
-      expect(find.text('申请机位'), findsOneWidget);
-
-      await tester.tap(find.text('手动绑定机位'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('保存配置'));
-      await tester.pumpAndSettle();
-      expect(find.text('请填写机位 ID 和有效机位密钥'), findsOneWidget);
-      final fields = find.byType(TextField);
-      await tester.enterText(fields.at(0), '317');
-      await tester.enterText(fields.at(1), 'a' * 64);
-      await settleStorage(tester, () => tester.tap(find.text('保存配置')));
-      final saved = (await const ProfileStore().loadStations(gateway)).single;
-      expect(saved.stationId, '317');
-      expect(find.text('机位 317'), findsOneWidget);
-      expect(find.textContaining('待选择目录'), findsOneWidget);
-      expect(find.text('运行中'), findsNothing);
-      expect(find.text('申请机位'), findsOneWidget);
-      await tester.ensureVisible(find.text('机位 317'));
-      await tester.tap(find.text('机位 317'));
-      await tester.pumpAndSettle();
-      expect(find.text('选择收图文件夹'), findsOneWidget);
+      expect(find.text('申请机位'), findsNothing);
+      expect(find.text('手动绑定机位'), findsNothing);
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 75));
-      });
     });
   }
 
-  testWidgets('收图操作菜单与三个点留有间距，机位密钥从列表管理', (tester) async {
+  testWidgets('收图操作菜单与三个点留有间距', (tester) async {
     const launchChannel = MethodChannel('plugins.flutter.io/url_launcher');
     final messenger = tester.binding.defaultBinaryMessenger;
     final openedFolders = <String>[];
@@ -409,270 +377,23 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('返回机位列表'));
     await tester.pumpAndSettle();
-    expect(find.text('申请机位'), findsOneWidget);
-    await tester.tap(find.byTooltip('机位操作'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('更新机位密钥'));
-    await tester.pumpAndSettle();
-    final fields = find.byType(TextField);
-    expect(tester.widget<TextField>(fields.at(0)).readOnly, isTrue);
-    expect(tester.widget<TextField>(fields.at(0)).controller?.text, '317');
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
-    expect(find.text('申请机位'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 75));
-    });
+    expect(find.text('申请机位'), findsNothing);
   });
 
-  testWidgets('刷新机位领取审核通过的申请并直接更新列表', (tester) async {
-    const store = ProfileStore();
-    tester.view.physicalSize = const Size(1280, 720);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    const id = 'approved-station';
-    const terminalId = 'completed-station';
-    final token = 'a' * 64;
-    const binding = {'stationId': '317', 'stationCode': 'A08'};
-    const prefix = '/api/operation/workstation-enrollment/applications';
-    await store.saveEnrollment(gateway, id, {
-      'draft': {'requestId': id, 'scenicName': '测试景区', 'location': '点位甲'},
-      'submitted': true,
-      'secret': 'b' * 64,
-    });
-    await store.saveEnrollment(gateway, terminalId, {
-      'draft': {
-        'requestId': terminalId,
-        'scenicName': '测试景区',
-        'location': '点位乙',
-      },
-      'result': {'id': terminalId, 'status': 'REJECTED'},
-    });
-    final requests = <String>[];
-    final client = MockClient((request) async {
-      expect(request.url.origin, gateway.origin);
-      final action = '${request.method} ${request.url.path}';
-      requests.add(action);
-      final data = switch (action) {
-        'GET $prefix/$id' => {
-          'id': id,
-          'status': 'APPROVED',
-          'binding': binding,
-        },
-        'POST $prefix/$id/claim' => {'stationToken': token, 'binding': binding},
-        'POST $prefix/$id/activate' => {
-          'id': id,
-          'status': 'BOUND',
-          'binding': binding,
-        },
-        _ => throw StateError('额外的申请请求 $action'),
-      };
-      return http.Response(jsonEncode({'code': 200, 'data': data}), 200);
-    });
-    await http.runWithClient(() async {
-      await showUpload(tester);
-      expect(find.text('申请记录（2）'), findsOneWidget);
-      expect(find.text('A08'), findsNothing);
-      expect(requests, isEmpty);
-
-      await tester.tap(find.text('刷新机位'));
-      await waitForStationUi(tester, find.text('A08'));
-      expect(find.textContaining('已绑定 1 个机位'), findsOneWidget);
-      expect(requests, [
-        'GET $prefix/$id',
-        'POST $prefix/$id/claim',
-        'POST $prefix/$id/activate',
-      ]);
-
-      await tester.tap(find.text('申请记录（2）'));
-      await tester.pumpAndSettle();
-      expect(find.text('已绑定'), findsOneWidget);
-      expect(find.text('已驳回'), findsOneWidget);
-      expect(find.text('机位编码'), findsOneWidget);
-      final scenic = find.text('测试景区').first;
-      final location = find.text('点位甲');
-      expect(
-        tester.getTopLeft(location).dy,
-        greaterThan(tester.getTopLeft(scenic).dy),
-      );
-      expect(tester.getTopLeft(location).dx, tester.getTopLeft(scenic).dx);
-      expect(find.text('复制申请编号'), findsNWidgets(2));
-      await tester.pumpWidget(const SizedBox.shrink());
-    }, () => client);
-  });
-
-  for (final size in const [
-    Size(520, 580),
-    Size(1280, 720),
-    Size(1440, 900),
-    Size(1920, 1080),
-  ]) {
-    testWidgets('上传机位编辑打印点、删除保护和本机清理 $size', (tester) async {
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = size;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final bridge = PrintBridge();
-      final account = _StationDetailsAccount(gateway);
-      final session = WorkstationSession(bridge, account: account)
-        ..scenic = _StationDetailsAccount.scenic;
-      addTearDown(session.dispose);
-      addTearDown(bridge.dispose);
-      const store = ProfileStore();
-      await store.saveCos(CosUploadProfile(gateway.origin, '317', 'a' * 64));
-      var deletes = 0;
-      final client = MockClient((request) async {
-        expect(request.headers['authorization'], 'Bearer staff');
-        expect(request.headers['x-workstation-token'], 'a' * 64);
-        final path = request.url.pathSegments.last;
-        if (path == 'edit') {
-          expect(jsonDecode(request.body), {
-            'name': '新机位',
-            'expectedName': '原机位',
-            'expectedPointId': '2',
-            'printPointId': '3',
-          });
-        }
-        if (path == 'delete') deletes++;
-        final denied = path == 'delete' && deletes == 1;
-        return http.Response.bytes(
-          utf8.encode(
-            jsonEncode({
-              'code': denied ? 40001 : 200,
-              'message': denied ? '已有取片卡，请停用机位' : '成功',
-              'data': switch (path) {
-                'print-point' => {
-                  'name': '原机位',
-                  'printPointId': '2',
-                  'canWrite': true,
-                  'points': [
-                    {'id': '2', 'location': '东厅'},
-                    for (var i = 4; i < 30; i++)
-                      {'id': '$i', 'location': '其他打印点$i'},
-                    {'id': '3', 'location': '西厅'},
-                  ],
-                },
-                'edit' => {
-                  'name': '新机位',
-                  'stationId': '317',
-                  'printPointId': '3',
-                },
-                'delete' => {'stationId': '317'},
-                _ => throw StateError(path),
-              },
-            }),
-          ),
-          200,
-        );
-      });
-      await showUpload(tester, session: session, batchClient: client);
-      Future<void> tap(String label) async {
-        await tester.tap(find.text(label).last);
-        await tester.pumpAndSettle();
-      }
-
-      await tap('编辑');
-      await tester.enterText(find.byType(TextFormField), '新机位');
-      await tester.pump();
-      final savePosition = tester.getRect(find.text('保存'));
-      await tap('D02 · 东厅');
-      expect(tester.getRect(find.text('保存')), savePosition);
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
-      expect(find.text('新机位'), findsOneWidget);
-      await tap('D02 · 东厅');
-      await tester.scrollUntilVisible(
-        find.text('D03 · 西厅'),
-        160,
-        scrollable: find
-            .descendant(
-              of: find.byType(ListView).last,
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
-      await tester.pumpAndSettle();
-      await tap('D03 · 西厅');
-      expect(tester.getRect(find.text('保存')), savePosition);
-      await tap('保存');
-      expect(find.text('A08 · 新机位'), findsOneWidget);
-      await tap('删除');
-      await tap('取消');
-      expect(deletes, 0);
-      await tap('删除');
-      await tap('删除');
-      expect(find.text('已有取片卡，请停用机位'), findsOneWidget);
-      await tap('知道了');
-      expect((await store.loadStations(gateway)).length, 1);
-      await tap('删除');
-      await tap('删除');
-      expect(deletes, 2);
-      expect(await store.loadStations(gateway), isEmpty);
-      expect(find.text('A08 · 新机位'), findsNothing);
-    });
-  }
-
-  testWidgets('刷新已绑定机位的名称和编码，沿用原监听', (tester) async {
-    const store = ProfileStore();
+  testWidgets('仅显示已分配的上传机位，连接和释放使用同一份临时凭据', (tester) async {
     final bridge = PrintBridge();
     final account = _StationDetailsAccount(gateway);
     final session = WorkstationSession(bridge, account: account)
       ..scenic = _StationDetailsAccount.scenic;
     addTearDown(session.dispose);
     addTearDown(bridge.dispose);
-    await store.saveCos(
-      CosUploadProfile(gateway.origin, '317', 'a' * 64, stationCode: 'A07'),
-      keepManagedDefault: true,
-    );
     await showUpload(tester, session: session);
-    await waitForStationUi(tester, find.text('运行中'));
-    expect(find.text('A08 · 原机位'), findsOneWidget);
-    await tester.tap(find.text('删除'));
+    await tester.tap(find.text('连接 A08 · 原机位'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('请先停止机位监听'), findsOneWidget);
-    await tester.tap(find.text('知道了'));
-    await tester.pumpAndSettle();
-    expect(
-      find.textContaining(_StationDetailsAccount.scenic.name),
-      findsNothing,
-    );
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(1280, 720);
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pump();
-    expect(find.text('A08 · 原机位'), findsOneWidget);
-    expect(
-      find.textContaining(_StationDetailsAccount.scenic.name),
-      findsNothing,
-    );
-
-    account.details = (
-      scenic: _StationDetailsAccount.scenic,
-      name: '新机位',
-      code: 'A09',
-    );
-    await tester.tap(find.text('刷新机位'));
-    await waitForStationUi(tester, find.text('A09 · 新机位'));
-    expect(find.text('A08 · 原机位'), findsNothing);
-    expect(find.text('运行中'), findsOneWidget);
-    expect((await store.loadStations(gateway)).single.stationId, '317');
-    var stopped = false;
-    final stop = session.updateUploads!(true).whenComplete(
-      () => stopped = true,
-    );
-    for (var attempt = 0; attempt < 80 && !stopped; attempt++) {
-      await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 25)),
-      );
-    }
-    expect(stopped, isTrue);
-    await stop;
-    await tester.pumpWidget(const SizedBox.shrink());
+    expect(account.actions.keys, ['OPEN']);
+    await session.releaseStations!();
+    expect(account.actions['OPEN'], hasLength(64));
+    expect(account.actions['RELEASE'], account.actions['OPEN']);
   });
 
   testWidgets('刷新显示各机位状态，移除单个机位保留目录和旧配置隔离', (tester) async {
@@ -715,7 +436,7 @@ void main() {
         find.descendant(of: row, matching: find.byTooltip('机位操作')),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('从本机移除'));
+      await tester.tap(find.text('释放机位'));
       await tester.pumpAndSettle();
     }
 
@@ -724,14 +445,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('机位 318'), findsOneWidget);
     await openRemoval('318');
-    await tester.tap(find.text('确认移除'));
+    await tester.tap(find.text('确认释放'));
     await waitForStationUi(tester, find.text('机位 318'), present: false);
     expect((await store.loadStations(gateway)).single.stationId, '317');
     expect(await tester.runAsync(marker.readAsString), '保留本机文件');
     expect(queueLog?.existsSync(), isTrue);
 
     await openRemoval('317');
-    await tester.tap(find.text('确认移除'));
+    await tester.tap(find.text('确认释放'));
     await waitForStationUi(tester, find.text('A17'), present: false);
     await store.migrateUploads(gateway);
     expect(await store.loadStations(gateway), isEmpty);
@@ -750,10 +471,9 @@ void main() {
       }),
     });
     await showUpload(tester);
-    expect(find.text('申请机位'), findsOneWidget);
+    expect(find.text('申请机位'), findsNothing);
     expect(find.text('机位 317'), findsNothing);
-    await tester.tap(find.text('手动绑定机位'));
-    await tester.pumpAndSettle();
+    expect(find.text('手动绑定机位'), findsNothing);
     for (final field in tester.widgetList<TextField>(find.byType(TextField))) {
       expect(field.controller?.text, isEmpty);
     }
@@ -777,4 +497,26 @@ class _StationDetailsAccount extends WorkstationAccount {
   Future<({WorkstationScenic scenic, String name, String code})> stationDetails(
     CosUploadProfile profile,
   ) async => details;
+
+  final actions = <String, String>{};
+  @override
+  Future<List<AssignedResource>> assigned(String site, String kind) async => [
+    AssignedResource(site, {
+      'id': '317',
+      'grantId': '1',
+      'name': '原机位',
+      'code': 'A08',
+      'kind': kind,
+      'occupied': false,
+    }),
+  ];
+  @override
+  Future<void> connection(
+    AssignedResource r,
+    String action,
+    String proof, {
+    String? device,
+  }) async {
+    actions[action] = proof;
+  }
 }

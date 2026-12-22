@@ -97,8 +97,6 @@ class NativePrintRuntime {
     'activateScenicProfile',
     'browseScenicProfile',
     'deleteScenicProfile',
-    'renamePrintPoint',
-    'deletePrintPoint',
     'transferJobs',
     'printJobs',
     'startSelectedPrintJob',
@@ -193,7 +191,7 @@ class NativePrintRuntime {
       _dispatching != null ||
       _reconciling != null;
   String get _token =>
-      _tokens[_profile?['id']] ?? (throw StateError('请先申请打印权限'));
+      _tokens[_profile?['id']] ?? (throw StateError('请先连接已分配的打印点'));
   String get _printer => _config['printer'] as String? ?? '';
   List<PrintJson>? get _photoPrinters =>
       (_config['photoPrinters'] as List?)?.cast<PrintJson>();
@@ -508,40 +506,6 @@ class NativePrintRuntime {
     }
     if (!_configured) throw StateError('当前工作景区尚未开通打印');
     switch (method) {
-      case 'renamePrintPoint':
-      case 'deletePrintPoint':
-        _assertCanSwitch();
-        if (_personnel == null) throw StateError('请先登录工作台');
-        final input = printObject(first, '打印点参数无效');
-        final id = input['id'];
-        if (!_allowed(_profiles).any((row) => row['id'] == id)) {
-          throw StateError('打印档案不属于当前景区');
-        }
-        final deleting = method == 'deletePrintPoint';
-        final expected = deleting ? input['pointId'] : input['location'];
-        if (expected is! String || expected.trim().isEmpty) {
-          throw StateError('打印点参数不完整');
-        }
-        final result = await _json(
-          deleting ? '/point/delete' : '/point/rename',
-          token: _tokens[id]!,
-          post: true,
-          body: deleting ? null : {'location': expected},
-        );
-        if (result != expected) throw StateError('打印点操作结果不一致，请刷新核对');
-        _pointsCache = null;
-        if (deleting) {
-          final remaining = _profiles.where((row) => row['id'] != id).toList();
-          await _persist({
-            ..._raw,
-            'scenicProfiles': remaining,
-            if (_profile?['id'] == id)
-              'activeScenicProfileId': _allowed(remaining).firstOrNull?['id'],
-          });
-          _tokens.remove(id);
-        }
-        if (_configured) _refreshLater();
-        return snapshot();
       case 'getPointBinding':
         final profile = _allowed(_profiles)
             .where((row) => row['id'] == first)

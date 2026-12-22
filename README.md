@@ -12,7 +12,7 @@ Windows 和 macOS 的 Dart 打印内核随工作台启动。Windows 在工作台
 
 ## 设计与维护
 
-Windows 和 macOS 工作台首页提供「上传照片」与「打印照片」。上传默认连接 `https://hilvpai.com`。「上传照片」打开本机机位列表，可逐个申请和绑定机位。运营审核后，由申请电脑自动领取并激活该机位的上传凭据。持有机位 ID 和机位密钥时也可手动绑定。
+Windows 和 macOS 工作台首页提供「上传照片」与「打印照片」。上传默认连接 `https://hilvpai.com`。在商户端「设备管理 → 机位调配」由本景区管理员为成员分配资源。在工作台用成员手机登录，选择景区后从「上传照片」连接已分配的机位。同一机位只允许一台电脑在线。上传完成后可主动释放，失联 90 秒后可由其他电脑连接。管理员释放前须核对原电脑待传队列。
 
 源码边界：
 
@@ -62,7 +62,7 @@ Windows 和 macOS 工作台首页提供「上传照片」与「打印照片」�
 
 打印照片页点「自动打印」旁的「打印队列」，左右滑动或用箭头切换设备，列内上下查看系统作业。队列只读，每 5 秒刷新。作业离开队列后仍需核对出纸。点「故障详情」查看事件、技术信息或复制诊断。自动打印开启时，重检恢复就绪后可能继续接单。
 
-在「打印照片 → 打印点」申请打印权限，运营审批后回到原电脑刷新申请记录并激活。切换打印点前关闭自动打印并等在途任务结束。各点共用本机打印机设置，详见主仓库[工作台开通](../docs/project/打印配置与运维.md#工作台开通)。
+在「打印照片 → 打印点」连接已分配的点位。同一点可接入多台电脑，每台单独设置自动打印。切换打印点前关闭自动打印并等在途任务结束。各点共用本机打印机设置，详见主仓库[工作台开通](../docs/project/打印配置与运维.md#工作台开通)。
 
 [打印内核](lib/printing/native/print_runtime.dart)负责设备配置、送打与逐张恢复。[状态上报](lib/runtime_reporter.dart)合并当前景区的上传机位和活动打印档案，运营端查看与现场核对见[设备监控](../docs/project/打印配置与运维.md#运营后台设备监控)。打包见[发布手册](RELEASING.md)。
 
@@ -195,7 +195,7 @@ macOS / iPad 的构建、签名及真机验证需在 Mac 上完成；当前未�
 
 可复制的只读文案统一使用 [WorkstationSelectableText](lib/ui/workstation_selectable_text.dart)，尤其是会刷新的状态、错误和日志。该组件用 `SelectionArea` 包住普通文本，避开 Flutter 3.50 macOS 无障碍桥的编辑节点崩溃。组件测试覆盖语义更新，并检查业务源码里的直接调用。修改 Mac 界面后，在启用 VoiceOver 或其他 AX 客户端的真机复验状态刷新与输入焦点切换。
 
-回归用例见[公共浮层](test/dropdown_field_test.dart)、[打印权限申请](test/printing_workstation_test.dart)、[机位申请](test/workstation_enrollment_test.dart)、[照片归集与筛选](test/photo_batch_page_test.dart)和[打印机设置](test/workstation_shell_test.dart)。
+回归用例见[公共浮层](test/dropdown_field_test.dart)、[打印点](test/printing_workstation_test.dart)、[机位分配](test/widget_test.dart)、[照片归集与筛选](test/photo_batch_page_test.dart)和[打印机设置](test/workstation_shell_test.dart)。
 
 ## Git 边界
 

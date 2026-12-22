@@ -35,7 +35,7 @@ void main() {
     Size(1440, 900),
     Size(1920, 1080),
   ]) {
-    testWidgets('打印点编辑、绑定拦截与确认删除 $size', (tester) async {
+    testWidgets('桌面端不再编辑或删除打印点 $size', (tester) async {
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final bridge = _Bridge()..connected = true;
@@ -59,13 +59,6 @@ void main() {
                 onOpen: (_) => fail('操作不应打开队列'),
                 perform: (method, [args = const []]) async {
                   calls.add(method);
-                  expect(args.single['id'], id);
-                  if (method == 'renamePrintPoint') {
-                    expect(args.single['location'], '新东厅');
-                  }
-                  if (method == 'deletePrintPoint') {
-                    expect(args.single['pointId'], id);
-                  }
                   return true;
                 },
               ),
@@ -75,39 +68,15 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      Future<void> tap(String label) async {
-        await tester.tap(find.text(label).last);
-        await tester.pumpAndSettle();
-      }
-
       await render('1');
-      await tap('删除');
-      expect(find.text('请先解绑上传点'), findsOneWidget);
-      await tap('知道了');
+      expect(find.text('编辑'), findsNothing);
+      expect(find.text('删除'), findsNothing);
       expect(calls, isEmpty);
-      await tap('编辑');
-      await tester.enterText(find.byType(TextFormField), ' 新东厅 ');
-      await tester.pump();
-      await tap('保存');
-      expect(calls, ['renamePrintPoint']);
-      await render('2');
-      bridge.failBinding = true;
-      await tap('删除');
-      expect(find.text('无法获取打印点信息'), findsOneWidget);
-      bridge.failBinding = false;
-      await tap('知道了');
-      expect(calls, ['renamePrintPoint']);
-      await tap('删除');
-      await tap('取消');
-      expect(calls, ['renamePrintPoint']);
-      await tap('删除');
-      await tap('删除');
-      expect(calls, ['renamePrintPoint', 'deletePrintPoint']);
       expect(tester.takeException(), isNull);
     });
   }
 
-  testWidgets('机位切换校验双凭据和原绑定，短窗可选择并确认', (tester) async {
+  testWidgets('机位只读绑定，短窗口不会提交修改', (tester) async {
     await tester.binding.setSurfaceSize(const Size(760, 440));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final token = 'a' * 64;
@@ -157,12 +126,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('D01 · 东厅'), findsOneWidget);
-    for (final label in ['切换', '请选择打印点', 'D02 · 西厅', '确认切换']) {
-      await tester.tap(find.text(label).last);
-      await tester.pumpAndSettle();
-    }
-    expect(posts, 1);
-    expect(find.textContaining('D02 · 西厅'), findsOneWidget);
+    expect(find.text('切换'), findsNothing);
+    expect(find.text('由商户管理员调配'), findsOneWidget);
+    expect(posts, 0);
     expect(tester.takeException(), isNull);
   });
   testWidgets('打印点列表和队列只显示绑定数量，点击查看详情，切换档案清除原清单', (tester) async {

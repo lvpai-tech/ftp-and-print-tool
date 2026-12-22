@@ -32,6 +32,7 @@ class WorkstationSession extends ChangeNotifier {
   String? notice;
   bool updating = false;
   Future<void> Function()? exitClient;
+  Future<void> Function()? releaseStations;
   Future<void> Function()? stopReporting;
   Future<void> Function(bool paused)? updateUploads;
 
@@ -89,6 +90,7 @@ class WorkstationSession extends ChangeNotifier {
     try {
       await updateUploads?.call(true);
       await _drainPrinting();
+      await releaseStations?.call();
     } catch (_) {
       try {
         await _resumePrinting();
@@ -136,6 +138,13 @@ class WorkstationSession extends ChangeNotifier {
         (account != null && (scenic == null || account!.token == null))) {
       return Future.value();
     }
+    final selected = scenic;
+    printBridge.grantedPoints = account == null || selected == null
+        ? null
+        : () async => (await account!.assigned(
+            selected.id,
+            'PRINT',
+          )).map((r) => r.grant).toSet();
     return printBridge.start(
       personnelToken: account?.token,
       personnelOrigin: account?.origin,
@@ -156,6 +165,7 @@ class WorkstationSession extends ChangeNotifier {
         await stopReporting?.call();
         await printBridge.shutdown();
       }
+      await releaseStations?.call();
       transferActive = transferUploading = false;
       transferConfigured = null;
       transferIssue = null;

@@ -4,7 +4,6 @@ import '../auto_upload/station_photo_batches.dart';
 import '../printing/print_bridge.dart';
 import 'app_dialogs.dart';
 import 'design.dart';
-import 'dropdown_field.dart';
 import 'workstation_form_dialog.dart';
 
 String _field(dynamic value) {
@@ -45,85 +44,7 @@ Widget _error(Object error, VoidCallback reload) => _line([
   _refresh(reload),
 ]);
 
-typedef _Binding = ({String id, bool writable, Map<String, String> points});
-
-typedef StationEdit = ({
-  String name,
-  String pointId,
-  String oldName,
-  String oldPointId,
-});
-
-Future<StationEdit?> editStationDialog(
-  BuildContext context,
-  StationPhotoBatches api,
-) async {
-  final data = await api.printPoint();
-  if (data['canWrite'] != true) throw StateError('请登录工作台后编辑机位');
-  final oldName = _field(data['name']);
-  final oldPointId = _field(data['printPointId']);
-  final points = {
-    for (final point in data['points'] as List)
-      _field(point['id']): _field(point['location']),
-  };
-  var name = oldName;
-  var pointId = oldPointId;
-  if (!context.mounted) return null;
-  return showDialog<StationEdit>(
-    context: context,
-    builder: (context) => StatefulBuilder(
-      builder: (context, update) => WorkstationFormDialog(
-        title: '编辑上传机位',
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 16,
-          children: [
-            TextFormField(
-              initialValue: oldName,
-              autofocus: true,
-              maxLength: 50,
-              decoration: const InputDecoration(labelText: '机位名称'),
-              onChanged: (value) => update(() => name = value.trim()),
-            ),
-            DropdownField<String>(
-              label: '绑定打印点',
-              placeholder: oldPointId == '0'
-                  ? '未绑定'
-                  : _label(oldPointId, '已停用'),
-              searchHint: '搜索打印点',
-              options: points.keys.toList(),
-              labelFor: (id) => _label(id, points[id]!),
-              value: points.containsKey(pointId) ? pointId : null,
-              onChanged: (value) => update(() => pointId = value),
-            ),
-            const Text('修改对整个景区生效。切换打印点只影响后续新建的打印任务。'),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed:
-                name.isEmpty ||
-                    name.length > 50 ||
-                    (name == oldName && pointId == oldPointId)
-                ? null
-                : () => Navigator.pop(context, (
-                    name: name,
-                    pointId: pointId,
-                    oldName: oldName,
-                    oldPointId: oldPointId,
-                  )),
-            child: const Text('保存'),
-          ),
-        ],
-      ),
-    ),
-  );
-}
+typedef _Binding = ({String id, Map<String, String> points});
 
 class UploadPoint extends StatefulWidget {
   const UploadPoint({super.key, required this.api, required this.name});
@@ -135,16 +56,11 @@ class UploadPoint extends StatefulWidget {
 
 class _UploadPointState extends State<UploadPoint> {
   late Future<_Binding> _binding = _load();
-  Future<_Binding> _load({String? expected, String? target}) async {
-    final data = await widget.api.printPoint(
-      expected: expected,
-      target: target,
-    );
+  Future<_Binding> _load() async {
+    final data = await widget.api.printPoint();
     final id = _field(data['printPointId']);
-    if (target != null && id != target) throw StateError('切换结果不一致，请刷新核对');
     return (
       id: id,
-      writable: data['canWrite'] as bool,
       points: {
         for (final point in data['points'] as List)
           _field(point['id']): _field(point['location']),
@@ -155,74 +71,6 @@ class _UploadPointState extends State<UploadPoint> {
   void _reload() => setState(() {
     _binding = _load();
   });
-
-  Future<void> _choose(
-    _Binding binding,
-    String current,
-    List<String> choices,
-  ) async {
-    String? choice;
-    final target = await showDialog<String>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, update) => WorkstationFormDialog(
-          title: '切换打印点',
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 14,
-            children: [
-              Text(
-                widget.name.isEmpty
-                    ? '机位 ${widget.api.profile.stationId}'
-                    : widget.name,
-                style: WorkText.card,
-              ),
-              Text('当前打印点　$current'),
-              DropdownField<String>(
-                label: '新打印点',
-                placeholder: '请选择打印点',
-                searchHint: '搜索打印点',
-                options: choices,
-                labelFor: (id) => _label(id, binding.points[id]!),
-                value: choice,
-                onChanged: (value) => update(() => choice = value),
-              ),
-              const Text('仅影响此机位后续新建的打印任务。已有任务保留原打印点。'),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: choice == null
-                  ? null
-                  : () => Navigator.pop(context, choice),
-              child: const Text('确认切换'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (!mounted || target == null) return;
-    final request = _load(expected: binding.id, target: target);
-    setState(() {
-      _binding = request;
-    });
-    try {
-      await request;
-    } catch (error) {
-      if (mounted) {
-        await showAppMessage(
-          context,
-          title: '切换未确认',
-          message: '${appErrorMessage(error)}，请刷新核对绑定关系。',
-        );
-      }
-    }
-  }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<_Binding>(
@@ -236,7 +84,6 @@ class _UploadPointState extends State<UploadPoint> {
       final current = b.id == '0'
           ? '未绑定'
           : _label(b.id, b.points[b.id] ?? '已停用');
-      final choices = b.points.keys.where((id) => id != b.id).toList();
       return _line([
         const WorkGlyph(
           WorkIcon.printer,
@@ -244,15 +91,7 @@ class _UploadPointState extends State<UploadPoint> {
           color: WorkstationStyle.muted,
         ),
         Text('绑定打印点　$current', style: WorkText.body),
-        if (!b.writable)
-          const Text('登录后可切换')
-        else if (choices.isEmpty)
-          const Text('暂无其他可选打印点')
-        else
-          TextButton(
-            onPressed: () => _choose(b, current, choices),
-            child: Text(b.id == '0' ? '绑定' : '切换'),
-          ),
+        const Text('由商户管理员调配'),
         _refresh(_reload),
       ]);
     },
