@@ -7,6 +7,7 @@ import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'auto_upload/cos_upload.dart';
+import 'profile_store.dart';
 import 'workstation_storage.dart';
 
 typedef WorkstationScenic = ({String id, String name, String code});
@@ -27,12 +28,14 @@ class WorkstationAccountError implements Exception {
     this.deniedDevice = false,
     this.temporarilyUnavailable = false,
     this.notFound = false,
+    this.stateConflict = false,
   });
   final String message;
   final bool invalidSession;
   final bool deniedDevice;
   final bool temporarilyUnavailable;
   final bool notFound;
+  final bool stateConflict;
 
   @override
   String toString() => message;
@@ -332,6 +335,35 @@ class WorkstationAccount {
         .toList();
   }
 
+  String _leaseKey(AssignedResource r) =>
+      'upload.lease.${ProfileStore.uploadScope(origin!)}.${r.site}.${r.id}.${r.grant}';
+
+  Future<void> saveUploadProof(AssignedResource r, String proof) =>
+      _storage.write(key: _leaseKey(r), value: proof);
+
+  Future<void> forgetUploadProof(AssignedResource r, String proof) async {
+    final key = _leaseKey(r);
+    if (await _storage.read(key: key) == proof) {
+      await _storage.delete(key: key);
+    }
+  }
+
+  // 只续期仍归本机的占用。OPEN 会抢到已释放的空闲机位，不能用于自动恢复。
+  Future<String?> restoreUploadProof(AssignedResource r) async {
+    final proof = await _storage.read(key: _leaseKey(r));
+    if (proof == null) return null;
+    if (r.occupied && RegExp(r'^[0-9a-f]{64}$').hasMatch(proof)) {
+      try {
+        await connection(r, 'RENEW', proof);
+        return proof;
+      } on WorkstationAccountError catch (error) {
+        if (!error.stateConflict) rethrow;
+      }
+    }
+    await forgetUploadProof(r, proof);
+    return null;
+  }
+
   Future<void> connection(
     AssignedResource r,
     String action,
@@ -442,6 +474,7 @@ class WorkstationAccount {
               deviceToken != null &&
               const {40101, 40102, 40301, 40401}.contains(code),
           temporarilyUnavailable: code is int && code >= 50000 && code < 50100,
+          stateConflict: code == 40901,
         );
       }
       final data = result['data'];

@@ -238,9 +238,31 @@ class _TransferPageState extends State<TransferPage>
       _choices = await account.assigned(site, 'UPLOAD');
       _assignmentEpoch++;
       if (!mounted) return;
-      _leases.removeWhere(
-        (_, lease) => !_choices.any((r) => r.grant == lease.resource.grant),
-      );
+      for (final lease in _leases.values.toList()) {
+        if (!_choices.any((r) => r.grant == lease.resource.grant)) {
+          _leases.remove(lease.resource.id);
+          await _forgetProof(account, lease.resource, lease.profile.token);
+        }
+      }
+      if (_openingStation == null && !_uploadsOnly) {
+        if (account.origin?.origin != _api!.origin) {
+          throw StateError('工作台服务地址不一致');
+        }
+        final session = widget.session!;
+        final token = session.personnelToken;
+        bool current() =>
+            mounted &&
+            token != null &&
+            session.personnelToken == token &&
+            session.scenic?.id == site;
+        for (final r in _choices) {
+          if (!current()) return;
+          if (r.site != site || _leases.containsKey(r.id)) continue;
+          final proof = await account.restoreUploadProof(r);
+          if (!current()) return;
+          if (proof != null) _rememberLease(r, proof);
+        }
+      }
     }
     final profiles = account == null
         ? await _store.loadStations(_api!)
@@ -456,6 +478,36 @@ class _TransferPageState extends State<TransferPage>
     super.dispose();
   }
 
+  Future<void> _forgetProof(
+    WorkstationAccount account,
+    AssignedResource r,
+    String proof,
+  ) async {
+    if (mounted && _uploadsOnly) return;
+    try {
+      await account.forgetUploadProof(r, proof);
+    } catch (_) {
+      // 服务端已失效的凭据无法续期，清理失败也不能重启监听。
+      if (mounted) widget.session?.report('无法清除本机机位凭据，请检查系统安全存储。');
+    }
+  }
+
+  void _rememberLease(AssignedResource r, String proof) {
+    _leases[r.id] = (
+      resource: r,
+      profile: CosUploadProfile(
+        _api!.origin,
+        r.id,
+        proof,
+        stationName: r.name,
+        stationCode: r.code,
+        scenicId: r.site,
+        scenicName: widget.session!.scenic!.name,
+      ),
+      age: Stopwatch()..start(),
+    );
+  }
+
   Future<void> _connect(AssignedResource r) async {
     final session = widget.session!;
     final account = session.account!;
@@ -471,27 +523,29 @@ class _TransferPageState extends State<TransferPage>
       if (account.origin?.origin != _api!.origin) {
         throw StateError('工作台服务地址不一致');
       }
+      // 先落盘，即使申请成功后立即热重启也能找回凭据。
+      if (!_uploadsOnly) {
+        try {
+          await account.saveUploadProof(r, proof);
+        } on PlatformException {
+          throw const WorkstationAccountError('无法保存机位凭据，请检查系统安全存储后重试。');
+        }
+      }
+      if (!mounted ||
+          session.closingWorkspace ||
+          session.scenic?.id != r.site) {
+        await _forgetProof(account, r, proof);
+        return;
+      }
       await account.connection(r, 'OPEN', proof);
       if (!mounted ||
           session.closingWorkspace ||
           session.scenic?.id != r.site) {
         await account.connection(r, 'RELEASE', proof);
+        await _forgetProof(account, r, proof);
         return;
       }
-      final profile = CosUploadProfile(
-        _api.origin,
-        r.id,
-        proof,
-        stationName: r.name,
-        stationCode: r.code,
-        scenicId: r.site,
-        scenicName: session.scenic!.name,
-      );
-      _leases[r.id] = (
-        resource: r,
-        profile: profile,
-        age: Stopwatch()..start(),
-      );
+      _rememberLease(r, proof);
       await _reloadStations();
       if (!mounted ||
           !widget.visible ||
@@ -513,6 +567,9 @@ class _TransferPageState extends State<TransferPage>
         } catch (_) {
           /* 服务端限时回收。 */
         }
+        await _forgetProof(account, r, proof);
+      } else if (e is WorkstationAccountError && !e.temporarilyUnavailable) {
+        await _forgetProof(account, r, proof);
       }
       if (mounted) {
         await showAppMessage(
@@ -591,6 +648,7 @@ class _TransferPageState extends State<TransferPage>
               }
               _leases.remove(r.id);
               await _stations[r.id]?.suspend();
+              await _forgetProof(account, r, lease.profile.token);
               if (!mounted) return;
               _forgetStation(r.id);
               _refresh();
@@ -664,6 +722,7 @@ class _TransferPageState extends State<TransferPage>
         } catch (_) {
           /* 退出时断网，服务端将在最后一次续租的90秒后释放。 */
         }
+        await _forgetProof(account, lease.resource, lease.profile.token);
       }),
     );
   }
@@ -736,6 +795,11 @@ class _TransferPageState extends State<TransferPage>
             );
             _leases.remove(id);
             _assignmentEpoch++;
+            await _forgetProof(
+              widget.session!.account!,
+              lease.resource,
+              lease.profile.token,
+            );
           } else {
             await _store.removeCos(station.profile);
           }

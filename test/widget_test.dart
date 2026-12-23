@@ -425,6 +425,102 @@ void main() {
     expect(account.actions['RELEASE'], account.actions['OPEN']);
   });
 
+  testWidgets('重建工作台只续租本机占用，退出后清除凭据', (tester) async {
+    late WorkstationSession session;
+    Future<_StationDetailsAccount> start({String? holder}) async {
+      final bridge = PrintBridge();
+      final account = _StationDetailsAccount(gateway)
+        ..occupied = holder != null
+        ..holder = holder;
+      session = WorkstationSession(bridge, account: account)
+        ..scenic = _StationDetailsAccount.scenic;
+      addTearDown(session.dispose);
+      addTearDown(bridge.dispose);
+      await showUpload(tester, session: session);
+      return account;
+    }
+
+    // 组件重建共用测试进程，先等本地队列文件解锁，不释放服务端占用。
+    Future<void> stopQueue() async {
+      var stopped = false;
+      final stop = session.updateUploads!(true).then((_) => stopped = true);
+      await pumpUntil(tester, () => stopped);
+      expect(stopped, isTrue);
+      await stop;
+    }
+
+    final first = await start();
+    await tester.tap(find.text('A08 · 原机位'));
+    await waitForStationUi(tester, find.text('返回机位列表'));
+    final proof = first.actions['OPEN']!;
+    await stopQueue();
+    await tester.pumpWidget(const SizedBox());
+    final restarted = await start(holder: proof);
+    await waitForStationUi(tester, find.byTooltip('机位操作'));
+    expect(restarted.actions, {'RENEW': proof});
+    expect(find.text('占用中，点击重试'), findsNothing);
+    await stopQueue();
+    await session.releaseStations!();
+    expect(restarted.actions['RELEASE'], proof);
+    await tester.pumpWidget(const SizedBox());
+    final next = await start(holder: 'b' * 64);
+    expect(next.actions, isEmpty);
+    expect(find.text('占用中，点击重试'), findsOneWidget);
+  });
+
+  test('旧凭据不能接管其他设备，失效或空闲后不再自动申请', () async {
+    final account = _StationDetailsAccount(gateway)..occupied = true;
+    final r = (await account.assigned('5', 'UPLOAD')).single;
+    final proof = 'a' * 64;
+    await account.saveUploadProof(r, proof);
+    expect(await account.restoreUploadProof(r), isNull);
+    expect(account.actions, {'RENEW': proof});
+    account.actions.clear();
+    expect(await account.restoreUploadProof(r), isNull);
+    await account.saveUploadProof(r, proof);
+    account.occupied = false;
+    final idle = (await account.assigned('5', 'UPLOAD')).single;
+    expect(await account.restoreUploadProof(idle), isNull);
+    expect(await account.restoreUploadProof(r), isNull);
+    expect(account.actions, isEmpty);
+  });
+
+  test('恢复按环境、景区、机位和授权隔离，短暂断网保留凭据', () async {
+    final proof = 'c' * 64;
+    final account = _StationDetailsAccount(gateway)
+      ..occupied = true
+      ..holder = proof;
+    final r = (await account.assigned('5', 'UPLOAD')).single;
+    await account.saveUploadProof(r, proof);
+    final other = _StationDetailsAccount(Uri.parse('https://other.invalid'));
+    expect(await other.restoreUploadProof(r), isNull);
+    expect(other.actions, isEmpty);
+    for (final (site, id, grant) in [
+      ('6', '317', '1'),
+      ('5', '318', '1'),
+      ('5', '317', '2'),
+    ]) {
+      final changed = AssignedResource(site, {
+        'id': id,
+        'grantId': grant,
+        'name': r.name,
+        'code': r.code,
+        'kind': r.kind,
+        'occupied': true,
+      });
+      expect(await account.restoreUploadProof(changed), isNull);
+    }
+    expect(account.actions, isEmpty);
+    account.offline = true;
+    await expectLater(
+      account.restoreUploadProof(r),
+      throwsA(isA<WorkstationAccountError>()),
+    );
+    account.offline = false;
+    expect(await account.restoreUploadProof(r), proof);
+    expect(account.actions, {'RENEW': proof});
+  });
+
   testWidgets('占用中的机位可重试，服务端拒绝时不进入详情', (tester) async {
     final bridge = PrintBridge();
     final account = _StationDetailsAccount(gateway)..occupied = true;
@@ -545,6 +641,8 @@ class _StationDetailsAccount extends WorkstationAccount {
   final actions = <String, String>{};
   bool hasAssignment = true;
   bool occupied = false;
+  String? holder;
+  bool offline = false;
   @override
   Future<List<AssignedResource>> assigned(String site, String kind) async => [
     if (hasAssignment)
@@ -565,6 +663,11 @@ class _StationDetailsAccount extends WorkstationAccount {
     String? device,
   }) async {
     actions[action] = proof;
-    if (occupied) throw const WorkstationAccountError('机位已被其他电脑占用');
+    if (offline) {
+      throw const WorkstationAccountError('断网', temporarilyUnavailable: true);
+    }
+    if (occupied && proof != holder) {
+      throw const WorkstationAccountError('机位已被其他电脑占用', stateConflict: true);
+    }
   }
 }
