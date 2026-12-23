@@ -829,19 +829,44 @@ class _TransferPageState extends State<TransferPage>
 
   Widget _list() {
     final scenicId = widget.session?.scenic?.id;
-    final stations =
-        _stations.values
-            .where(
-              (station) =>
-                  scenicId == null || station.profile.scenicId == scenicId,
-            )
-            .toList()
-          ..sort(
-            (a, b) => (a.profile.stationCode ?? a.profile.stationId).compareTo(
-              b.profile.stationCode ?? b.profile.stationId,
-            ),
-          );
+    final stations = _stations.values
+        .where(
+          (station) => scenicId == null || station.profile.scenicId == scenicId,
+        )
+        .toList();
     final api = _api;
+    final available = [
+      if (api != null && _error == null)
+        for (final r in _choices)
+          if (r.site == scenicId && !_leases.containsKey(r.id)) r,
+    ];
+    final rows = [
+      for (final station in stations)
+        (
+          id: station.profile.stationId,
+          code: station.profile.stationCode ?? station.profile.stationId,
+          title: _stationLabel(station),
+          station: station,
+          occupied: false,
+          onTap: _operating.contains(station)
+              ? null
+              : () => _selectStation(station),
+        ),
+      if (!_uploadsOnly)
+        for (final r in available)
+          (
+            id: r.id,
+            code: r.code,
+            title: r.title,
+            station: null,
+            occupied: r.occupied,
+            onTap: _openingStation == null && !_refreshing
+                ? () {
+                    unawaited(_connect(r));
+                  }
+                : null,
+          ),
+    ]..sort((a, b) => a.code.compareTo(b.code));
     final unassigned =
         api != null &&
         widget.session?.account != null &&
@@ -873,11 +898,30 @@ class _TransferPageState extends State<TransferPage>
         const WorkGlyph(WorkIcon.chevR),
       ],
     );
-    Widget badge(StationUpload station) => StatusTag(
-      label: station.running ? '运行中' : '未运行',
-      color: station.running ? WorkstationStyle.ok : WorkstationStyle.muted,
-      soft: station.running ? WorkstationStyle.okSoft : WorkstationStyle.bg,
-    );
+    Widget badge(String id, StationUpload? station, bool occupied) {
+      if (station == null) {
+        final opening = _openingStation == id;
+        return StatusTag(
+          label: opening
+              ? '进入中'
+              : occupied
+              ? '占用中'
+              : '待连接',
+          color: occupied && !opening
+              ? WorkstationStyle.warn
+              : WorkstationStyle.muted,
+          soft: occupied && !opening
+              ? WorkstationStyle.warnSoft
+              : WorkstationStyle.bg,
+        );
+      }
+      return StatusTag(
+        label: station.running ? '运行中' : '未运行',
+        color: station.running ? WorkstationStyle.ok : WorkstationStyle.muted,
+        soft: station.running ? WorkstationStyle.okSoft : WorkstationStyle.bg,
+      );
+    }
+
     return ListView(
       padding: const EdgeInsets.only(bottom: 8),
       children: [
@@ -911,7 +955,7 @@ class _TransferPageState extends State<TransferPage>
             printing: false,
             onRefresh: _refreshing ? null : _refreshStations,
           )
-        else if (stations.isEmpty)
+        else if (rows.isEmpty)
           Text(_choices.isEmpty ? '本机暂无上传机位' : '已分配 ${_choices.length} 个机位')
         else
           DefaultTextStyle.merge(
@@ -950,22 +994,21 @@ class _TransferPageState extends State<TransferPage>
             ),
           ),
         const SizedBox(height: 16),
-        if (api != null && _error == null && _choices.isNotEmpty)
-          for (final r in _choices)
-            if (r.site == scenicId && !_leases.containsKey(r.id))
-              Card(
-                child: ListTile(
-                  title: Text(r.title),
-                  subtitle: _openingStation == r.id
-                      ? const Text('正在进入…')
-                      : r.occupied
-                      ? const Text('占用中，点击重试')
-                      : null,
-                  trailing: const WorkGlyph(WorkIcon.chevR),
-                  enabled: _openingStation == null && !_refreshing,
-                  onTap: () => _connect(r),
-                ),
+        if (_uploadsOnly)
+          for (final r in available)
+            Card(
+              child: ListTile(
+                title: Text(r.title),
+                subtitle: _openingStation == r.id
+                    ? const Text('正在进入…')
+                    : r.occupied
+                    ? const Text('占用中，点击重试')
+                    : null,
+                trailing: const WorkGlyph(WorkIcon.chevR),
+                enabled: _openingStation == null && !_refreshing,
+                onTap: () => _connect(r),
               ),
+            ),
         if (scenicId != null &&
             _stations.values.any(
               (station) =>
@@ -987,7 +1030,7 @@ class _TransferPageState extends State<TransferPage>
             ),
           ),
 
-        if (stations.isNotEmpty)
+        if (rows.isNotEmpty)
           LayoutBuilder(
             builder: (context, bounds) {
               if (_uploadsOnly ||
@@ -995,9 +1038,17 @@ class _TransferPageState extends State<TransferPage>
                   MediaQuery.textScalerOf(context).scale(14) > 17) {
                 return Column(
                   children: [
-                    for (final station in stations)
+                    for (final (
+                          :id,
+                          :title,
+                          :station,
+                          :occupied,
+                          :onTap,
+                          code: _,
+                        )
+                        in rows)
                       Padding(
-                        key: ValueKey(station.profile.stationId),
+                        key: ValueKey(id),
                         padding: const EdgeInsets.only(top: 12),
                         child: Material(
                           color: WorkstationStyle.card,
@@ -1015,39 +1066,48 @@ class _TransferPageState extends State<TransferPage>
                               horizontal: 16,
                               vertical: 6,
                             ),
-                            title: Text(_stationLabel(station)),
+                            title: Text(title),
                             subtitle: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 const SizedBox(height: 4),
-                                badge(station),
+                                badge(id, station, occupied),
                                 const SizedBox(height: 4),
-                                Text(
-                                  [
-                                    if (_operating.contains(station))
-                                      '正在处理…'
-                                    else if (!const {
-                                      '监听中',
-                                      '已暂停',
-                                    }.contains(station.status))
-                                      station.status,
-                                    '待传 ${station.pending} · 异常 ${station.failures}',
-                                    if (station.latestIngested
-                                        case final DateTime time)
-                                      '最近入库 ${formatWallClock(shanghaiWallClock(time)).substring(0, 16)}',
-                                  ].join('  ·  '),
-                                ),
-                                if (!_uploadsOnly)
+                                if (station == null)
+                                  Text(
+                                    occupied && _openingStation != id
+                                        ? '点击重试'
+                                        : '待传 — · 异常 — · 最近入库 —',
+                                  )
+                                else
+                                  Text(
+                                    [
+                                      if (_operating.contains(station))
+                                        '正在处理…'
+                                      else if (!const {
+                                        '监听中',
+                                        '已暂停',
+                                      }.contains(station.status))
+                                        station.status,
+                                      '待传 ${station.pending} · 异常 ${station.failures}',
+                                      if (station.latestIngested
+                                          case final DateTime time)
+                                        '最近入库 ${formatWallClock(shanghaiWallClock(time)).substring(0, 16)}',
+                                    ].join('  ·  '),
+                                  ),
+                                if (!_uploadsOnly && station != null)
                                   Align(
                                     alignment: Alignment.centerRight,
                                     child: actions(station),
                                   ),
                               ],
                             ),
-                            trailing: _uploadsOnly ? actions(station) : null,
-                            onTap: _operating.contains(station)
-                                ? null
-                                : () => _selectStation(station),
+                            trailing: station == null
+                                ? const WorkGlyph(WorkIcon.chevR)
+                                : _uploadsOnly
+                                ? actions(station)
+                                : null,
+                            onTap: onTap,
                           ),
                         ),
                       ),
@@ -1081,14 +1141,20 @@ class _TransferPageState extends State<TransferPage>
                           ),
                         ],
                       ),
-                      for (final station in stations)
+                      for (final (
+                            :id,
+                            :title,
+                            :station,
+                            :occupied,
+                            :onTap,
+                            code: _,
+                          )
+                          in rows)
                         InkWell(
-                          key: ValueKey(station.profile.stationId),
+                          key: ValueKey(id),
                           hoverColor: WorkstationStyle.accentSoft,
                           focusColor: WorkstationStyle.accentSoft,
-                          onTap: _operating.contains(station)
-                              ? null
-                              : () => _selectStation(station),
+                          onTap: onTap,
                           child: WorkTableRow(
                             flex: columns,
                             cells: [
@@ -1113,16 +1179,15 @@ class _TransferPageState extends State<TransferPage>
                                           CrossAxisAlignment.start,
                                       spacing: 3,
                                       children: [
-                                        Text(
-                                          _stationLabel(station),
-                                          style: WorkText.card,
-                                        ),
-                                        if (_operating.contains(station))
+                                        Text(title, style: WorkText.card),
+                                        if (station != null &&
+                                            _operating.contains(station))
                                           const Text('正在处理…')
-                                        else if (!const {
-                                          '监听中',
-                                          '已暂停',
-                                        }.contains(station.status))
+                                        else if (station != null &&
+                                            !const {
+                                              '监听中',
+                                              '已暂停',
+                                            }.contains(station.status))
                                           Text(station.status),
                                       ],
                                     ),
@@ -1131,27 +1196,37 @@ class _TransferPageState extends State<TransferPage>
                               ),
                               Align(
                                 alignment: Alignment.centerLeft,
-                                child: badge(station),
+                                child: badge(id, station, occupied),
                               ),
                               Text(
-                                '${station.pending}',
+                                station?.pending.toString() ?? '—',
                                 style: WorkText.section,
                               ),
                               Text(
-                                '${station.failures}',
+                                station?.failures.toString() ?? '—',
                                 style: WorkText.section.copyWith(
-                                  color: station.failures > 0
+                                  color: station != null && station.failures > 0
                                       ? WorkstationStyle.bad
                                       : null,
                                 ),
                               ),
-                              Text(switch (station.latestIngested) {
+                              Text(switch (station?.latestIngested) {
                                 final DateTime time => formatWallClock(
                                   shanghaiWallClock(time),
                                 ).substring(0, 16),
                                 null => '—',
                               }),
-                              actions(station),
+                              if (station != null)
+                                actions(station)
+                              else
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    if (occupied && _openingStation != id)
+                                      const Text('点击重试'),
+                                    const WorkGlyph(WorkIcon.chevR),
+                                  ],
+                                ),
                             ],
                           ),
                         ),

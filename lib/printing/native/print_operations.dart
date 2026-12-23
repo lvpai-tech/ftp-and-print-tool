@@ -445,6 +445,7 @@ extension _PrintOperations on NativePrintRuntime {
       'movePhotoBatchPhoto': ('/moves', 'query', 2, 0, 1),
       'regroupPhotoBatches': ('/regroup', 'query', 2, 0, 1),
       'removePhotoBatch': ('/removals', 'query', 2, 0, 1),
+      'getBatchCreativeSets': ('/creative-sets', 'photo', 3, 0, -1),
       'getBatchPhotoCapture': ('/capture', 'photo', 2, 0, -1),
       'removeBatchPhoto': ('/removals', 'photo', 3, 0, 2),
     };
@@ -477,7 +478,9 @@ extension _PrintOperations on NativePrintRuntime {
     final query = type == 'query' ? printObject(station, '批次时间范围无效') : null;
     final id = printId(query == null ? station : query['stationId']);
     final photo = type == 'photo' ? '/photos/${printId(args[1])}' : '';
-    final parameters = query == null
+    final parameters = method == 'getBatchCreativeSets'
+        ? '?cardId=${printId(args[2])}'
+        : query == null
         ? ''
         : '?${Uri(queryParameters: {
             for (final key in [

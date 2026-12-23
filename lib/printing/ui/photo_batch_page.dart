@@ -16,6 +16,7 @@ import '../../ui/workstation_selectable_text.dart';
 import '../../workstation_result_error.dart';
 import '../../workstation_time.dart';
 import '../print_bridge.dart';
+import 'batch_creative_drawer.dart';
 import 'photo_batch_split_dialog.dart';
 
 enum _PhotoAction {
@@ -1500,130 +1501,162 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            spacing: 8,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  spacing: 16,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          _label(batch),
-                          style: WorkText.card.copyWith(
-                            color: WorkstationStyle.ink,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                        StatusTag(
-                          label: label,
-                          color: statusColor,
-                          soft: statusBackground,
-                        ),
-                        if (cardIds.length > 1)
-                          StatusTag(
-                            label: '涉及 ${cardIds.length} 张取片卡',
-                            color: const Color(0xffbb3266),
-                            soft: const Color(0xfffceff4),
-                          ),
-                        if (abnormal)
-                          const StatusTag(
-                            label: '异常间隔',
-                            color: Color(0xffbb3266),
-                            soft: Color(0xfffceff4),
-                          ),
-                        Text(
-                          '$count 张游客照${cardCount == 0 ? '' : ' · $cardCount 张卡片照'}'
-                          '${detectedCount == 0 ? '' : ' · $detectedCount 张取片卡照片'}',
-                          style: WorkText.caption.copyWith(
-                            color: WorkstationStyle.muted,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ],
+          LayoutBuilder(
+            builder: (context, bounds) {
+              final summary = Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    _label(batch),
+                    style: WorkText.card.copyWith(
+                      color: WorkstationStyle.ink,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
-                    if (widget.inline &&
-                        (Platform.isWindows ||
-                            Platform.isMacOS ||
-                            Platform.isLinux) &&
-                        !_selecting &&
-                        photos.isNotEmpty)
-                      TextButton.icon(
-                        key: ValueKey('retry-batch-${batch['id']}'),
-                        onPressed:
-                            _loading ||
-                                _working ||
-                                _error != null ||
-                                _draggingPhotoId != null
-                            ? null
-                            : () => _retryBatch(batch),
-                        style: TextButton.styleFrom(
-                          foregroundColor: WorkstationStyle.accent,
-                        ),
-                        icon: const Icon(
-                          Icons.document_scanner_outlined,
-                          size: 17,
-                        ),
-                        label: const Text('重新识别'),
-                      ),
-                    if (_canWrite && !_selecting)
-                      OutlinedButton.icon(
-                        onPressed:
-                            _loading ||
-                                _working ||
-                                eligible.isEmpty ||
-                                eligible.length > 100
-                            ? null
-                            : () => _assign(
-                                whole: (batch: batch, photos: eligible),
-                              ),
-                        icon: const Icon(Icons.qr_code, size: 17),
-                        label: const Text('设置取片码'),
-                      ),
-                    if (canSelectGroup)
-                      FilledButton.tonal(
-                        onPressed: _loading || _working
-                            ? null
-                            : () => _selectGroup(photos),
-                        style: FilledButton.styleFrom(
-                          foregroundColor: WorkstationStyle.accent,
-                          backgroundColor: WorkstationStyle.accentSoft,
-                        ),
-                        child: const Text('选中本组可处理照片'),
-                      ),
-                    if (hovering)
-                      Text(
-                        '松开后仅调整分组',
-                        style: WorkText.caption.copyWith(
-                          color: WorkstationStyle.accent,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              if (_canWrite)
-                TextButton.icon(
-                  onPressed: _loading || _working || photos.isEmpty
-                      ? null
-                      : () => _removePhotos(
-                          _photos(batch),
-                          batchLabel: _label(batch),
-                        ),
-                  style: TextButton.styleFrom(
-                    foregroundColor: WorkstationStyle.bad,
                   ),
-                  icon: const Icon(Icons.delete_outline, size: 17),
-                  label: const Text('整批删除'),
-                ),
-            ],
+                  StatusTag(
+                    label: label,
+                    color: statusColor,
+                    soft: statusBackground,
+                  ),
+                  if (status == 'CARD' &&
+                      batch['cardTail'] != null &&
+                      cardIds.length == 1 &&
+                      cardIds.single == batch['targetCardId'])
+                    TextButton(
+                      onPressed: () {
+                        final station = _station!;
+                        final anchor = photos.firstWhere(
+                          (p) => p['assignedCardId'] == cardIds.single,
+                        );
+                        showBatchCreativeDrawer(
+                          context,
+                          _label(batch),
+                          () => widget.call('getBatchCreativeSets', [
+                            station,
+                            anchor['id'],
+                            cardIds.single,
+                          ]),
+                        );
+                      },
+                      child: const Text('AI 成片'),
+                    ),
+                  if (cardIds.length > 1)
+                    StatusTag(
+                      label: '涉及 ${cardIds.length} 张取片卡',
+                      color: const Color(0xffbb3266),
+                      soft: const Color(0xfffceff4),
+                    ),
+                  if (abnormal)
+                    const StatusTag(
+                      label: '异常间隔',
+                      color: Color(0xffbb3266),
+                      soft: Color(0xfffceff4),
+                    ),
+                  Text(
+                    '$count 张游客照${cardCount == 0 ? '' : ' · $cardCount 张卡片照'}'
+                    '${detectedCount == 0 ? '' : ' · $detectedCount 张取片卡照片'}',
+                    style: WorkText.caption.copyWith(
+                      color: WorkstationStyle.muted,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              );
+              final actions = Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if (widget.inline &&
+                      (Platform.isWindows ||
+                          Platform.isMacOS ||
+                          Platform.isLinux) &&
+                      !_selecting &&
+                      photos.isNotEmpty)
+                    TextButton.icon(
+                      key: ValueKey('retry-batch-${batch['id']}'),
+                      onPressed:
+                          _loading ||
+                              _working ||
+                              _error != null ||
+                              _draggingPhotoId != null
+                          ? null
+                          : () => _retryBatch(batch),
+                      style: TextButton.styleFrom(
+                        foregroundColor: WorkstationStyle.accent,
+                      ),
+                      icon: const Icon(
+                        Icons.document_scanner_outlined,
+                        size: 17,
+                      ),
+                      label: const Text('重新识别'),
+                    ),
+                  if (_canWrite && !_selecting)
+                    OutlinedButton.icon(
+                      onPressed:
+                          _loading ||
+                              _working ||
+                              eligible.isEmpty ||
+                              eligible.length > 100
+                          ? null
+                          : () => _assign(
+                              whole: (batch: batch, photos: eligible),
+                            ),
+                      icon: const Icon(Icons.qr_code, size: 17),
+                      label: const Text('设置取片码'),
+                    ),
+                  if (canSelectGroup)
+                    FilledButton.tonal(
+                      onPressed: _loading || _working
+                          ? null
+                          : () => _selectGroup(photos),
+                      style: FilledButton.styleFrom(
+                        foregroundColor: WorkstationStyle.accent,
+                        backgroundColor: WorkstationStyle.accentSoft,
+                      ),
+                      child: const Text('选中本组可处理照片'),
+                    ),
+                  if (hovering)
+                    Text(
+                      '松开后仅调整分组',
+                      style: WorkText.caption.copyWith(
+                        color: WorkstationStyle.accent,
+                      ),
+                    ),
+                  if (_canWrite)
+                    TextButton.icon(
+                      onPressed: _loading || _working || photos.isEmpty
+                          ? null
+                          : () => _removePhotos(
+                              _photos(batch),
+                              batchLabel: _label(batch),
+                            ),
+                      style: TextButton.styleFrom(
+                        foregroundColor: WorkstationStyle.bad,
+                      ),
+                      icon: const Icon(Icons.delete_outline, size: 17),
+                      label: const Text('整批删除'),
+                    ),
+                ],
+              );
+              if (bounds.maxWidth < 760 || textScaler.scale(14) > 17) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 8,
+                  children: [summary, actions],
+                );
+              }
+              return Row(
+                spacing: 16,
+                children: [
+                  Expanded(child: summary),
+                  actions,
+                ],
+              );
+            },
           ),
           const SizedBox(height: 10),
           SizedBox(

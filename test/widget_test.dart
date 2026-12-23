@@ -400,7 +400,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('暂未分配上传机位'), findsNothing);
     expect(find.text('A08 · 原机位'), findsOneWidget);
-    expect(find.textContaining('连接'), findsNothing);
+    expect(find.text('待连接'), findsOneWidget);
     expect(account.actions, isEmpty);
   });
 
@@ -449,7 +449,14 @@ void main() {
       await stop;
     }
 
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final first = await start();
+    expect(first.actions, isEmpty);
+    expect(find.text('待连接'), findsOneWidget);
+    expect(find.text('—'), findsNWidgets(3));
+    expect(find.byTooltip('机位操作'), findsNothing);
+    final header = tester.getTopLeft(find.text('最近入库'));
     await tester.tap(find.text('A08 · 原机位'));
     await waitForStationUi(tester, find.text('返回机位列表'));
     final proof = first.actions['OPEN']!;
@@ -458,14 +465,19 @@ void main() {
     final restarted = await start(holder: proof);
     await waitForStationUi(tester, find.byTooltip('机位操作'));
     expect(restarted.actions, {'RENEW': proof});
-    expect(find.text('占用中，点击重试'), findsNothing);
+    expect(tester.getTopLeft(find.text('最近入库')), header);
+    expect(find.text('待连接'), findsNothing);
+    expect(find.text('占用中'), findsNothing);
     await stopQueue();
     await session.releaseStations!();
     expect(restarted.actions['RELEASE'], proof);
     await tester.pumpWidget(const SizedBox());
     final next = await start(holder: 'b' * 64);
     expect(next.actions, isEmpty);
-    expect(find.text('占用中，点击重试'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('最近入库')), header);
+    expect(find.text('点击重试'), findsOneWidget);
+    expect(find.text('—'), findsNWidgets(3));
+    expect(find.text('占用中'), findsOneWidget);
   });
 
   test('旧凭据不能接管其他设备，失效或空闲后不再自动申请', () async {
@@ -529,7 +541,7 @@ void main() {
     addTearDown(session.dispose);
     addTearDown(bridge.dispose);
     await showUpload(tester, session: session);
-    expect(find.text('占用中，点击重试'), findsOneWidget);
+    expect(find.text('占用中'), findsOneWidget);
     await tester.tap(find.text('A08 · 原机位'));
     await tester.pumpAndSettle();
     expect(find.text('机位已被其他电脑占用'), findsOneWidget);

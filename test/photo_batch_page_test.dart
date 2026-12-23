@@ -22,6 +22,88 @@ Widget _printBatchView({
 );
 
 void main() {
+  for (final inline in [false, true]) {
+    testWidgets('${inline ? '上传' : '打印'}按实际取片卡查成片，区分无套餐与制作中', (tester) async {
+      var reads = 0;
+      Future<dynamic> call(String method, List<dynamic> args) async {
+        if (method == 'listBatchStations') {
+          return <Map<String, dynamic>>[
+            {'id': '17', 'code': 'A', 'name': '大厅'},
+          ];
+        }
+        if (method == 'getBatchCreativeSets') {
+          expect(args, ['17', '12', '98']);
+          reads++;
+          return <String, dynamic>{
+            'sets': <Map<String, dynamic>>[
+              if (reads > 1)
+                {
+                  'id': '48',
+                  'themeName': '古城',
+                  'status': 'WAITING_AI',
+                  'expectedCount': 6,
+                  'works': [],
+                },
+            ],
+          };
+        }
+        expect(method, 'listPhotoBatches');
+        return <String, dynamic>{
+          'canWrite': false,
+          'batches': <Map<String, dynamic>>[
+            {
+              'id': 'card-98',
+              'status': 'CARD',
+              'targetCardId': '98',
+              'cardTail': '001234',
+              'directory': 'aggregated',
+              'receivedAt': '2026-12-14T01:50:46Z',
+              'photos': <Map<String, dynamic>>[
+                {
+                  'id': '12',
+                  'assignedCardId': '98',
+                  'ending': false,
+                  'revision': 0,
+                  'assetRole': 'PHOTO',
+                  'receivedAt': '2026-12-14T01:50:46Z',
+                },
+              ],
+            },
+          ],
+        };
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: inline
+              ? Scaffold(
+                  body: CustomScrollView(
+                    slivers: [
+                      PhotoBatchTimeline.inline(
+                        stationId: '17',
+                        scenicName: '大厅',
+                        call: call,
+                      ),
+                    ],
+                  ),
+                )
+              : _printBatchView(call: call, scenicName: '大厅'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(reads, 0);
+      await tester.tap(find.text('AI 成片'));
+      await tester.pumpAndSettle();
+      expect(find.text('暂无 AI 成片'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('AI 成片'));
+      await tester.pumpAndSettle();
+      expect(find.text('制作中 · 0/6 张'), findsOneWidget);
+      expect(find.text('古城'), findsOneWidget);
+    });
+  }
+
   testWidgets('只读和复核批次只可核对，多卡先选择卡照再手选游客照', (tester) async {
     Future<void> render(bool canWrite, {String status = 'MISSING_END'}) async {
       await tester.pumpWidget(
@@ -166,9 +248,19 @@ void main() {
       final retry = find.text('重新识别');
       expect(retry, findsOneWidget);
       if (!invalidEnd) {
+        final setCode = find.text('设置取片码');
+        final delete = find.text('整批删除');
         expect(
-          tester.getCenter(retry).dx,
-          lessThan(tester.getCenter(find.text('整批删除')).dx),
+          tester.getCenter(retry).dy,
+          closeTo(tester.getCenter(setCode).dy, 2),
+        );
+        expect(
+          tester.getTopLeft(setCode).dx - tester.getTopRight(retry).dx,
+          inInclusiveRange(0, 90),
+        );
+        expect(
+          tester.getTopLeft(delete).dx - tester.getTopRight(setCode).dx,
+          inInclusiveRange(0, 90),
         );
       }
       await tester.tap(retry);

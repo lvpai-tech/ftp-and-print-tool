@@ -21,6 +21,12 @@ class StationPhotoBatches {
     }
     final (verb, path, query, body) = switch (method) {
       'listPhotoBatches' => ('GET', '', _range(scope), null),
+      'getBatchCreativeSets' => (
+        'GET',
+        '${_photoPath(args[1])}/creative-sets',
+        {'cardId': args[2] as String},
+        null,
+      ),
       'getBatchPhotoCapture' => (
         'GET',
         '${_photoPath(args[1])}/capture',
