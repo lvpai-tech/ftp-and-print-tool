@@ -37,7 +37,10 @@ class AssignmentEmptyState extends StatelessWidget {
                   text: '「设备管理 → 机位调配」',
                   style: WorkText.action.copyWith(color: WorkstationStyle.ink),
                 ),
-                TextSpan(text: '中为当前账号分配$resource。\n分配完成后，刷新即可连接。'),
+                TextSpan(
+                  text:
+                      '中为当前账号分配$resource。\n分配完成后，${printing ? '刷新即可查看打印点。' : '刷新即可连接。'}',
+                ),
               ],
             ),
             textAlign: TextAlign.center,

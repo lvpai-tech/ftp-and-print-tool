@@ -12,12 +12,19 @@ class PrintAssignmentPanel extends StatefulWidget {
     required this.bridge,
     this.session,
     this.buildLocations,
-    this.showEmptyState = false,
+    this.onOpen,
+    this.visible = true,
   });
   final PrintBridge bridge;
+  final bool visible;
   final WorkstationSession? session;
-  final Widget Function(Map<String, String>)? buildLocations;
-  final bool showEmptyState;
+  final Widget Function(
+    List<AssignedResource>,
+    Map<String, String>,
+    void Function(AssignedResource)?,
+  )?
+  buildLocations;
+  final ValueChanged<String>? onOpen;
   @override
   State<PrintAssignmentPanel> createState() => _PanelState();
 }
@@ -26,12 +33,18 @@ class _PanelState extends State<PrintAssignmentPanel> {
   bool busy = false;
   String? error;
   List<AssignedResource>? points;
-  Map<String, String> locations = {};
+  Map<String, String> devices = {};
 
   @override
   void initState() {
     super.initState();
-    _refresh();
+    if (widget.visible) _refresh();
+  }
+
+  @override
+  void didUpdateWidget(PrintAssignmentPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.visible && !oldWidget.visible) _refresh();
   }
 
   Future<void> _refresh([AssignedResource? selected]) async {
@@ -46,9 +59,17 @@ class _PanelState extends State<PrintAssignmentPanel> {
       if (selected != null) {
         final row = await PrintAssignment.connect(account, selected);
         if (!mounted || widget.session?.scenic?.id != site) return;
-        await widget.bridge.call('installPrintAuthorization', [
+        await widget.bridge.run('installPrintAuthorization', [
           {'id': row['id'], 'token': row['deviceToken'], 'scenicId': site},
         ]);
+        if (!mounted || widget.session?.scenic?.id != site) return;
+        final id = row['id'] as String;
+        if (widget.bridge.config['activeScenicProfileId'] != id) {
+          throw StateError('打印点未启用，请重试');
+        }
+        devices[selected.grant] = id;
+        widget.onOpen?.call(id);
+        return;
       }
       final available = await account.assigned(site, 'PRINT');
       final saved = await PrintAssignment.records(
@@ -56,12 +77,9 @@ class _PanelState extends State<PrintAssignmentPanel> {
       );
       if (!mounted || widget.session?.scenic?.id != site) return;
       points = available;
-      locations = {
-        for (final r in available)
-          if (saved.containsKey(r.grant))
-            saved[r.grant]!['id'] as String: r.name,
-      };
+      devices = saved.map((grant, row) => MapEntry(grant, row['id'] as String));
     } catch (e) {
+      if (selected == null) points = null;
       error = e.toString();
     } finally {
       if (mounted) setState(() => busy = false);
@@ -71,42 +89,56 @@ class _PanelState extends State<PrintAssignmentPanel> {
   @override
   Widget build(BuildContext context) {
     final available = points;
-    if (widget.showEmptyState && error == null && available?.isEmpty == true) {
+    if (available != null && available.isEmpty) {
       return AssignmentEmptyState(
         printing: true,
-        onRefresh: busy ? null : () => _refresh(),
+        onRefresh: busy ? null : _refresh,
       );
     }
+    final bridge = widget.bridge;
+    final profiles = (bridge.config['scenicProfiles'] as List? ?? [])
+        .whereType<Json>()
+        .map((p) => p['id'])
+        .toSet();
+    final installed = Map.of(devices)
+      ..removeWhere((_, id) => !profiles.contains(id));
+    final canInstall =
+        !busy &&
+        bridge.canSend &&
+        !bridge.busy &&
+        bridge.state['autoPrint'] != true;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Wrap(
-          spacing: 8,
-          runSpacing: 8,
+          spacing: 12,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            if (available != null) Text('已分配 ${available.length} 个打印点'),
             OutlinedButton(
-              onPressed: busy ? null : () => _refresh(),
-              child: Text(busy ? '正在连接…' : '刷新分配'),
+              onPressed: busy ? null : _refresh,
+              child: Text(busy ? '处理中…' : '刷新打印点'),
             ),
-            if (error != null)
-              Text(error!)
-            else if (!busy && available?.isEmpty == true)
-              const Text('暂无分配的打印点，请联系商户管理员'),
-            for (final r in available ?? const <AssignedResource>[])
-              OutlinedButton(
-                onPressed:
-                    busy ||
-                        !widget.bridge.canSend ||
-                        widget.bridge.busy ||
-                        widget.bridge.state['autoPrint'] == true
-                    ? null
-                    : () => _refresh(r),
-                child: Text('连接 ${r.title}'),
-              ),
           ],
         ),
-        if (widget.buildLocations != null) widget.buildLocations!(locations),
+        if (error != null) Text(error!),
+        if (available != null && widget.buildLocations != null)
+          IgnorePointer(
+            ignoring: busy,
+            child: widget.buildLocations!(
+              available,
+              installed,
+              canInstall ? _refresh : null,
+            ),
+          )
+        else
+          for (final point in available ?? const <AssignedResource>[])
+            if (!installed.containsKey(point.grant))
+              ListTile(
+                title: Text(point.title),
+                onTap: canInstall ? () => _refresh(point) : null,
+                enabled: canInstall,
+              ),
       ],
     );
   }

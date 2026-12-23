@@ -162,7 +162,6 @@ class StationUpload extends ChangeNotifier {
         job.id,
         byteLength,
         job.digest,
-        job.captureMetadata,
         tail,
       );
     } finally {

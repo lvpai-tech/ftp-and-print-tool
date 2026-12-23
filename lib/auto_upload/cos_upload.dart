@@ -3,8 +3,6 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-import '../camera_metadata.dart';
-
 const workstationUploadApiBase = String.fromEnvironment(
   'LVPAI_WORKSTATION_API_BASE',
   defaultValue: 'https://hilvpai.com',
@@ -94,7 +92,6 @@ class CosUpload {
     String sha256,
     void Function(double) onProgress, {
     bool recover = false,
-    CameraMetadata? captureMetadata,
     bool detectedCardPhoto = false,
     String? printedCardMark,
   }) async {
@@ -114,7 +111,6 @@ class CosUpload {
       requestId,
       size,
       sha256,
-      captureMetadata,
       detectedCardPhoto: detectedCardPhoto,
       printedCardMark: mark,
     );
@@ -202,8 +198,7 @@ class CosUpload {
     String path,
     String requestId,
     int byteLength,
-    String digest,
-    CameraMetadata? captureMetadata, {
+    String digest, {
     String? cardTailHint,
     String? printedCardMark,
     bool detectedCardPhoto = false,
@@ -212,7 +207,6 @@ class CosUpload {
     'byteLength': byteLength,
     'sha256': digest,
     'contentType': _contentType(path),
-    if (captureMetadata != null) 'captureMetadata': captureMetadata.toJson(),
     'cardTailHint': ?cardTailHint,
     'printedCardMark': ?printedCardMark,
     if (detectedCardPhoto) 'detectedCardPhoto': true,
@@ -227,7 +221,6 @@ class CosUpload {
     String requestId,
     int byteLength,
     String digest,
-    CameraMetadata? captureMetadata,
     String tail,
   ) async {
     final data = await _prepare(
@@ -235,7 +228,6 @@ class CosUpload {
       requestId,
       byteLength,
       digest,
-      captureMetadata,
       cardTailHint: tail,
     );
     _status(data, allowFailed: true);

@@ -958,8 +958,8 @@ void main() {
       await tester.tap(find.text('关闭'));
       await tester.pumpAndSettle();
       await selectPhotoAction('1', '查询拍摄信息');
-      expect(find.textContaining('Canon EOS R6'), findsOneWidget);
-      expect(find.textContaining('张三（人工）'), findsOneWidget);
+      expect(find.textContaining('Canon EOS R6'), findsNothing);
+      expect(find.textContaining('摄影师  张三'), findsOneWidget);
       await tester.tap(find.text('关闭'));
       await tester.pumpAndSettle();
       await selectPhotoAction('1', '识别取片码');

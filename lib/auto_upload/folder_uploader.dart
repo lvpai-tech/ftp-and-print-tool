@@ -10,7 +10,6 @@ import 'package:path/path.dart' as p;
 
 import '../transfer.dart';
 import '../manual_batch/card_decoder.dart';
-import '../camera_metadata.dart';
 import '../photo_normalizer.dart';
 import 'automatic_card_ocr.dart';
 import 'cos_upload.dart';
@@ -21,7 +20,6 @@ class AutoJob {
   final String id, source, relative, signature, digest, snapshot;
   final bool normalized;
   final String? captureTime;
-  final CameraMetadata? captureMetadata;
   bool printedCardScanned;
   String? printedCardMark;
   bool printedCardUnavailable;
@@ -41,7 +39,6 @@ class AutoJob {
     required this.snapshot,
     this.normalized = false,
     this.captureTime,
-    this.captureMetadata,
     this.printedCardScanned = false,
     this.printedCardMark,
     this.printedCardUnavailable = false,
@@ -62,7 +59,6 @@ class AutoJob {
     'snapshot': snapshot,
     if (normalized) 'normalized': true,
     if (captureTime != null) 'captureTime': captureTime,
-    if (captureMetadata != null) 'captureMetadata': captureMetadata!.toJson(),
     if (printedCardScanned) 'printedCardScanned': true,
     if (printedCardMark != null) 'printedCardMark': printedCardMark,
     if (printedCardUnavailable) 'printedCardUnavailable': true,
@@ -82,9 +78,6 @@ class AutoJob {
     snapshot: v['snapshot'] as String,
     normalized: v['normalized'] == true,
     captureTime: v['captureTime'] as String?,
-    captureMetadata: v['captureMetadata'] is Map<String, dynamic>
-        ? CameraMetadata.fromJson(v['captureMetadata'] as Map<String, dynamic>)
-        : null,
     printedCardScanned: v['printedCardScanned'] == true,
     printedCardMark: v['printedCardMark'] as String?,
     printedCardUnavailable: v['printedCardUnavailable'] == true,
@@ -246,7 +239,8 @@ class FolderUploader extends ChangeNotifier {
   List<AutoJob> get jobs => _jobs.values.toList().reversed.toList();
 
   /// 监控只需汇总量，避免反复复制和反转整个历史队列。
-  ({int pending, int failed, bool uploading, DateTime? latest}) get runtimeCounts {
+  ({int pending, int failed, bool uploading, DateTime? latest})
+  get runtimeCounts {
     var pending = settling;
     var failed = 0;
     var uploading = false;
@@ -258,10 +252,18 @@ class FolderUploader extends ChangeNotifier {
         pending++;
       }
       final time = job.ingestedAt;
-      if (time != null && (latest == null || time.isAfter(latest))) latest = time;
+      if (time != null && (latest == null || time.isAfter(latest))) {
+        latest = time;
+      }
     }
-    return (pending: pending, failed: failed, uploading: uploading, latest: latest);
+    return (
+      pending: pending,
+      failed: failed,
+      uploading: uploading,
+      latest: latest,
+    );
   }
+
   int get settling => _cos == null
       ? _observations.length
       : _waiting.fold(0, (count, group) => count + group.length);
@@ -1334,10 +1336,6 @@ class FolderUploader extends ChangeNotifier {
         return false;
       }
       final raw = isRawCameraPhoto(file.path);
-      final transcodes = needsPhotoTranscode(file.path);
-      var captureMetadata = _cos != null && transcodes
-          ? await readCameraMetadata(snapshot, file.path, raw: raw)
-          : null;
       var normalized = false;
       try {
         normalized = await normalizePhotoSnapshot(
@@ -1349,14 +1347,6 @@ class FolderUploader extends ChangeNotifier {
       } catch (_) {
         if (_cos == null) rethrow;
         // 转换完成后才会写入副本。COS 解析失败时交服务端校验原始字节。
-      }
-      // JPEG/MPO normalization selects a frame without rewriting its EXIF.
-      if (_cos != null && !transcodes) {
-        captureMetadata = await readCameraMetadata(
-          snapshot,
-          file.path,
-          raw: false,
-        );
       }
       if (_cos == null) {
         try {
@@ -1448,7 +1438,6 @@ class FolderUploader extends ChangeNotifier {
         snapshot: snapshot.path,
         normalized: normalized,
         captureTime: captureTime,
-        captureMetadata: captureMetadata,
       );
       // 复制文件的失败与日志写入失败分开处理，持久化失败必须中止。
       await _append(job.toJson());
@@ -1565,7 +1554,6 @@ class FolderUploader extends ChangeNotifier {
             job.digest,
             onProgress,
             recover: job.attempts > 1,
-            captureMetadata: job.captureMetadata,
             detectedCardPhoto: job.detectedCardPhoto == true,
             printedCardMark: job.printedCardUnavailable
                 ? null

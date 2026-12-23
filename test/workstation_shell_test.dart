@@ -8,6 +8,7 @@ import 'package:lvpai_ftp_client/app.dart';
 import 'package:lvpai_ftp_client/auto_upload/cos_upload.dart';
 import 'package:lvpai_ftp_client/desktop_lifecycle.dart';
 import 'package:lvpai_ftp_client/profile_store.dart';
+import 'package:lvpai_ftp_client/printing/print_assignment.dart';
 import 'package:lvpai_ftp_client/ui/dropdown_field.dart';
 import 'package:lvpai_ftp_client/ui/transfer_page.dart';
 import 'package:lvpai_ftp_client/ui/workstation_shell.dart';
@@ -179,8 +180,27 @@ class _RefreshingAccount extends WorkstationAccount {
   WorkstationAccountError? refreshError;
   int refreshCount = 0;
 
+  final points = <AssignedResource>[];
+  void assignPrintPoint(String site) {
+    points.add(
+      AssignedResource(site, {
+        'id': '4',
+        'grantId': '7',
+        'kind': 'PRINT',
+        'name': '出口',
+        'code': '',
+        'occupied': false,
+      }),
+    );
+    setMockWorkstationCredentials({
+      '${PrintAssignment.prefix}7':
+          '{"active":true,"id":"default","deviceToken":"test"}',
+    });
+  }
+
   @override
-  Future<List<AssignedResource>> assigned(String site, String kind) async => [];
+  Future<List<AssignedResource>> assigned(String site, String kind) async =>
+      kind == 'PRINT' ? points.where((p) => p.site == site).toList() : [];
 
   @override
   String? get token => current == null ? null : 'test-workstation-session';
@@ -241,7 +261,7 @@ void main() {
     tester,
     _,
   ) async {
-    final account = _RefreshingAccount();
+    final account = _RefreshingAccount()..assignPrintPoint('1');
     final bridge = WorkstationBridge();
     final session = WorkstationSession(bridge, account: account);
     await tester.pumpWidget(PhotoFtpApp(session: session));
@@ -458,6 +478,7 @@ void main() {
         next,
       ])
       ..savedScenic = first.id;
+    account.assignPrintPoint(first.id);
     final bridge = _SwitchingBridge(configuredScenicId: first.id);
     final session = WorkstationSession(bridge, account: account);
     await tester.pumpWidget(PhotoFtpApp(session: session));

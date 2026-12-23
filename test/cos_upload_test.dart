@@ -117,14 +117,7 @@ void main() {
       fixture.ingested.add(requestId);
       fixture.echoCardTail = false;
       await expectLater(
-        client.reportCardTail(
-          'photo.png',
-          requestId,
-          123,
-          digest,
-          null,
-          '012345',
-        ),
+        client.reportCardTail('photo.png', requestId, 123, digest, '012345'),
         throwsStateError,
       );
       fixture.echoCardTail = true;
@@ -133,7 +126,6 @@ void main() {
         requestId,
         123,
         digest,
-        null,
         '012345',
       );
     });
@@ -666,10 +658,10 @@ void main() {
       expect(station.legacy, isTrue);
       expect(station.uploader.running, isFalse);
       fixture.rejectNotices = false;
-      await station.changeFolder(
-        (path: fixture.inbox.path, bookmark: null),
-        confirmOriginal: (_) async => true,
-      );
+      await station.changeFolder((
+        path: fixture.inbox.path,
+        bookmark: null,
+      ), confirmOriginal: (_) async => true);
       expect(station.message, isNull);
       expect(station.running, isFalse);
       await station.setEnabled(true);
@@ -866,21 +858,11 @@ void main() {
       final job = uploader.jobs.single;
       expect(job.relative, 'camera.jpg');
       expect(job.normalized, isTrue);
-      final metadata = {
-        'artist': 'PH-023',
-        'cameraMake': 'Camera brand',
-        'cameraModel': 'Camera model',
-        'readStatus': 'READ',
-      };
-      expect(fixture.preparedExif[job.id], metadata);
+      expect(fixture.lastPrepare!.containsKey('captureMetadata'), isFalse);
+      final legacy = job.toJson()..['captureMetadata'] = {'artist': 'old'};
       expect(
-        AutoJob.fromJson(job.toJson()).captureMetadata?.toJson(),
-        metadata,
-      );
-      expect(
-        AutoJob.fromJson(job.toJson()..remove('captureMetadata'))
-            .captureMetadata,
-        isNull,
+        AutoJob.fromJson(legacy).toJson().containsKey('captureMetadata'),
+        isFalse,
       );
       expect(fixture.uploadedContentTypes[job.id], 'image/jpeg');
       fixture.ingested.add(job.id);
@@ -1433,7 +1415,6 @@ class _QueueFixture {
   final transport = HttpClient();
   final prepared = <String>[];
   final notices = <String, String>{};
-  final preparedExif = <String, Object?>{};
   final uploaded = <String>{};
   final uploadedDigests = <String, String>{};
   final uploadedContentTypes = <String, String?>{};
@@ -1582,7 +1563,6 @@ class _QueueFixture {
       final id = payload['requestId'] as String;
       lastPrepare = payload;
       prepared.add(id);
-      preparedExif[id] = payload['captureMetadata'];
       final hint = payload['cardTailHint'];
       data = {
         if (hint is String && echoCardTail) 'cardTailHint': hint,

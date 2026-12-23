@@ -1990,38 +1990,13 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                 return const Text('拍摄信息响应不完整，请关闭后重试。');
               }
               if (data['collected'] == false) {
-                return const Text('这张照片尚未采集 EXIF 作者与相机信息。');
+                return const Text('这张照片未记录摄影师。');
               }
-              final artist = [
-                data['artist'],
-                data['conflictingArtist'],
-              ].whereType<String>().join(' / ');
-              final camera = [
-                data['cameraMake'],
-                data['cameraModel'],
-              ].whereType<String>().join(' ');
               final photographer = data['photographer'];
-              final source = data['assignmentSource'] == 'MANUAL'
-                  ? '人工'
-                  : 'EXIF';
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 10,
-                children: [
-                  Text(
-                    '作者  ${artist.isNotEmpty
-                        ? artist
-                        : data['reviewReason'] == 'ARTIST_UNAVAILABLE'
-                        ? '无法读取'
-                        : '未读到'}',
-                  ),
-                  Text('相机  ${camera.isNotEmpty ? camera : '未知'}'),
-                  Text(
-                    '摄影师  ${photographer == null ? '待确认' : '$photographer（$source）'}',
-                  ),
-                ],
-              );
+              if (photographer is! String || photographer.trim().isEmpty) {
+                return const Text('未返回摄影师姓名，请重试。');
+              }
+              return Text('摄影师  $photographer');
             },
           ),
         ),

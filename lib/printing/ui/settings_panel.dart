@@ -1327,8 +1327,8 @@ class _SettingsPanelState extends State<SettingsPanel> {
                       const SizedBox(height: 8),
                       Text(
                         widget.bridge.configured
-                            ? '可连接多个已分配的打印点。打印中或自动打印开启时不能切换。'
-                            : '连接打印点后，可选择本机打印机。',
+                            ? '点击打印点即可使用。打印中或自动打印开启时不能切换。'
+                            : '选择打印点后，可选择本机打印机。',
                         style: const TextStyle(color: muted),
                       ),
                       const SizedBox(height: 16),

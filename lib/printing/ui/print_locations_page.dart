@@ -9,6 +9,13 @@ import '../print_bridge.dart';
 import 'design.dart';
 import 'print_assignment_panel.dart';
 
+typedef _Location = ({
+  String? id,
+  String key,
+  String title,
+  VoidCallback? open,
+});
+
 bool printLocationSwitchLocked(PrintBridge bridge) =>
     bridge.busy || bridge.state['autoPrint'] == true;
 
@@ -18,6 +25,7 @@ class PrintLocationsPage extends StatefulWidget {
     required this.bridge,
     required this.settingsButton,
     required this.onOpen,
+    this.onInstalled,
     required this.perform,
     this.visible = true,
     this.session,
@@ -27,6 +35,7 @@ class PrintLocationsPage extends StatefulWidget {
   final PrintBridge bridge;
   final Widget settingsButton;
   final ValueChanged<String> onOpen;
+  final ValueChanged<String>? onInstalled;
   final Perform perform;
   final WorkstationSession? session;
 
@@ -49,10 +58,8 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
       ...saved.where((profile) => profile['id'] != activeId),
     ];
     final locked = printLocationSwitchLocked(bridge);
-    final awaitingAssignment =
-        profiles.isEmpty &&
-        widget.session?.account != null &&
-        widget.session?.scenic != null;
+    final assigned =
+        widget.session?.account != null && widget.session?.scenic != null;
     final autoPrint = bridge.state['autoPrint'] == true;
     final lockMessage = bridge.printing
         ? '当前正在打印，完成后可切换打印点。'
@@ -82,7 +89,7 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
                               color: WorkstationStyle.ink,
                             ),
                           ),
-                          if (profiles.isNotEmpty) ...[
+                          if (!assigned && profiles.isNotEmpty) ...[
                             const SizedBox(height: 4),
                             Text(
                               '本机已开通 ${profiles.length} 个打印点',
@@ -106,42 +113,60 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
                   ),
                   const SizedBox(height: 12),
                 ],
-                PrintAssignmentPanel(
-                  bridge: bridge,
-                  session: widget.session,
-                  showEmptyState: awaitingAssignment,
-                  buildLocations: awaitingAssignment
-                      ? null
-                      : (locations) => Padding(
-                          padding: const EdgeInsets.only(top: 16),
-                          child: profiles.isEmpty
-                              ? _emptyState()
-                              : Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    if (locked)
-                                      Padding(
-                                        padding: const EdgeInsets.only(
-                                          bottom: 12,
-                                        ),
-                                        child: Text(
-                                          lockMessage,
-                                          style: const TextStyle(
-                                            color: WorkstationStyle.warn,
-                                          ),
-                                        ),
-                                      ),
-                                    _locations(
-                                      profiles,
-                                      locations,
-                                      activeId,
-                                      locked,
-                                    ),
-                                  ],
-                                ),
+                if (locked)
+                  Text(
+                    lockMessage,
+                    style: const TextStyle(color: WorkstationStyle.warn),
+                  ),
+                if (assigned)
+                  PrintAssignmentPanel(
+                    key: ValueKey(widget.session!.scenic!.id),
+                    bridge: bridge,
+                    session: widget.session,
+                    visible: widget.visible,
+                    onOpen: widget.onInstalled ?? widget.onOpen,
+                    buildLocations: (points, installed, install) {
+                      final rows = <_Location>[];
+                      for (final point in points) {
+                        final id = installed[point.grant];
+                        final row = (
+                          id: id,
+                          key: id ?? 'grant-${point.grant}',
+                          title: point.title,
+                          open: id != null
+                              ? _openProfile(id, activeId, locked)
+                              : install == null
+                              ? null
+                              : () => install(point),
+                        );
+                        if (id != null && id == activeId) {
+                          rows.insert(0, row);
+                        } else {
+                          rows.add(row);
+                        }
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 16),
+                        child: _locations(rows, activeId),
+                      );
+                    },
+                  )
+                else if (profiles.isEmpty)
+                  _emptyState()
+                else
+                  _locations([
+                    for (final profile in profiles)
+                      (
+                        id: profile['id'] as String,
+                        key: profile['id'] as String,
+                        title: _localTitle(profile),
+                        open: _openProfile(
+                          profile['id'] as String,
+                          activeId,
+                          locked,
                         ),
-                ),
+                      ),
+                  ], activeId),
               ],
             ),
           ),
@@ -167,7 +192,7 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
         ),
         const SizedBox(height: 8),
         Text(
-          bridge.canSend ? '请选择已分配的打印点进行连接。' : '恢复打印服务后可连接打印点。',
+          bridge.canSend ? '请联系商户管理员分配打印点。' : '请先恢复打印服务。',
           textAlign: TextAlign.center,
           style: const TextStyle(color: WorkstationStyle.muted),
         ),
@@ -175,12 +200,19 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
     ),
   );
 
-  Widget _locations(
-    List<Json> profiles,
-    Map<String, String> locations,
-    Object? activeId,
-    bool locked,
-  ) => LayoutBuilder(
+  String _localTitle(Json profile) {
+    final name = '${profile['scenicName'] ?? ''}'.trim();
+    final code = '${profile['scenicCode'] ?? ''}'.trim();
+    return [
+      name.isEmpty ? '景区名称未返回' : name,
+      if (code.isNotEmpty) code,
+    ].join(' · ');
+  }
+
+  VoidCallback? _openProfile(String id, Object? activeId, bool locked) =>
+      id == activeId || !locked ? () => widget.onOpen(id) : null;
+
+  Widget _locations(List<_Location> rows, Object? activeId) => LayoutBuilder(
     builder: (context, bounds) {
       final wide =
           bounds.maxWidth >= 680 &&
@@ -198,14 +230,15 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
                 Align(alignment: Alignment.centerRight, child: Text('操作')),
               ],
             ),
-          for (final profile in profiles)
+          for (final row in rows)
             _locationCard(
               context,
-              profile,
+              row.id,
+              row.title,
               wide: wide,
-              location: locations[profile['id']],
-              current: profile['id'] == activeId,
-              locked: locked,
+              current: row.id != null && row.id == activeId,
+              locationKey: row.key,
+              onTap: row.open,
             ),
         ],
       );
@@ -224,21 +257,18 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
   static const _columns = [49, 22, 29];
   Widget _locationCard(
     BuildContext context,
-    Json profile, {
+    String? id,
+    String title, {
     required bool wide,
-    required String? location,
     required bool current,
-    required bool locked,
+    required String locationKey,
+    required VoidCallback? onTap,
   }) {
-    final id = profile['id'] as String;
-    final name = '${profile['scenicName'] ?? ''}'.trim();
-    final code = '${profile['scenicCode'] ?? ''}'.trim();
-    final scenic = [
-      name.isEmpty ? '景区名称未返回' : name,
-      if (code.isNotEmpty) code,
-    ].join(' · ');
-    final title = location ?? scenic;
-    final status = !bridge.canSend
+    final status = id == null
+        ? bridge.canSend
+              ? '已分配'
+              : '服务不可用'
+        : !bridge.canSend
         ? '可查看'
         : !current
         ? '已开通'
@@ -248,8 +278,7 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
         ? '自动打印已开启'
         : '当前使用';
 
-    final key = ValueKey('print-location-$id');
-    final onTap = current || !locked ? () => widget.onOpen(id) : null;
+    final key = ValueKey('print-location-$locationKey');
     final leading = Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
@@ -266,7 +295,7 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 4,
       children: [
-        if (widget.visible)
+        if (widget.visible && id != null)
           BoundStations(
             key: ValueKey(id),
             bridge: bridge,
