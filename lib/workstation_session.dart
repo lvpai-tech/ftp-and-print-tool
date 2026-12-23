@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'diagnostics/crash_journal.dart';
 import 'printing/print_bridge.dart';
 import 'workstation_account.dart';
+import 'workstation_channel.dart';
 
 /// 统一工作台退出门禁；导航切换不停止上传或打印。
 class WorkstationSession extends ChangeNotifier {
@@ -16,6 +17,22 @@ class WorkstationSession extends ChangeNotifier {
     this.uploadsOnly = false,
   });
   final WorkstationAccount? account;
+  final printAssignments = ValueNotifier<List<AssignedResource>?>(null);
+  LinkState? linkState;
+
+  void setLinkState(LinkState state) {
+    printBridge.setJobPush(state == LinkState.online);
+    if (linkState == state) return;
+    linkState = state;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    printAssignments.dispose();
+    super.dispose();
+  }
+
   final bool uploadsOnly;
   WorkstationIdentity? identity;
   WorkstationScenic? scenic;

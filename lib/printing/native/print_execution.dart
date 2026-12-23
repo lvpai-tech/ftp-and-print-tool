@@ -1704,6 +1704,7 @@ extension _PrintExecution on NativePrintRuntime {
     }
     if (enabled) _assertStorage([]);
     _auto = enabled;
+    if (!enabled) _jobPending = false;
     _log('自动打印已${enabled ? '开启' : '关闭'}');
     _scheduleMonitor();
     if (enabled) {
@@ -1725,7 +1726,11 @@ extension _PrintExecution on NativePrintRuntime {
   void _scheduleAuto() {
     _autoTimer?.cancel();
     if (!_auto || _locked || _closed || !_configured) return;
-    _autoTimer = Timer(Duration(milliseconds: _ms('autoPrintMs')), _wakeAuto);
+    final idle = _store?.records.isEmpty == true && _printerErrors.isEmpty;
+    final interval = _jobPush && idle
+        ? max(30000, _ms('autoPrintMs'))
+        : _ms('autoPrintMs');
+    _autoTimer = Timer(Duration(milliseconds: interval), _wakeAuto);
   }
 
   void _wakeAuto() {
@@ -1864,7 +1869,12 @@ extension _PrintExecution on NativePrintRuntime {
           if (refreshAfterDispatch || _store?.records.isNotEmpty == true) {
             _refreshLater();
           }
-          _scheduleAuto();
+          if (_jobPending) {
+            _jobPending = false;
+            _wakeAuto();
+          } else {
+            _scheduleAuto();
+          }
         });
     _dispatching = next;
     _emit();

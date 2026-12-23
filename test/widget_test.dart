@@ -202,19 +202,23 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  Future<void> waitForStationUi(
-    WidgetTester tester,
-    Finder finder, {
-    bool present = true,
-  }) async {
+  Future<void> pumpUntil(WidgetTester tester, bool Function() ready) async {
     for (var attempt = 0; attempt < 80; attempt++) {
       await tester.pump();
-      if (finder.evaluate().isNotEmpty == present) break;
+      if (ready()) break;
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 25)),
       );
     }
     await tester.pumpAndSettle();
+  }
+
+  Future<void> waitForStationUi(
+    WidgetTester tester,
+    Finder finder, {
+    bool present = true,
+  }) async {
+    await pumpUntil(tester, () => finder.evaluate().isNotEmpty == present);
     expect(finder, present ? findsOneWidget : findsNothing);
   }
 
@@ -395,7 +399,9 @@ void main() {
     await tester.tap(find.text('刷新机位'));
     await tester.pumpAndSettle();
     expect(find.text('暂未分配上传机位'), findsNothing);
-    expect(find.text('连接 A08 · 原机位'), findsOneWidget);
+    expect(find.text('A08 · 原机位'), findsOneWidget);
+    expect(find.textContaining('连接'), findsNothing);
+    expect(account.actions, isEmpty);
   });
 
   testWidgets('仅显示已分配的上传机位，连接和释放使用同一份临时凭据', (tester) async {
@@ -406,12 +412,32 @@ void main() {
     addTearDown(session.dispose);
     addTearDown(bridge.dispose);
     await showUpload(tester, session: session);
-    await tester.tap(find.text('连接 A08 · 原机位'));
-    await tester.pumpAndSettle();
+    await tester.tap(find.text('A08 · 原机位'));
+    await waitForStationUi(tester, find.text('返回机位列表'));
     expect(account.actions.keys, ['OPEN']);
+    var stopped = false;
+    final stop = session.updateUploads!(true).then((_) => stopped = true);
+    await pumpUntil(tester, () => stopped);
+    expect(stopped, isTrue);
+    await stop;
     await session.releaseStations!();
     expect(account.actions['OPEN'], hasLength(64));
     expect(account.actions['RELEASE'], account.actions['OPEN']);
+  });
+
+  testWidgets('占用中的机位可重试，服务端拒绝时不进入详情', (tester) async {
+    final bridge = PrintBridge();
+    final account = _StationDetailsAccount(gateway)..occupied = true;
+    final session = WorkstationSession(bridge, account: account)
+      ..scenic = _StationDetailsAccount.scenic;
+    addTearDown(session.dispose);
+    addTearDown(bridge.dispose);
+    await showUpload(tester, session: session);
+    expect(find.text('占用中，点击重试'), findsOneWidget);
+    await tester.tap(find.text('A08 · 原机位'));
+    await tester.pumpAndSettle();
+    expect(find.text('机位已被其他电脑占用'), findsOneWidget);
+    expect(find.text('返回机位列表'), findsNothing);
   });
 
   testWidgets('刷新显示各机位状态，移除单个机位保留目录和旧配置隔离', (tester) async {
@@ -518,6 +544,7 @@ class _StationDetailsAccount extends WorkstationAccount {
 
   final actions = <String, String>{};
   bool hasAssignment = true;
+  bool occupied = false;
   @override
   Future<List<AssignedResource>> assigned(String site, String kind) async => [
     if (hasAssignment)
@@ -527,7 +554,7 @@ class _StationDetailsAccount extends WorkstationAccount {
         'name': '原机位',
         'code': 'A08',
         'kind': kind,
-        'occupied': false,
+        'occupied': occupied,
       }),
   ];
   @override
@@ -538,5 +565,6 @@ class _StationDetailsAccount extends WorkstationAccount {
     String? device,
   }) async {
     actions[action] = proof;
+    if (occupied) throw const WorkstationAccountError('机位已被其他电脑占用');
   }
 }

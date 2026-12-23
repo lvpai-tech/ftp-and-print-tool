@@ -22,6 +22,17 @@ const _occupiedMessage = '本机打印服务正在使用中';
 class PrintBridge extends ChangeNotifier {
   Future<Set<String>> Function()? grantedPoints;
   NativePrintRuntime? _native;
+  bool _jobPush = false;
+
+  void setJobPush(bool enabled) {
+    _jobPush = enabled;
+    _native?.setJobPush(enabled);
+  }
+
+  void jobsChanged() {
+    if (canSend && !stopping) _native?.jobsChanged();
+  }
+
   Json? monitorReport(String scenic, String origin) =>
       _native?.monitorReport(scenic, origin);
   NativePrintRuntime? _viewer;
@@ -211,6 +222,7 @@ class PrintBridge extends ChangeNotifier {
       );
       await native.start(credentials, personnel);
       _native = native;
+      native.setJobPush(_jobPush);
       _finishConnection();
     } catch (e) {
       occupied |= e is PrintLockOccupied;

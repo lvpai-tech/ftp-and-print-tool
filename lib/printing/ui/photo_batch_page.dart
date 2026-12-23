@@ -1290,8 +1290,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
               : EdgeInsets.fromLTRB(gutter, 18, gutter, 24),
           sliver: SliverList.builder(
             itemCount: batches.length,
-            itemBuilder: (context, index) =>
-                _timelineItem(batches, index, wide: wide),
+            itemBuilder: (context, index) => _timelineItem(batches, index),
           ),
         );
       },
@@ -1305,7 +1304,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
           child: Center(child: message),
         );
 
-  Widget _timelineItem(List<Json> batches, int index, {required bool wide}) {
+  Widget _timelineItem(List<Json> batches, int index) {
     final batch = batches[index];
     final last = index == batches.length - 1;
     final gap = last
@@ -1316,40 +1315,110 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     final next = last || _directory != 'all' || _cardTailQuery.isNotEmpty
         ? null
         : batches[index + 1];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    final wall = _wall(batch);
+    final center =
+        MediaQuery.textScalerOf(context).scale(WorkText.card.fontSize!) *
+        WorkText.card.height! /
+        2;
+    return Stack(
       children: [
-        DragTarget<_Dragged>(
-          onWillAcceptWithDetails: (details) => _canDrop(details.data, batch),
-          onAcceptWithDetails: (details) => _drop(details.data, batch),
-          builder: (context, hovering, _) =>
-              _batchCard(batch, hovering.isNotEmpty, next),
-        ),
-        if (!last)
-          Padding(
-            padding: EdgeInsets.fromLTRB(wide ? 24 : 4, 6, 0, 6),
-            child: gap < 0
-                ? const SizedBox(height: 8)
-                : Row(
-                    children: [
-                      const Icon(
-                        Icons.schedule,
-                        size: 14,
-                        color: WorkstationStyle.muted,
-                      ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          '间隔 ${_gap(gap)}',
-                          style: WorkText.caption.copyWith(
-                            color: WorkstationStyle.muted,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+        if (index > 0 || !last)
+          Positioned(
+            left: 7,
+            top: index == 0 ? center : 0,
+            bottom: last ? null : 0,
+            height: last ? center : null,
+            width: 2,
+            child: const ColoredBox(color: WorkstationStyle.line),
           ),
+        Positioned(
+          left: 0,
+          top: max(0, center - 8),
+          child: const DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: WorkstationStyle.accent,
+              border: Border.fromBorderSide(
+                BorderSide(color: WorkstationStyle.accentSoft, width: 4),
+              ),
+            ),
+            child: SizedBox.square(dimension: 16),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(left: 28),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              DragTarget<_Dragged>(
+                onWillAcceptWithDetails: (details) =>
+                    _canDrop(details.data, batch),
+                onAcceptWithDetails: (details) => _drop(details.data, batch),
+                builder: (context, hovering, _) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 10,
+                  children: [
+                    Tooltip(
+                      message: '收图时间 $wall',
+                      child: Wrap(
+                        spacing: 12,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            wall.substring(11),
+                            style: WorkText.card.copyWith(
+                              color: WorkstationStyle.ink,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                          Text(
+                            wall.substring(0, 10),
+                            style: WorkText.caption.copyWith(
+                              color: WorkstationStyle.muted,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    _batchCard(batch, hovering.isNotEmpty, next),
+                  ],
+                ),
+              ),
+              if (!last)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: gap < 0
+                      ? const SizedBox(height: 8)
+                      : Row(
+                          children: [
+                            const Icon(
+                              Icons.schedule,
+                              size: 14,
+                              color: WorkstationStyle.muted,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                '收图间隔 ${_gap(gap)}',
+                                style: WorkText.caption.copyWith(
+                                  color: WorkstationStyle.muted,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -1418,13 +1487,13 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
       decoration: BoxDecoration(
-        color: hovering ? WorkstationStyle.accentSoft : WorkstationStyle.card,
+        color: hovering ? WorkstationStyle.accentSoft : WorkstationStyle.subtle,
         border: Border.all(
           color: hovering
               ? WorkstationStyle.accent
               : pending
               ? WorkstationStyle.warn.withValues(alpha: .32)
-              : WorkstationStyle.line,
+              : Colors.transparent,
         ),
         borderRadius: BorderRadius.circular(WorkstationStyle.radius),
       ),
@@ -1459,16 +1528,6 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                           color: statusColor,
                           soft: statusBackground,
                         ),
-                        if (photos.isNotEmpty)
-                          Tooltip(
-                            message: '收图时间 ${_wall(batch)}',
-                            child: Text(
-                              '${_displayTime(photos.first)} – ${_displayTime(photos.last)}',
-                              style: WorkText.caption.copyWith(
-                                color: WorkstationStyle.muted,
-                              ),
-                            ),
-                          ),
                         if (cardIds.length > 1)
                           StatusTag(
                             label: '涉及 ${cardIds.length} 张取片卡',

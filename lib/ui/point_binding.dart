@@ -91,7 +91,6 @@ class _UploadPointState extends State<UploadPoint> {
           color: WorkstationStyle.muted,
         ),
         Text('绑定打印点　$current', style: WorkText.body),
-        const Text('由商户管理员调配'),
         _refresh(_reload),
       ]);
     },

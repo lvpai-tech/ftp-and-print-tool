@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/services.dart' show MethodCall, PlatformException;
@@ -19,6 +20,7 @@ import '../printing/ui/photo_batch_page.dart';
 import '../profile_store.dart';
 import '../runtime_reporter.dart';
 import '../workstation_account.dart';
+import '../workstation_channel.dart';
 import '../workstation_session.dart';
 import '../workstation_storage.dart';
 import '../workstation_time.dart';
@@ -73,7 +75,7 @@ class _TransferPageState extends State<TransferPage>
   StationUpload? _selected;
   bool _loading = true;
   bool _refreshing = false;
-  bool _configuring = false;
+  String? _openingStation;
   final _leases =
       <
         String,
@@ -81,6 +83,9 @@ class _TransferPageState extends State<TransferPage>
       >{};
   List<AssignedResource> _choices = [];
   Timer? _heartbeat;
+  WorkstationChannel? _channel;
+  bool _syncPending = false;
+  int _assignmentEpoch = 0;
   bool _renewing = false;
   bool _foreground = true;
   bool _pausedForUpdate = false;
@@ -104,15 +109,29 @@ class _TransferPageState extends State<TransferPage>
     WidgetsBinding.instance.addObserver(this);
     widget.session?.updateUploads = _pauseForUpdate;
     widget.session?.releaseStations = _releaseAll;
-    _heartbeat = Timer.periodic(
-      const Duration(seconds: 15),
-      (_) => unawaited(_renew()),
-    );
     final session = widget.session;
     if (session != null && !session.uploadsOnly && session.account != null) {
+      final site = session.scenic?.id;
+      if (site != null && session.account!.token != null) {
+        _channel = WorkstationChannel(
+          session.account!,
+          site,
+          () {
+            if (mounted) unawaited(_renew());
+          },
+          session.setLinkState,
+          onJobs: () {
+            if (mounted &&
+                session.scenic?.id == site &&
+                session.personnelToken != null) {
+              session.printBridge.jobsChanged();
+            }
+          },
+        );
+      }
       _reporter = RuntimeReporter(
         () => runtimeBody(session, _stations.values),
-        session.account!.reportRuntime,
+        _channel?.report ?? session.account!.reportRuntime,
       )..start();
       session.stopReporting = _reporter!.stop;
     }
@@ -122,6 +141,22 @@ class _TransferPageState extends State<TransferPage>
       androidUploadChannel.setMethodCallHandler(_androidServiceEvent);
     }
     unawaited(_load());
+    unawaited(_channel?.start());
+    _scheduleHeartbeat(first: true);
+  }
+
+  // 首次握手会立即同步。分散同批启动的后续心跳，移动端沿用原间隔。
+  void _scheduleHeartbeat({bool first = false}) {
+    final ms = _channel == null
+        ? 15000
+        : first
+        ? 5000 + Random().nextInt(10001)
+        : 13500 + Random().nextInt(3001);
+    _heartbeat = Timer(Duration(milliseconds: ms), () {
+      if (!mounted) return;
+      _scheduleHeartbeat();
+      unawaited(_renew());
+    });
   }
 
   @override
@@ -199,7 +234,9 @@ class _TransferPageState extends State<TransferPage>
     final account = widget.session?.account;
     final site = widget.session?.scenic?.id;
     if (account != null && site != null) {
+      _assignmentEpoch++;
       _choices = await account.assigned(site, 'UPLOAD');
+      _assignmentEpoch++;
       if (!mounted) return;
       _leases.removeWhere(
         (_, lease) => !_choices.any((r) => r.grant == lease.resource.grant),
@@ -405,6 +442,8 @@ class _TransferPageState extends State<TransferPage>
     widget.session?.updateUploads = null;
     widget.session?.releaseStations = null;
     _heartbeat?.cancel();
+    _channel?.dispose();
+    if (_channel != null) widget.session!.printBridge.setJobPush(false);
     if (_android) {
       androidUploadChannel.setMethodCallHandler(null);
       unawaited(_androidCommand('stopUploadService'));
@@ -420,12 +459,13 @@ class _TransferPageState extends State<TransferPage>
   Future<void> _connect(AssignedResource r) async {
     final session = widget.session!;
     final account = session.account!;
-    if (_configuring ||
+    if (_openingStation != null ||
+        _refreshing ||
         session.closingWorkspace ||
         session.scenic?.id != r.site) {
       return;
     }
-    setState(() => _configuring = true);
+    setState(() => _openingStation = r.id);
     final proof = deviceProof();
     try {
       if (account.origin?.origin != _api!.origin) {
@@ -453,6 +493,18 @@ class _TransferPageState extends State<TransferPage>
         age: Stopwatch()..start(),
       );
       await _reloadStations();
+      if (!mounted ||
+          !widget.visible ||
+          session.closingWorkspace ||
+          session.scenic?.id != r.site ||
+          _selected != null) {
+        return;
+      }
+      final station = _stations[r.id];
+      if (station == null || station.profile.token != proof) {
+        throw const WorkstationAccountError('机位分配已变更，请刷新机位');
+      }
+      _selectStation(station);
     } catch (e) {
       if (_leases[r.id]?.profile.token == proof) {
         _leases.remove(r.id);
@@ -465,29 +517,62 @@ class _TransferPageState extends State<TransferPage>
       if (mounted) {
         await showAppMessage(
           context,
-          message: e is WorkstationAccountError ? e.message : '连接机位失败，请刷新重试',
+          message: e is WorkstationAccountError ? e.message : '无法进入机位，请刷新重试',
         );
       }
     } finally {
-      if (mounted) setState(() => _configuring = false);
+      if (mounted) setState(() => _openingStation = null);
     }
   }
 
   Future<void> _renew() async {
     final session = widget.session;
-    if (_renewing ||
-        session == null ||
-        session.personnelToken == null ||
-        _leases.isEmpty) {
+    if (!mounted || session == null || session.personnelToken == null) return;
+    if (_renewing) {
+      _syncPending = true;
       return;
     }
+    final channel = _channel;
+    final account = session.account!;
+    final epoch = _assignmentEpoch;
+    final leases = _leases.values.toList();
+    if (channel == null && leases.isEmpty) return;
     _renewing = true;
     try {
+      PulseResult? snapshot;
+      Object? failure;
+      if (channel != null) {
+        try {
+          snapshot = await channel.pulse([
+            for (final lease in leases)
+              {
+                'id': lease.resource.id,
+                'grantId': lease.resource.grant,
+                'proof': lease.profile.token,
+              },
+          ]);
+        } catch (error) {
+          failure = error;
+        }
+        if (!mounted ||
+            session.personnelToken == null ||
+            session.scenic?.id != channel.site) {
+          return;
+        }
+      }
+      final renewed = snapshot?.renewed;
       await Future.wait(
-        _leases.values.toList().map((lease) async {
+        leases.map((lease) async {
           final r = lease.resource;
+          if (_leases[r.id]?.profile.token != lease.profile.token) return;
           try {
-            await session.account!.connection(r, 'RENEW', lease.profile.token);
+            if (failure != null) throw failure;
+            if (renewed == null) {
+              // 移动端和滚动升级期间的旧服务仍使用原有单机位协议。
+              await account.connection(r, 'RENEW', lease.profile.token);
+            } else if (!renewed.contains(r.id)) {
+              throw const WorkstationAccountError('机位占用已失效');
+            }
             lease.age.reset();
           } catch (error) {
             if (!mounted ||
@@ -499,19 +584,70 @@ class _TransferPageState extends State<TransferPage>
                     error.temporarilyUnavailable)) {
               return;
             }
-            _leases.remove(r.id);
-            final station = _stations[r.id];
-            if (station != null) await station.suspend();
-            if (!mounted) return;
-            _forgetStation(r.id);
-            _refresh();
-            session.report('${r.title} 的占用已失效。请核对待传照片后重新连接。');
+            await _changeStations(() async {
+              if (!mounted ||
+                  _leases[r.id]?.profile.token != lease.profile.token) {
+                return;
+              }
+              _leases.remove(r.id);
+              await _stations[r.id]?.suspend();
+              if (!mounted) return;
+              _forgetStation(r.id);
+              _refresh();
+              session.report('${r.title} 的占用已失效。请核对待传照片后重新进入机位。');
+            });
           }
         }),
       );
+      if (!mounted ||
+          snapshot == null ||
+          session.personnelToken == null ||
+          session.scenic?.id != channel?.site) {
+        return;
+      }
+      final items = snapshot.items;
+      if (items == null) return;
+      final points = items.where((r) => r.kind == 'PRINT').toList();
+      if (!_sameAssignments(session.printAssignments.value, points)) {
+        session.printAssignments.value = points;
+      }
+      final uploads = items.where((r) => r.kind == 'UPLOAD').toList();
+      if (epoch != _assignmentEpoch ||
+          _refreshing ||
+          _openingStation != null ||
+          _loading) {
+        // 本次列表没有应用到界面，下一次心跳仍需全量同步。
+        channel?.invalidateAssignments();
+      } else if (!_sameAssignments(_choices, uploads)) {
+        setState(() => _choices = uploads);
+      }
     } finally {
       _renewing = false;
+      if (_syncPending && mounted) {
+        _syncPending = false;
+        unawaited(_renew());
+      }
     }
+  }
+
+  bool _sameAssignments(
+    List<AssignedResource>? old,
+    List<AssignedResource> next,
+  ) {
+    if (old == null || old.length != next.length) return false;
+    for (var i = 0; i < next.length; i++) {
+      final a = old[i], b = next[i];
+      if (a.site != b.site ||
+          a.grant != b.grant ||
+          a.id != b.id ||
+          a.name != b.name ||
+          a.code != b.code ||
+          a.occupied != b.occupied ||
+          a.printPointId != b.printPointId) {
+        return false;
+      }
+    }
+    return true;
   }
 
   Future<void> _releaseAll() async {
@@ -599,6 +735,7 @@ class _TransferPageState extends State<TransferPage>
               lease.profile.token,
             );
             _leases.remove(id);
+            _assignmentEpoch++;
           } else {
             await _store.removeCos(station.profile);
           }
@@ -689,7 +826,9 @@ class _TransferPageState extends State<TransferPage>
             ),
             if (api != null && !unassigned)
               TextButton.icon(
-                onPressed: _refreshing ? null : _refreshStations,
+                onPressed: _refreshing || _openingStation != null
+                    ? null
+                    : _refreshStations,
                 icon: const WorkGlyph(WorkIcon.refresh),
                 label: Text(_refreshing ? '正在刷新…' : '刷新机位'),
               ),
@@ -709,11 +848,7 @@ class _TransferPageState extends State<TransferPage>
             onRefresh: _refreshing ? null : _refreshStations,
           )
         else if (stations.isEmpty)
-          Text(
-            _uploadsOnly
-                ? '本机还没有绑定机位。连接机位后可导入照片。'
-                : '这台电脑还没有绑定机位。连接机位后可选择收图文件夹。',
-          )
+          Text(_choices.isEmpty ? '本机暂无上传机位' : '已分配 ${_choices.length} 个机位')
         else
           DefaultTextStyle.merge(
             style: WorkText.body.copyWith(color: WorkstationStyle.muted),
@@ -752,18 +887,21 @@ class _TransferPageState extends State<TransferPage>
           ),
         const SizedBox(height: 16),
         if (api != null && _error == null && _choices.isNotEmpty)
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            children: [
-              for (final r in _choices)
-                if (!_leases.containsKey(r.id))
-                  OutlinedButton(
-                    onPressed: _configuring ? null : () => _connect(r),
-                    child: Text('${r.occupied ? "占用中 · 重试" : "连接"} ${r.title}'),
-                  ),
-            ],
-          ),
+          for (final r in _choices)
+            if (r.site == scenicId && !_leases.containsKey(r.id))
+              Card(
+                child: ListTile(
+                  title: Text(r.title),
+                  subtitle: _openingStation == r.id
+                      ? const Text('正在进入…')
+                      : r.occupied
+                      ? const Text('占用中，点击重试')
+                      : null,
+                  trailing: const WorkGlyph(WorkIcon.chevR),
+                  enabled: _openingStation == null && !_refreshing,
+                  onTap: () => _connect(r),
+                ),
+              ),
         if (scenicId != null &&
             _stations.values.any(
               (station) =>
@@ -1010,6 +1148,15 @@ class _TransferPageState extends State<TransferPage>
                           allowDrop: widget.visible,
                           pointBinding: widget.visible
                               ? UploadPoint(
+                                  key: ValueKey(
+                                    _choices
+                                        .where(
+                                          (r) =>
+                                              r.id == station.profile.stationId,
+                                        )
+                                        .firstOrNull
+                                        ?.printPointId,
+                                  ),
                                   api: StationPhotoBatches(
                                     _batchClient,
                                     station.profile,

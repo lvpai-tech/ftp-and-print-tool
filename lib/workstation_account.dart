@@ -26,11 +26,13 @@ class WorkstationAccountError implements Exception {
     this.invalidSession = false,
     this.deniedDevice = false,
     this.temporarilyUnavailable = false,
+    this.notFound = false,
   });
   final String message;
   final bool invalidSession;
   final bool deniedDevice;
   final bool temporarilyUnavailable;
+  final bool notFound;
 
   @override
   String toString() => message;
@@ -44,9 +46,11 @@ class AssignedResource {
       name = row['name'] as String,
       kind = row['kind'] as String,
       code = row['code'] as String,
+      printPointId = row['printPointId'] as String?,
       occupied = row['occupied'] as bool;
   final String site, id, grant, kind, name, code;
   final bool occupied;
+  final String? printPointId;
   String get title =>
       kind == 'PRINT' ? 'D${id.padLeft(2, '0')} · $name' : '$code · $name';
 }
@@ -313,7 +317,10 @@ class WorkstationAccount {
 
   static const _invalidResponse = WorkstationAccountError('工作台服务返回了无效的登录数据');
 
-  Future<List<AssignedResource>> assigned(String site, String kind) async {
+  Future<List<AssignedResource>> assigned(String site, String kind) async =>
+      (await assignments(site)).where((r) => r.kind == kind).toList();
+
+  Future<List<AssignedResource>> assignments(String site) async {
     final data = await _request(
       'GET',
       '/api/operation/workstation-session/scenics/$site/allocations',
@@ -322,7 +329,6 @@ class WorkstationAccount {
     if (data?['items'] is! List) throw _invalidResponse;
     return (data!['items'] as List)
         .map((r) => AssignedResource(site, r as Map))
-        .where((r) => r.kind == kind)
         .toList();
   }
 
@@ -349,6 +355,21 @@ class WorkstationAccount {
       },
     );
     if (result?['ok'] != true) throw _invalidResponse;
+  }
+
+  Future<Map<String, dynamic>> pulse(
+    String site,
+    Map<String, Object> body,
+  ) async {
+    final bearer = token;
+    if (bearer == null) throw const WorkstationAccountError('工作台未登录');
+    return await _request(
+          'POST',
+          '/api/operation/workstation-session/scenics/$site/pulse',
+          bearer: bearer,
+          body: body,
+        ) ??
+        (throw _invalidResponse);
   }
 
   Future<void> reportRuntime(Map<String, Object> body) async {
@@ -401,6 +422,7 @@ class WorkstationAccount {
           invalidSession: invalid && deviceToken == null,
           deniedDevice: invalid && deviceToken != null,
           temporarilyUnavailable: response.statusCode >= 500,
+          notFound: response.statusCode == 404 || response.statusCode == 405,
         );
       }
       final text = await response

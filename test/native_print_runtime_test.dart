@@ -283,15 +283,6 @@ class TestPrintServer {
     if (path == '/me') {
       expect(request.headers.value('Authorization'), 'Bearer staff-token');
       data = {'scenicId': '1', 'scenicName': '测试景区', 'scenicCode': 'test'};
-    } else if (path == '/point/rename' || path == '/point/delete') {
-      expect(request.method, 'POST');
-      expect(request.headers.value('Authorization'), 'Bearer staff-token');
-      if (path == '/point/rename') {
-        final input = jsonDecode(await utf8.decoder.bind(request).join());
-        data = input['location'];
-      } else {
-        data = agentToken == token ? '1' : '2';
-      }
     } else if (path == '/binding') {
       expect(request.headers.value('Authorization'), 'Bearer staff-token');
       data = {
@@ -554,6 +545,31 @@ void main() {
     expect(state()['listBusy'], isFalse);
     expect(backend.calls, contains('/jobs/claim'));
     expect(backend.calls, isNot(contains('/jobs')));
+  });
+
+  test('推送期间降低空查频率，重复通知只打印一次，断线自动恢复补查', () async {
+    final raw = jsonDecode(await config.readAsString()) as PrintJson;
+    await savePrintJson(config, {...raw, 'autoPrintMs': 100});
+    backend.status.updateAll((_, _) => 'PRINTED');
+    await start();
+    runtime.setJobPush(true);
+    runtime.jobsChanged();
+    expect(backend.calls, isNot(contains('/jobs/claim')));
+    await runtime.call('autoPrint', [true]);
+    await waitFor(() => backend.calls.contains('/jobs/claim') && state()['printBusy'] == false);
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    // A、B 各空查一次，随后等待推送。
+    expect(backend.calls.where((path) => path == '/jobs/claim'), hasLength(2));
+    backend.status['1'] = 'QUEUED';
+    runtime.jobsChanged();
+    runtime.jobsChanged();
+    await waitFor(() => backend.reported.isNotEmpty && state()['printBusy'] == false);
+    expect(backend.reported.single['id'], '1');
+    runtime.setJobPush(false);
+    backend.status['2'] = 'QUEUED';
+    await waitFor(() => backend.reported.length >= 2);
+    await runtime.call('autoPrint', [false]);
+    expect(backend.reported.map((row) => row['id']), ['1','2']);
   });
 
   test('自动领单空闲后下一轮能领取新任务', () async {
@@ -2065,22 +2081,22 @@ void main() {
     expect(await store.locations('2', 1), isNull);
   });
 
-  test('景区改名和删除使用人员与设备凭据，删除唯一点后清空本机档案', () async {
+  test('商户调配后桌面端拒绝旧改名和删除命令，保留本机档案', () async {
     await start();
-    await runtime.call('renamePrintPoint', [
+    await expectLater(runtime.call('renamePrintPoint', [
       {'id': profile, 'location': '南厅'},
-    ]);
-    expect(backend.calls, contains('/point/rename'));
+    ]), throwsStateError);
+    expect(backend.calls, isNot(contains('/point/rename')));
     await expectLater(runtime.call('deletePrintPoint', [
       {'id': 'other', 'pointId': '1'},
     ]), throwsStateError);
     expect(backend.calls, isNot(contains('/point/delete')));
-    await runtime.call('deletePrintPoint', [
+    await expectLater(runtime.call('deletePrintPoint', [
       {'id': profile, 'pointId': '1'},
-    ]);
-    expect(backend.calls, contains('/point/delete'));
-    expect(snapshot['configured'], isFalse);
-    expect(jsonDecode(await config.readAsString())['scenicProfiles'], isEmpty);
+    ]), throwsStateError);
+    expect(backend.calls, isNot(contains('/point/delete')));
+    expect(snapshot['configured'], isTrue);
+    expect(jsonDecode(await config.readAsString())['scenicProfiles'].single['id'], profile);
   });
 
   test('绑定清单仅使用本机获准的设备凭据，不切换档案', () async {

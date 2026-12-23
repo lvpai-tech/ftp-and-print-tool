@@ -34,20 +34,44 @@ class _PanelState extends State<PrintAssignmentPanel> {
   String? error;
   List<AssignedResource>? points;
   Map<String, String> devices = {};
+  bool refreshPending = false;
 
   @override
   void initState() {
     super.initState();
+    widget.session?.printAssignments.addListener(_changed);
     if (widget.visible) _refresh();
   }
 
   @override
   void didUpdateWidget(PrintAssignmentPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.session != widget.session) {
+      oldWidget.session?.printAssignments.removeListener(_changed);
+      widget.session?.printAssignments.addListener(_changed);
+    }
     if (widget.visible && !oldWidget.visible) _refresh();
   }
 
-  Future<void> _refresh([AssignedResource? selected]) async {
+  @override
+  void dispose() {
+    widget.session?.printAssignments.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (!widget.visible) return;
+    if (busy) {
+      refreshPending = true;
+    } else {
+      _refresh(null, widget.session?.printAssignments.value);
+    }
+  }
+
+  Future<void> _refresh([
+    AssignedResource? selected,
+    List<AssignedResource>? snapshot,
+  ]) async {
     final account = widget.session?.account;
     final site = widget.session?.scenic?.id;
     if (busy || account == null || site == null) return;
@@ -71,7 +95,7 @@ class _PanelState extends State<PrintAssignmentPanel> {
         widget.onOpen?.call(id);
         return;
       }
-      final available = await account.assigned(site, 'PRINT');
+      final available = snapshot ?? await account.assigned(site, 'PRINT');
       final saved = await PrintAssignment.records(
         available.map((r) => r.grant).toSet(),
       );
@@ -83,6 +107,10 @@ class _PanelState extends State<PrintAssignmentPanel> {
       error = e.toString();
     } finally {
       if (mounted) setState(() => busy = false);
+      if (mounted && refreshPending) {
+        refreshPending = false;
+        _changed();
+      }
     }
   }
 

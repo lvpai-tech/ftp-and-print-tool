@@ -55,6 +55,28 @@ class NativePrintRuntime {
   bool _visible = false, _listing = false, _hasListResult = false;
   int _queryVersion = 0, _dispatchVersion = 0;
   Timer? _listTimer, _autoTimer, _monitorTimer;
+  bool _jobPush = false, _jobPending = false;
+
+  /// 通道切换后立即补查，所有实际领取仍经过原有派单互斥。
+  void setJobPush(bool enabled) {
+    if (_jobPush == enabled) return;
+    _jobPush = enabled;
+    if (_auto) jobsChanged();
+  }
+
+  void jobsChanged() {
+    if (_closed || _locked || _draining || !_configured || readOnly) return;
+    if (!_auto) {
+      if (_visible && !_listing) _refreshLater();
+      return;
+    }
+    if (_dispatching != null) {
+      _jobPending = true;
+      return;
+    }
+    _wakeAuto();
+  }
+
   Future<void>? _dispatching;
   void Function(String)? _retryAutoPrinter;
   Future<void>? _reconciling;
@@ -288,6 +310,7 @@ class NativePrintRuntime {
   }
 
   void _stop() {
+    _jobPending = false;
     _clearTrialImage();
     _auto = false;
     _visible = false;

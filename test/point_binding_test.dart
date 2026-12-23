@@ -127,7 +127,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('D01 · 东厅'), findsOneWidget);
     expect(find.text('切换'), findsNothing);
-    expect(find.text('由商户管理员调配'), findsOneWidget);
+    expect(find.text('由商户管理员调配'), findsNothing);
     expect(posts, 0);
     expect(tester.takeException(), isNull);
   });

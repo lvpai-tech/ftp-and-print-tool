@@ -8,6 +8,7 @@ import '../branding.dart';
 import '../printing/app.dart';
 import '../printing/pickup_cards/page.dart';
 import '../workstation_account.dart';
+import '../workstation_channel.dart';
 import '../workstation_session.dart';
 import 'app_dialogs.dart';
 import 'dropdown_field.dart';
@@ -320,6 +321,17 @@ class _WorkstationShellState extends State<WorkstationShell> {
                               ),
                             ),
                       actions: [
+                        if (home && width >= 800 && session.linkState != null)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: Center(
+                              child: Text(switch (session.linkState!) {
+                                LinkState.online => '在线',
+                                LinkState.polling => '在线（轮询）',
+                                LinkState.offline => '服务暂不可用',
+                              }, style: WorkText.body),
+                            ),
+                          ),
                         if (uploadList || module == WorkModule.pickupCards)
                           UpdateButton(
                             key: const ValueKey('workstation-update'),

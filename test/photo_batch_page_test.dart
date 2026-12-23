@@ -647,15 +647,55 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('已归集').last);
       await tester.pumpAndSettle();
-      expect(find.textContaining('10:01:00 –'), findsNothing);
+      expect(find.text('10:01:00'), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.tap(find.text('已归集').first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('全部状态').last);
       await tester.pumpAndSettle();
-      final newer = find.textContaining('10:04:05 –').first;
-      final older = find.textContaining('10:01:00 –').first;
-      final gap = find.text('间隔 3 分 0 秒');
+      final newer = find.text('10:04:05');
+      final older = find.text('10:01:00');
+      final gap = find.text('收图间隔 3 分 0 秒');
+      expect(find.textContaining(' – '), findsNothing);
+      final stamp = find.byTooltip('收图时间 2026-11-22 10:04:05');
+      final stampDate = find.descendant(
+        of: stamp,
+        matching: find.text('2026-11-22'),
+      );
+      expect(stampDate, findsOneWidget);
+      expect(
+        tester.getTopLeft(newer).dy,
+        lessThan(tester.getTopLeft(find.text('取片卡 123456').first).dy),
+      );
+      expect(find.text('2026-11-22'), findsAtLeastNWidgets(2));
+      for (final size in const [
+        Size(1280, 720),
+        Size(1440, 900),
+        Size(1920, 1080),
+        Size(375, 650),
+      ]) {
+        for (final scale in const [1.0, 1.25, 1.5, 1.75]) {
+          if (size.width == 375 && scale > 1) continue;
+          await tester.binding.setSurfaceSize(size / scale);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: '$size at $scale');
+          expect(
+            tester.getTopLeft(newer).dx,
+            lessThan(tester.getTopLeft(stampDate).dx),
+          );
+        }
+      }
+      await tester.binding.setSurfaceSize(const Size(1120, 850));
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        tester.getBottomLeft(stamp).dy,
+        lessThan(tester.getTopLeft(find.text('取片卡 123456').first).dy),
+      );
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      await tester.pumpAndSettle();
       expect(
         tester.getTopLeft(gap).dy,
         greaterThan(tester.getTopLeft(newer).dy),
