@@ -458,7 +458,7 @@ extension _PrintOperations on NativePrintRuntime {
       final requested = printObject(scope, '打印档案无效');
       if (_personnel != null &&
           requested['scenicId'] != _personnel!['scenicId']) {
-        throw StateError('机位不属于当前工作景区');
+        throw StateError('拍摄点不属于当前工作景区');
       }
       final profile = _allowed(_profiles)
           .where((row) => row['id'] == requested['profileId'])
@@ -468,7 +468,7 @@ extension _PrintOperations on NativePrintRuntime {
               !(profile['scenicIds'] as List).contains(
                 requested['scenicId'],
               ))) {
-        throw StateError('机位所属景区的打印档案已变更，请重新打开取片批次');
+        throw StateError('拍摄点所属景区的打印档案已变更，请重新打开取片批次');
       }
       token = _tokens[profile['id']]!;
     }

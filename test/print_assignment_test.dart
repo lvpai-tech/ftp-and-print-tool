@@ -106,9 +106,9 @@ void main() {
     expect(opened, hasLength(2));
     expect(account.devices, hasLength(2));
     account.points.clear();
-    await tester.tap(find.text('刷新打印点'));
+    await tester.tap(find.text('刷新取片点'));
     await tester.pumpAndSettle();
-    expect(find.text('暂未分配打印点'), findsOneWidget);
+    expect(find.text('暂未分配取片点'), findsOneWidget);
     expect(row, findsNothing);
   });
   TestWidgetsFlutterBinding.ensureInitialized();

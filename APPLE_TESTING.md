@@ -2,7 +2,7 @@
 
 本目录可独立开发，无需启动旅派 Java、小程序或数据库。共用 Flutter 3.50.0 / Dart 3.14.0，
 保留 pubspec.lock。源码包不包含 SDK、缓存、账号或 Windows 编译结果。
-本手册覆盖 Mac 源码开发和 iPad 真机验收。工作台收图使用机位授权和 COS 直传，签名、打包和发布步骤见 [RELEASING.md](RELEASING.md)。
+本手册覆盖 Mac 源码开发和 iPad 真机验收。工作台收图使用拍摄点授权和 COS 直传，签名、打包和发布步骤见 [RELEASING.md](RELEASING.md)。
 
 ## Mac 准备
 
@@ -26,20 +26,20 @@ python3 tool/build_macos_ci.py --mode debug --channel test
 open build/macos/Build/Products/Debug/lvpai_ftp_client.app
 ```
 
-收图验收按下文的机位绑定与 COS 直传步骤执行。
+收图验收按下文的拍摄点绑定与 COS 直传步骤执行。
 当前锁文件记录了 `pub.dev`。构建脚本与 CI 使用相同的固定 ONNX Runtime 提交，SwiftPM 只解析应用实际使用的核心库。签名仍使用 Runner 的本机证书配置。
 首次构建会下载苹果端引擎/依赖，若 doctor 提示缺少 Xcode 组件或 CocoaPods，先按提示补齐。
 不复制 Windows 的 .dart_tool、build、ephemeral 或本机 SDK 到 Mac。
 
 ## Mac 测试
 
-1. 使用测试机位完成工作台绑定，确认机位能在「上传照片」中显示。
+1. 使用测试拍摄点完成工作台绑定，确认拍摄点能在「上传照片」中显示。
 2. 通过「导入照片」选择多张 JPG / PNG，确认上传列表显示入库结果，并在运营端核对照片。
-3. 通过系统选择器为机位指定本机收图文件夹，点击「开始监听」，复制新照片并确认文件稳定后入队。
+3. 通过系统选择器为拍摄点指定本机收图文件夹，点击「开始监听」，复制新照片并确认文件稳定后入队。
 4. 测试中文文件名、一次导入 10 张、断网重试及暂停后恢复，确认本地原图保留。
 5. 停止监听后退出应用；在收图目录新增照片，重开并开始监听，确认书签授权恢复和离线照片补传。
 6. 移动目录后重试，若系统书签无法恢复，应提示失败并重新选择，不能显示虚假成功。
-7. 退出并重开工作台，核验机位凭据从登录钥匙串恢复。遇到签名或钥匙串错误时，在 Xcode 核对 Signing & Capabilities。
+7. 退出并重开工作台，核验拍摄点凭据从登录钥匙串恢复。遇到签名或钥匙串错误时，在 Xcode 核对 Signing & Capabilities。
 
 Debug通过后还须测Release，因为两套沙盒权限分别生效：
 
@@ -83,7 +83,7 @@ open ios/Runner.xcworkspace
 构建真机未签名产物可用 `flutter build ios --release --no-codesign`，该产物不能直接安装，安装仍需签名。
 
 在 iPad 上通过「导入照片」从系统「文件」选取多张 JPG / PNG。相册照片可先通过分享菜单存储到「文件」。
-自动收图接入了 HEIF/HEIC、RAW/DNG、TIFF、WebP 和 AVIF 转 JPEG，Apple 构建和实机仍需验证。绑定测试机位后，用目标相机样片确认方向、拍摄时间、COS 入库与归卡结果。
+自动收图接入了 HEIF/HEIC、RAW/DNG、TIFF、WebP 和 AVIF 转 JPEG，Apple 构建和实机仍需验证。绑定测试拍摄点后，用目标相机样片确认方向、拍摄时间、COS 入库与归卡结果。
 
 点击「选择收图文件夹」并通过系统选择器授予访问权限。原生层保存目录书签。使用已下载到本机的照片。
 

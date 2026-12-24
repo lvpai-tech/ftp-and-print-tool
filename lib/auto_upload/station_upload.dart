@@ -15,7 +15,7 @@ import 'folder_uploader.dart';
 import 'upload_folders.dart';
 import 'upload_slots.dart';
 
-/// 一个机位的目录和队列由上传工作台持有，可跨页面持续运行。
+/// 一个拍摄点的目录和队列由上传工作台持有，可跨页面持续运行。
 class StationUpload extends ChangeNotifier {
   StationUpload({
     required this.profile,
@@ -234,8 +234,8 @@ class StationUpload extends ChangeNotifier {
   Future<void> resume() => restore();
 
   Future<void> checkDeletable() async {
-    if (active || uploading) throw StateError('请先停止机位监听并等待上传完成，再删除机位');
-    if (!uploader.queueDrained) throw StateError('机位还有待传或异常任务，请先处理后再删除');
+    if (active || uploading) throw StateError('请先停止拍摄点监听并等待上传完成，再删除拍摄点');
+    if (!uploader.queueDrained) throw StateError('拍摄点还有待传或异常任务，请先处理后再删除');
     final previous = await _previousQueueFolder();
     if (previous != null) {
       await uploader.checkQueueForChange(
@@ -259,7 +259,7 @@ class StationUpload extends ChangeNotifier {
     }
     await _run(() async {
       if (profile.queueTarget != next.queueTarget) {
-        throw StateError('机位配置与队列不一致');
+        throw StateError('拍摄点配置与队列不一致');
       }
       await _stop();
       profile = next;
@@ -602,7 +602,7 @@ class StationUpload extends ChangeNotifier {
         throw StateError('选取的文件包含不支持的照片格式');
       }
       if (p.isWithin(local, await photo.resolveSymbolicLinks())) {
-        throw StateError('所选照片已经在当前机位的收图目录中');
+        throw StateError('所选照片已经在当前拍摄点的收图目录中');
       }
     }
     if (_checkIdentity && !await _matchesFolder()) {
@@ -668,14 +668,14 @@ class StationUpload extends ChangeNotifier {
       await environment.resolveSymbolicLinks(),
       p.join(local, p.basename(environment.path)),
     )) {
-      throw StateError('收图路径被重定向，请恢复该机位的本地收图目录');
+      throw StateError('收图路径被重定向，请恢复该拍摄点的本地收图目录');
     }
     await _managed.create(recursive: true);
     if (!p.equals(
       await _managed.resolveSymbolicLinks(),
       p.join(local, p.basename(environment.path), p.basename(_managed.path)),
     )) {
-      throw StateError('收图路径被重定向，请恢复该机位的本地收图目录');
+      throw StateError('收图路径被重定向，请恢复该拍摄点的本地收图目录');
     }
   }
 

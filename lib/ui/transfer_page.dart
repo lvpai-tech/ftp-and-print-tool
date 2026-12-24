@@ -188,7 +188,7 @@ class _TransferPageState extends State<TransferPage>
             WorkstationAccountError(:final message) => message,
             PlatformException(code: 'KEYCHAIN') when Platform.isMacOS =>
               macWorkstationStorageError(error).message,
-            _ => '无法读取机位配置，请重试',
+            _ => '无法读取拍摄点配置，请重试',
           };
         });
         _refresh();
@@ -488,7 +488,7 @@ class _TransferPageState extends State<TransferPage>
       await account.forgetUploadProof(r, proof);
     } catch (_) {
       // 服务端已失效的凭据无法续期，清理失败也不能重启监听。
-      if (mounted) widget.session?.report('无法清除本机机位凭据，请检查系统安全存储。');
+      if (mounted) widget.session?.report('无法清除本机保存的拍摄点凭据，请检查系统安全存储。');
     }
   }
 
@@ -528,7 +528,7 @@ class _TransferPageState extends State<TransferPage>
         try {
           await account.saveUploadProof(r, proof);
         } on PlatformException {
-          throw const WorkstationAccountError('无法保存机位凭据，请检查系统安全存储后重试。');
+          throw const WorkstationAccountError('无法保存拍摄点凭据，请检查系统安全存储后重试。');
         }
       }
       if (!mounted ||
@@ -556,7 +556,7 @@ class _TransferPageState extends State<TransferPage>
       }
       final station = _stations[r.id];
       if (station == null || station.profile.token != proof) {
-        throw const WorkstationAccountError('机位分配已变更，请刷新机位');
+        throw const WorkstationAccountError('拍摄点分配已变更，请刷新拍摄点');
       }
       _selectStation(station);
     } catch (e) {
@@ -574,7 +574,7 @@ class _TransferPageState extends State<TransferPage>
       if (mounted) {
         await showAppMessage(
           context,
-          message: e is WorkstationAccountError ? e.message : '无法进入机位，请刷新重试',
+          message: e is WorkstationAccountError ? e.message : '无法进入拍摄点，请刷新重试',
         );
       }
     } finally {
@@ -625,10 +625,10 @@ class _TransferPageState extends State<TransferPage>
           try {
             if (failure != null) throw failure;
             if (renewed == null) {
-              // 移动端和滚动升级期间的旧服务仍使用原有单机位协议。
+              // 移动端和滚动升级期间的旧服务仍使用原有单个拍摄点协议。
               await account.connection(r, 'RENEW', lease.profile.token);
             } else if (!renewed.contains(r.id)) {
-              throw const WorkstationAccountError('机位占用已失效');
+              throw const WorkstationAccountError('拍摄点占用已失效');
             }
             lease.age.reset();
           } catch (error) {
@@ -652,7 +652,7 @@ class _TransferPageState extends State<TransferPage>
               if (!mounted) return;
               _forgetStation(r.id);
               _refresh();
-              session.report('${r.title} 的占用已失效。请核对待传照片后重新进入机位。');
+              session.report('${r.title} 的占用已失效。请核对待传照片后重新进入拍摄点。');
             });
           }
         }),
@@ -728,7 +728,7 @@ class _TransferPageState extends State<TransferPage>
   }
 
   String _stationLabel(StationUpload station) =>
-      station.name.isEmpty ? '机位 ${station.profile.stationId}' : station.name;
+      station.name.isEmpty ? '拍摄点 ${station.profile.stationId}' : station.name;
 
   void _selectStation(StationUpload? station) {
     setState(() => _selected = station);
@@ -753,7 +753,7 @@ class _TransferPageState extends State<TransferPage>
         setState(() {
           _error = error is WorkstationAccountError
               ? error.message
-              : '无法刷新机位列表，请重试';
+              : '无法刷新拍摄点列表，请重试';
         });
       }
     } finally {
@@ -766,10 +766,10 @@ class _TransferPageState extends State<TransferPage>
     final confirmed = await showAppConfirm(
       context,
       destructive: true,
-      title: '释放上传机位？',
+      title: '释放拍摄点？',
       message:
           '移除「${_stationLabel(station)}」会停止$action。'
-          '收图目录、照片和待传队列会保留，后台机位仍可使用。',
+          '收图目录、照片和待传队列会保留，后台拍摄点仍可使用。',
       action: '确认释放',
     );
     if (!confirmed || !mounted) return;
@@ -782,7 +782,7 @@ class _TransferPageState extends State<TransferPage>
         if (station.active) {
           await station.suspend();
           if (station.active || station.message != null) {
-            throw StateError(station.message ?? '机位尚未停止，请重试');
+            throw StateError(station.message ?? '拍摄点尚未停止，请重试');
           }
         }
         try {
@@ -819,7 +819,7 @@ class _TransferPageState extends State<TransferPage>
           context,
           message: error is StateError
               ? error.message
-              : '无法移除机位，请检查系统安全存储权限后重试。',
+              : '无法移除拍摄点，请检查系统安全存储权限后重试。',
         );
       }
     } finally {
@@ -881,7 +881,7 @@ class _TransferPageState extends State<TransferPage>
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         PopupMenuButton<String>(
-          tooltip: '机位操作',
+          tooltip: '拍摄点操作',
           icon: const WorkGlyph(WorkIcon.moreH),
           enabled: !_operating.contains(station),
           position: PopupMenuPosition.under,
@@ -892,7 +892,7 @@ class _TransferPageState extends State<TransferPage>
             }
           },
           itemBuilder: (_) => [
-            const PopupMenuItem(value: 'remove', child: Text('释放机位')),
+            const PopupMenuItem(value: 'remove', child: Text('释放拍摄点')),
           ],
         ),
         const WorkGlyph(WorkIcon.chevR),
@@ -929,7 +929,7 @@ class _TransferPageState extends State<TransferPage>
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(
-              '上传机位',
+              '拍摄点',
               style: WorkText.page.copyWith(color: WorkstationStyle.ink),
             ),
             if (api != null && !unassigned)
@@ -938,7 +938,7 @@ class _TransferPageState extends State<TransferPage>
                     ? null
                     : _refreshStations,
                 icon: const WorkGlyph(WorkIcon.refresh),
-                label: Text(_refreshing ? '正在刷新…' : '刷新机位'),
+                label: Text(_refreshing ? '正在刷新…' : '刷新拍摄点'),
               ),
           ],
         ),
@@ -948,7 +948,7 @@ class _TransferPageState extends State<TransferPage>
           if (api != null)
             Align(
               alignment: Alignment.centerLeft,
-              child: TextButton(onPressed: _load, child: const Text('重试读取机位')),
+              child: TextButton(onPressed: _load, child: const Text('重试读取拍摄点')),
             ),
         ] else if (unassigned)
           AssignmentEmptyState(
@@ -956,7 +956,7 @@ class _TransferPageState extends State<TransferPage>
             onRefresh: _refreshing ? null : _refreshStations,
           )
         else if (rows.isEmpty)
-          Text(_choices.isEmpty ? '本机暂无上传机位' : '已分配 ${_choices.length} 个机位')
+          Text(_choices.isEmpty ? '本机暂无拍摄点' : '已分配 ${_choices.length} 个拍摄点')
         else
           DefaultTextStyle.merge(
             style: WorkText.body.copyWith(color: WorkstationStyle.muted),
@@ -965,7 +965,7 @@ class _TransferPageState extends State<TransferPage>
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text('已绑定 ${stations.length} 个机位'),
+                Text('已绑定 ${stations.length} 个拍摄点'),
                 if (!_uploadsOnly)
                   Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1130,7 +1130,7 @@ class _TransferPageState extends State<TransferPage>
                         header: true,
                         flex: columns,
                         cells: [
-                          Text('机位'),
+                          Text('拍摄点'),
                           Text('状态'),
                           Text('待传'),
                           Text('异常'),
@@ -1269,7 +1269,7 @@ class _TransferPageState extends State<TransferPage>
                       foregroundColor: WorkstationStyle.muted,
                     ),
                     icon: const WorkGlyph(WorkIcon.back, size: 18),
-                    label: const Text('返回机位列表'),
+                    label: const Text('返回拍摄点列表'),
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -1333,7 +1333,7 @@ class _TransferPageState extends State<TransferPage>
         return PhotoBatchTimeline.inline(
           key: ValueKey(profile),
           call: batches.call,
-          scenicName: profile.scenicName ?? '当前机位',
+          scenicName: profile.scenicName ?? '当前拍摄点',
           stationId: profile.stationId,
           uploadProgress: (ingested: ingested, grouped: grouped),
         );

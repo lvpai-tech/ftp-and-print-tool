@@ -138,8 +138,8 @@ class WorkstationSession extends ChangeNotifier {
   List<String> get signOutBlockers => [
     if (transferActive || transferUploading || activeStations.isNotEmpty)
       activeStations.isEmpty
-          ? '请停止所有机位的收图监听并等待上传结束。'
-          : '请停止以下机位的收图监听并等待上传结束：${activeStations.join('、')}',
+          ? '请停止所有拍摄点的收图监听并等待上传结束。'
+          : '请停止以下拍摄点的收图监听并等待上传结束：${activeStations.join('、')}',
     if (printBridge.state['autoPrint'] == true) '请关闭自动打印。',
     if (printBridge.busy) '请等待当前打印操作结束。',
     if (printBridge.starting || updating || transferConfigured == null)

@@ -50,8 +50,8 @@ class _WorkstationShellState extends State<WorkstationShell> {
     if (session.transferActive) return ('上传任务运行中', ModuleActivity.idle);
     final label = switch (session.transferConfigured) {
       true => '自动上传未开启',
-      false => '机位待配置',
-      null => '正在读取机位配置',
+      false => '拍摄点待配置',
+      null => '正在读取拍摄点配置',
     };
     return (label, ModuleActivity.off);
   }

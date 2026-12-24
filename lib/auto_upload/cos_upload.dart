@@ -29,7 +29,7 @@ class CosUploadProfile {
   }) : api = tryParseApiBase(apiBase) ?? (throw StateError('上传服务地址无效')) {
     if (!RegExp(r'^[1-9][0-9]{0,17}$').hasMatch(stationId) ||
         !RegExp(r'^[a-f0-9]{64}$').hasMatch(token)) {
-      throw StateError('机位连接已失效，请重新连接');
+      throw StateError('拍摄点连接已失效，请重新连接');
     }
   }
 
@@ -313,8 +313,8 @@ class CosUpload {
       if (response.statusCode == 401 || response.statusCode == 403) {
         throw CosUploadAuthorizationError(
           personnelToken == null
-              ? '机位收图授权已失效或停用，请联系运营'
-              : '当前账号或机位的收图授权无法使用，请返回工作台核对',
+              ? '拍摄点收图授权已失效或停用，请联系运营'
+              : '当前账号或拍摄点的收图授权无法使用，请返回工作台核对',
         );
       }
       throw StateError('工作台上传服务请求失败（HTTP ${response.statusCode}）');
@@ -330,12 +330,12 @@ class CosUpload {
     if (result is Map && const {40101, 40102, 40301}.contains(result['code'])) {
       throw CosUploadAuthorizationError(
         personnelToken == null
-            ? '机位收图授权已失效或停用，请联系运营'
-            : '当前账号或机位的收图授权无法使用，请返回工作台核对',
+            ? '拍摄点收图授权已失效或停用，请联系运营'
+            : '当前账号或拍摄点的收图授权无法使用，请返回工作台核对',
       );
     }
     if (result is! Map || result['code'] != 200 || result['data'] is! Map) {
-      throw StateError('工作台上传服务拒绝请求，请检查机位权限和服务配置');
+      throw StateError('工作台上传服务拒绝请求，请检查拍摄点权限和服务配置');
     }
     return Map<String, dynamic>.from(result['data'] as Map);
   }

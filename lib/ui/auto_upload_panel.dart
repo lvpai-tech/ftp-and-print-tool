@@ -162,7 +162,7 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
             context,
             title: '确认原收图目录',
             message:
-                '请确认这是原机位使用的文件夹，且没有被同名目录替换。\n\n$path\n\n确认后将保留原队列，默认不补传其他已有照片。',
+                '请确认这是原拍摄点使用的文件夹，且没有被同名目录替换。\n\n$path\n\n确认后将保留原队列，默认不补传其他已有照片。',
             action: '确认是原目录',
           );
         },
@@ -272,7 +272,7 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
                 children: [
                   Text(
                     station.name.isEmpty
-                        ? '机位 ${station.profile.stationId}'
+                        ? '拍摄点 ${station.profile.stationId}'
                         : station.name,
                     style: WorkText.section.copyWith(
                       color: WorkstationStyle.ink,
@@ -656,7 +656,7 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
                             children: [
                               Semantics(
                                 liveRegion: true,
-                                child: const Text('此机位已上传过相同照片，是否再次上传？'),
+                                child: const Text('此拍摄点已上传过相同照片，是否再次上传？'),
                               ),
                               Text(
                                 p.basename(source),

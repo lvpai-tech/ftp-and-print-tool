@@ -502,7 +502,7 @@ void main() {
     });
   });
 
-  test('同一工作台两个机位分别上报结束照并恢复正式上传队列', () async {
+  test('同一工作台两个拍摄点分别上报结束照并恢复正式上传队列', () async {
     final fixture = await _QueueFixture.open();
     final peer = await fixture.addStation('20', 'c' * 64);
     final transferSlots = UploadSlots(1);
@@ -551,9 +551,9 @@ void main() {
       }
 
       await original(first);
-      await _until(() => fixture.prepared.length == 1, '第一机位开始上传');
+      await _until(() => fixture.prepared.length == 1, '第一拍摄点开始上传');
       await original(second);
-      await _until(() => peer.prepared.length == 1, '第二机位开始上传');
+      await _until(() => peer.prepared.length == 1, '第二拍摄点开始上传');
       expect(fixture.prepared.single, peer.prepared.single);
       expect(
         first.uploader.jobs.single.snapshot,
@@ -574,7 +574,7 @@ void main() {
       ]);
       await _until(
         () => fixture.notices.length == 1 && peer.notices.length == 1,
-        '两个机位提前上报',
+        '两个拍摄点提前上报',
       );
       expect(fixture.notices.values.single, 'ABCD12345678');
       expect(peer.notices.values.single, 'WXYZ87654321');
@@ -584,10 +584,10 @@ void main() {
       await first.suspend();
       await first.resume();
       fixture.ingested.add(fixture.prepared.single);
-      await _until(() => fixture.prepared.length == 2, '恢复第一机位的结束照上传');
+      await _until(() => fixture.prepared.length == 2, '恢复第一拍摄点的结束照上传');
       expect(peer.prepared.length, 1);
       peer.ingested.add(peer.prepared.single);
-      await _until(() => peer.prepared.length == 2, '第二机位结束照上传');
+      await _until(() => peer.prepared.length == 2, '第二拍摄点结束照上传');
       expect(fixture.prepared.last, fixture.notices.keys.single);
       expect(peer.prepared.last, peer.notices.keys.single);
       expect(fixture.noticeAttempts, 1);
@@ -596,7 +596,7 @@ void main() {
     });
   });
 
-  test('旧机位保留原队列、存量识别基线和失败上报，传完才换目录', () async {
+  test('旧拍摄点保留原队列、存量识别基线和失败上报，传完才换目录', () async {
     final fixture = await _QueueFixture.open();
     final support = Directory(p.join(fixture.scratch.path, 'workstation'));
     final inboxRoot = Directory(p.join(support.path, 'inbox'));
@@ -703,7 +703,7 @@ void main() {
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   final savedJpegSamples = Platform.environment['SAVED_JPEG_SAMPLE_DIR'];
-  test('机位没有打印档案时仍能监听、导入并完成上传', () async {
+  test('拍摄点没有打印档案时仍能监听、导入并完成上传', () async {
     final fixture = await _QueueFixture.open();
     const store = ProfileStore();
     final support = Directory(p.join(fixture.scratch.path, 'workstation'));

@@ -72,7 +72,7 @@ void main() {
     await access.release();
   });
 
-  test('苹果选择取得独立书签，释放选择作用域不会释放已有机位', () async {
+  test('苹果选择取得独立书签，释放选择作用域不会释放已有拍摄点', () async {
     final calls = <MethodCall>[];
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call);

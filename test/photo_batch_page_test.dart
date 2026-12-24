@@ -377,7 +377,7 @@ void main() {
     Future<dynamic> call(String method, List<dynamic> args) async =>
         switch (method) {
           'listBatchStations' => [
-            {'id': '17', 'code': 'A17', 'name': '测试机位'},
+            {'id': '17', 'code': 'A17', 'name': '测试拍摄点'},
           ],
           'listPhotoBatches' => {
             'canWrite': true,
@@ -453,7 +453,7 @@ void main() {
       Future<dynamic> call(String method, List<dynamic> args) async {
         if (method == 'listBatchStations') {
           return [
-            {'id': '17', 'code': 'A17', 'name': '测试机位'},
+            {'id': '17', 'code': 'A17', 'name': '测试拍摄点'},
           ];
         }
         expect(method, 'listPhotoBatches');
@@ -598,8 +598,8 @@ void main() {
       Future<dynamic> call(String method, List<dynamic> args) async =>
           switch (method) {
             'listBatchStations' => <Map<String, dynamic>>[
-              {'id': '18', 'code': 'A18', 'name': '其他机位'},
-              {'id': '17', 'code': 'A17', 'name': '测试机位'},
+              {'id': '18', 'code': 'A18', 'name': '其他拍摄点'},
+              {'id': '17', 'code': 'A17', 'name': '测试拍摄点'},
             ],
             'listPhotoBatches' => () {
               expect((args.single as Map)['stationId'], '17');
@@ -732,7 +732,7 @@ void main() {
       if (inline) {
         expect(find.text('照片批次'), findsOneWidget);
         expect(find.text('设置取片批次'), findsNothing);
-        expect(find.byTooltip('选择机位'), findsNothing);
+        expect(find.byTooltip('选择拍摄点'), findsNothing);
         expect(find.textContaining('A17'), findsNothing);
       }
       await tester.tap(find.text('全部状态'));
@@ -1186,7 +1186,7 @@ void main() {
           scenicName: '测试景区',
           call: (method, args) async => switch (method) {
             'listBatchStations' => [
-              {'id': '17', 'code': 'A17', 'name': '测试机位'},
+              {'id': '17', 'code': 'A17', 'name': '测试拍摄点'},
             ],
             'listPhotoBatches' => {
               'batches': [
@@ -1247,11 +1247,11 @@ void main() {
     expect(tester.widget<RawImage>(displayed).image?.width, 1);
   });
 
-  testWidgets('刷新批次更新机位选项并保留仍可用的选择', (tester) async {
+  testWidgets('刷新批次更新拍摄点选项并保留仍可用的选择', (tester) async {
     final queriedStations = <String>[];
     var stationReads = 0;
     var stations = [
-      {'id': '1', 'code': 'A01', 'name': '原机位'},
+      {'id': '1', 'code': 'A01', 'name': '原拍摄点'},
     ];
     await tester.pumpWidget(
       MaterialApp(
@@ -1271,14 +1271,14 @@ void main() {
     );
     await tester.pumpAndSettle();
     final refresh = find.byTooltip('刷新批次');
-    final newer = {'id': '2', 'code': 'A02', 'name': '新机位'};
+    final newer = {'id': '2', 'code': 'A02', 'name': '新拍摄点'};
     stations = [newer, ...stations];
     await tester.tap(refresh);
     await tester.pumpAndSettle();
     expect(queriedStations, ['1', '1']);
-    await tester.tap(find.byTooltip('选择机位'));
+    await tester.tap(find.byTooltip('选择拍摄点'));
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(ListTile, 'A02 · 新机位'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'A02 · 新拍摄点'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
 
@@ -1289,7 +1289,7 @@ void main() {
     expect(stationReads, 3);
   });
 
-  testWidgets('机位和日期菜单在按钮下方展开，选一天即查询北京时间整日', (tester) async {
+  testWidgets('拍摄点和日期菜单在按钮下方展开，选一天即查询北京时间整日', (tester) async {
     await tester.binding.setSurfaceSize(const Size(820, 600));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final queries = <Map<String, dynamic>>[];
@@ -1300,7 +1300,7 @@ void main() {
           call: (method, args) async => switch (method) {
             'listBatchStations' => [
               for (var number = 1; number <= 8; number++)
-                {'id': '$number', 'code': 'A$number', 'name': '测试机位'},
+                {'id': '$number', 'code': 'A$number', 'name': '测试拍摄点'},
             ],
             'listPhotoBatches' => () {
               queries.add(args.single as Map<String, dynamic>);
@@ -1323,13 +1323,13 @@ void main() {
       const Duration(days: 1),
     );
 
-    final stationButton = find.byTooltip('选择机位');
+    final stationButton = find.byTooltip('选择拍摄点');
     final dayButton = find.byTooltip('选择收图日期');
     final stationBounds = tester.getRect(stationButton);
     final dayBounds = tester.getRect(dayButton);
     await tester.tap(stationButton);
     await tester.pumpAndSettle();
-    final lastStation = find.widgetWithText(ListTile, 'A8 · 测试机位');
+    final lastStation = find.widgetWithText(ListTile, 'A8 · 测试拍摄点');
     await tester.scrollUntilVisible(
       lastStation,
       60,
@@ -1348,7 +1348,7 @@ void main() {
 
     await tester.tap(stationButton);
     await tester.pumpAndSettle();
-    final stationOption = find.widgetWithText(ListTile, 'A1 · 测试机位');
+    final stationOption = find.widgetWithText(ListTile, 'A1 · 测试拍摄点');
     final stationOptionBounds = tester.getRect(stationOption);
     expect(stationOptionBounds.top, greaterThanOrEqualTo(stationBounds.bottom));
     expect(stationOptionBounds.right, lessThan(dayBounds.left));

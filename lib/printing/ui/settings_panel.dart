@@ -452,7 +452,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
     final value = await showDialog<String>(
       context: context,
       builder: (context) => WorkstationFormDialog(
-        title: '打印机位置备注',
+        title: '打印拍摄点置备注',
         content: TextFormField(
           initialValue: previous,
           autofocus: true,
@@ -1327,8 +1327,8 @@ class _SettingsPanelState extends State<SettingsPanel> {
                       const SizedBox(height: 8),
                       Text(
                         widget.bridge.configured
-                            ? '点击打印点即可使用。打印中或自动打印开启时不能切换。'
-                            : '选择打印点后，可选择本机打印机。',
+                            ? '点击取片点即可使用。打印中或自动打印开启时不能切换。'
+                            : '选择取片点后，可选择本机打印机。',
                         style: const TextStyle(color: muted),
                       ),
                       const SizedBox(height: 16),
@@ -1651,7 +1651,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                     valueListenable: pickupLocation,
                     builder: (context, value, _) => InputDecorator(
                       decoration: InputDecoration(
-                        labelText: '打印机位置备注',
+                        labelText: '打印拍摄点置备注',
                         enabled: !busy && printer != null,
                       ),
                       isEmpty: value.text.isEmpty,
@@ -1664,14 +1664,14 @@ class _SettingsPanelState extends State<SettingsPanel> {
                   controller: pickupLocation,
                   enabled: !busy && printer != null,
                   maxLength: 40,
-                  decoration: const InputDecoration(labelText: '打印机位置备注'),
+                  decoration: const InputDecoration(labelText: '打印拍摄点置备注'),
                   validator: (value) =>
                       (addingPrinter ||
                               (!autoSaveSettings &&
                                   widget.bridge.config['photoPrinters']
                                       is List)) &&
                           value?.trim().isNotEmpty != true
-                      ? '请输入打印机位置备注'
+                      ? '请输入打印拍摄点置备注'
                       : null,
                 ),
               if (dpi != null)

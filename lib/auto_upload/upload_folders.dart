@@ -80,7 +80,7 @@ class UploadFolders {
         throw StateError(
           owner == null
               ? '此目录与旧上传配置的收图目录重叠，请选择其他文件夹'
-              : '此目录与机位 $owner 的收图目录重叠，请选择其他文件夹',
+              : '此目录与拍摄点 $owner 的收图目录重叠，请选择其他文件夹',
         );
       }
     }

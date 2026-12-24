@@ -55,7 +55,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('上传机位无需打印档案即可查询批次，切换页签保留筛选', (tester) async {
+  testWidgets('拍摄点无需打印档案即可查询批次，切换页签保留筛选', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -119,7 +119,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('最近入库'), findsNothing);
     expect(find.textContaining('待传 0 · 异常 0'), findsOneWidget);
-    expect(find.byTooltip('机位操作'), findsOneWidget);
+    expect(find.byTooltip('拍摄点操作'), findsOneWidget);
     tester.view.physicalSize = const Size(1280, 900);
     await tester.pumpAndSettle();
     await tester.tap(find.text('A08'));
@@ -127,7 +127,7 @@ void main() {
     if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
       final importButton = find.widgetWithText(OutlinedButton, '导入照片');
       expect(importButton, findsOneWidget);
-      expect(find.text('拖入照片到这个机位'), findsNothing);
+      expect(find.text('拖入照片到这个拍摄点'), findsNothing);
       expect(
         find.ancestor(of: importButton, matching: find.byType(DropTarget)),
         findsOneWidget,
@@ -170,7 +170,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls, hasLength(2));
     expect(find.text('取片卡 6969'), findsOneWidget);
-    expect(find.byTooltip('选择机位'), findsNothing);
+    expect(find.byTooltip('选择拍摄点'), findsNothing);
     await tester.tap(find.text('全部状态'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('已归集').last);
@@ -297,8 +297,8 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       await showUpload(tester);
-      expect(find.text('申请机位'), findsNothing);
-      expect(find.text('手动绑定机位'), findsNothing);
+      expect(find.text('申请拍摄点'), findsNothing);
+      expect(find.text('手动关联拍摄点'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   }
@@ -344,7 +344,7 @@ void main() {
       await tester.tap(trigger);
       await tester.pumpAndSettle();
       expect(find.text('复制路径'), findsNothing);
-      expect(find.text('更新机位密钥'), findsNothing);
+      expect(find.text('更新拍摄点密钥'), findsNothing);
       expect(tester.getRect(trigger), triggerRect);
       expect(
         tester.getTopLeft(changeFolder).dy,
@@ -379,12 +379,12 @@ void main() {
 
     tester.view.physicalSize = const Size(1280, 900);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('返回机位列表'));
+    await tester.tap(find.text('返回拍摄点列表'));
     await tester.pumpAndSettle();
-    expect(find.text('申请机位'), findsNothing);
+    expect(find.text('申请拍摄点'), findsNothing);
   });
 
-  testWidgets('未分配时只显示一处刷新入口，分配后可直接连接上传机位', (tester) async {
+  testWidgets('未分配时只显示一处刷新入口，分配后可直接连接拍摄点', (tester) async {
     final bridge = PrintBridge();
     final account = _StationDetailsAccount(gateway)..hasAssignment = false;
     final session = WorkstationSession(bridge, account: account)
@@ -392,19 +392,19 @@ void main() {
     addTearDown(session.dispose);
     addTearDown(bridge.dispose);
     await showUpload(tester, session: session);
-    expect(find.text('暂未分配上传机位'), findsOneWidget);
-    expect(find.textContaining('这台电脑还没有绑定机位'), findsNothing);
-    expect(find.text('刷新机位'), findsOneWidget);
+    expect(find.text('暂未分配拍摄点'), findsOneWidget);
+    expect(find.textContaining('这台电脑还没有关联拍摄点'), findsNothing);
+    expect(find.text('刷新拍摄点'), findsOneWidget);
     account.hasAssignment = true;
-    await tester.tap(find.text('刷新机位'));
+    await tester.tap(find.text('刷新拍摄点'));
     await tester.pumpAndSettle();
-    expect(find.text('暂未分配上传机位'), findsNothing);
-    expect(find.text('A08 · 原机位'), findsOneWidget);
+    expect(find.text('暂未分配拍摄点'), findsNothing);
+    expect(find.text('A08 · 原拍摄点'), findsOneWidget);
     expect(find.text('待连接'), findsOneWidget);
     expect(account.actions, isEmpty);
   });
 
-  testWidgets('仅显示已分配的上传机位，连接和释放使用同一份临时凭据', (tester) async {
+  testWidgets('仅显示已分配的拍摄点，连接和释放使用同一份临时凭据', (tester) async {
     final bridge = PrintBridge();
     final account = _StationDetailsAccount(gateway);
     final session = WorkstationSession(bridge, account: account)
@@ -412,8 +412,8 @@ void main() {
     addTearDown(session.dispose);
     addTearDown(bridge.dispose);
     await showUpload(tester, session: session);
-    await tester.tap(find.text('A08 · 原机位'));
-    await waitForStationUi(tester, find.text('返回机位列表'));
+    await tester.tap(find.text('A08 · 原拍摄点'));
+    await waitForStationUi(tester, find.text('返回拍摄点列表'));
     expect(account.actions.keys, ['OPEN']);
     var stopped = false;
     final stop = session.updateUploads!(true).then((_) => stopped = true);
@@ -455,15 +455,15 @@ void main() {
     expect(first.actions, isEmpty);
     expect(find.text('待连接'), findsOneWidget);
     expect(find.text('—'), findsNWidgets(3));
-    expect(find.byTooltip('机位操作'), findsNothing);
+    expect(find.byTooltip('拍摄点操作'), findsNothing);
     final header = tester.getTopLeft(find.text('最近入库'));
-    await tester.tap(find.text('A08 · 原机位'));
-    await waitForStationUi(tester, find.text('返回机位列表'));
+    await tester.tap(find.text('A08 · 原拍摄点'));
+    await waitForStationUi(tester, find.text('返回拍摄点列表'));
     final proof = first.actions['OPEN']!;
     await stopQueue();
     await tester.pumpWidget(const SizedBox());
     final restarted = await start(holder: proof);
-    await waitForStationUi(tester, find.byTooltip('机位操作'));
+    await waitForStationUi(tester, find.byTooltip('拍摄点操作'));
     expect(restarted.actions, {'RENEW': proof});
     expect(tester.getTopLeft(find.text('最近入库')), header);
     expect(find.text('待连接'), findsNothing);
@@ -497,7 +497,7 @@ void main() {
     expect(account.actions, isEmpty);
   });
 
-  test('恢复按环境、景区、机位和授权隔离，短暂断网保留凭据', () async {
+  test('恢复按环境、景区、拍摄点和授权隔离，短暂断网保留凭据', () async {
     final proof = 'c' * 64;
     final account = _StationDetailsAccount(gateway)
       ..occupied = true
@@ -533,7 +533,7 @@ void main() {
     expect(account.actions, {'RENEW': proof});
   });
 
-  testWidgets('占用中的机位可重试，服务端拒绝时不进入详情', (tester) async {
+  testWidgets('占用中的拍摄点可重试，服务端拒绝时不进入详情', (tester) async {
     final bridge = PrintBridge();
     final account = _StationDetailsAccount(gateway)..occupied = true;
     final session = WorkstationSession(bridge, account: account)
@@ -542,13 +542,13 @@ void main() {
     addTearDown(bridge.dispose);
     await showUpload(tester, session: session);
     expect(find.text('占用中'), findsOneWidget);
-    await tester.tap(find.text('A08 · 原机位'));
+    await tester.tap(find.text('A08 · 原拍摄点'));
     await tester.pumpAndSettle();
-    expect(find.text('机位已被其他电脑占用'), findsOneWidget);
-    expect(find.text('返回机位列表'), findsNothing);
+    expect(find.text('拍摄点已被其他电脑占用'), findsOneWidget);
+    expect(find.text('返回拍摄点列表'), findsNothing);
   });
 
-  testWidgets('刷新显示各机位状态，移除单个机位保留目录和旧配置隔离', (tester) async {
+  testWidgets('刷新显示各拍摄点状态，移除单个拍摄点保留目录和旧配置隔离', (tester) async {
     const store = ProfileStore();
     final legacy = CosUploadProfile(
       gateway.origin,
@@ -566,7 +566,7 @@ void main() {
 
     final added = CosUploadProfile(gateway.origin, '318', 'b' * 64);
     await store.saveCos(added, keepManagedDefault: true);
-    await tester.tap(find.text('刷新机位'));
+    await tester.tap(find.text('刷新拍摄点'));
     await waitForStationUi(tester, find.text('运行中'));
     expect(find.text('未运行'), findsOneWidget);
     final addedFolder = Directory(
@@ -585,20 +585,20 @@ void main() {
     Future<void> openRemoval(String id) async {
       final row = find.byKey(ValueKey(id));
       await tester.tap(
-        find.descendant(of: row, matching: find.byTooltip('机位操作')),
+        find.descendant(of: row, matching: find.byTooltip('拍摄点操作')),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('释放机位'));
+      await tester.tap(find.text('释放拍摄点'));
       await tester.pumpAndSettle();
     }
 
     await openRemoval('318');
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
-    expect(find.text('机位 318'), findsOneWidget);
+    expect(find.text('拍摄点 318'), findsOneWidget);
     await openRemoval('318');
     await tester.tap(find.text('确认释放'));
-    await waitForStationUi(tester, find.text('机位 318'), present: false);
+    await waitForStationUi(tester, find.text('拍摄点 318'), present: false);
     expect((await store.loadStations(gateway)).single.stationId, '317');
     expect(await tester.runAsync(marker.readAsString), '保留本机文件');
     expect(queueLog?.existsSync(), isTrue);
@@ -614,7 +614,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('另一个服务的机位凭据和目录不会进入当前列表', (tester) async {
+  testWidgets('另一个服务的拍摄点凭据和目录不会进入当前列表', (tester) async {
     setMockWorkstationCredentials({
       'cos.auto.profile.v1': jsonEncode({
         'api': 'https://old-upload.example',
@@ -623,9 +623,9 @@ void main() {
       }),
     });
     await showUpload(tester);
-    expect(find.text('申请机位'), findsNothing);
-    expect(find.text('机位 317'), findsNothing);
-    expect(find.text('手动绑定机位'), findsNothing);
+    expect(find.text('申请拍摄点'), findsNothing);
+    expect(find.text('拍摄点 317'), findsNothing);
+    expect(find.text('手动关联拍摄点'), findsNothing);
     for (final field in tester.widgetList<TextField>(find.byType(TextField))) {
       expect(field.controller?.text, isEmpty);
     }
@@ -641,7 +641,7 @@ class _StationDetailsAccount extends WorkstationAccount {
   static const scenic = (id: '5', name: '汉京中心', code: 'SOMA');
   ({WorkstationScenic scenic, String name, String code}) details = (
     scenic: scenic,
-    name: '原机位',
+    name: '原拍摄点',
     code: 'A08',
   );
 
@@ -661,7 +661,7 @@ class _StationDetailsAccount extends WorkstationAccount {
       AssignedResource(site, {
         'id': '317',
         'grantId': '1',
-        'name': '原机位',
+        'name': '原拍摄点',
         'code': 'A08',
         'kind': kind,
         'occupied': occupied,
@@ -679,7 +679,7 @@ class _StationDetailsAccount extends WorkstationAccount {
       throw const WorkstationAccountError('断网', temporarilyUnavailable: true);
     }
     if (occupied && proof != holder) {
-      throw const WorkstationAccountError('机位已被其他电脑占用', stateConflict: true);
+      throw const WorkstationAccountError('拍摄点已被其他电脑占用', stateConflict: true);
     }
   }
 }

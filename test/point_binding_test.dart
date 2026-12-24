@@ -35,7 +35,7 @@ void main() {
     Size(1440, 900),
     Size(1920, 1080),
   ]) {
-    testWidgets('桌面端不再编辑或删除打印点 $size', (tester) async {
+    testWidgets('桌面端不再编辑或删除取片点 $size', (tester) async {
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final bridge = _Bridge()..connected = true;
@@ -76,7 +76,7 @@ void main() {
     });
   }
 
-  testWidgets('机位只读绑定，短窗口不会提交修改', (tester) async {
+  testWidgets('拍摄点只读绑定，短窗口不会提交修改', (tester) async {
     await tester.binding.setSurfaceSize(const Size(760, 440));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final token = 'a' * 64;
@@ -125,13 +125,13 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('D01 · 东厅'), findsOneWidget);
+    expect(find.text('默认取片点　D01 · 东厅'), findsOneWidget);
     expect(find.text('切换'), findsNothing);
     expect(find.text('由商户管理员调配'), findsNothing);
     expect(posts, 0);
     expect(tester.takeException(), isNull);
   });
-  testWidgets('打印点列表和队列只显示绑定数量，点击查看详情，切换档案清除原清单', (tester) async {
+  testWidgets('取片点列表和队列只显示绑定数量，点击查看详情，切换档案清除原清单', (tester) async {
     final bridge = _Bridge();
     Future<void> show(String id) async {
       await tester.pumpWidget(
@@ -163,13 +163,13 @@ void main() {
     expect(find.text('D01 · 东厅'), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('D01 · 东厅')).dy,
-      lessThan(tester.getTopLeft(find.text('绑定机位（4）')).dy),
+      lessThan(tester.getTopLeft(find.text('关联拍摄点（4）')).dy),
     );
     expect(find.text('A01'), findsNothing);
     expect(find.text('+1'), findsNothing);
     expect(find.text('查看详情'), findsNothing);
     expect(find.byTooltip('刷新绑定关系'), findsNothing);
-    await tester.tap(find.text('绑定机位（4）'));
+    await tester.tap(find.text('关联拍摄点（4）'));
     await tester.pumpAndSettle();
     expect(opened, isFalse);
     expect(find.textContaining('观景台4'), findsOneWidget);
@@ -178,20 +178,20 @@ void main() {
     await tester.tap(find.text('D01 · 东厅'));
     expect(opened, isTrue);
     await show('1');
-    expect(find.text('本机打印点　D01 · 东厅'), findsOneWidget);
+    expect(find.text('本机取片点　D01 · 东厅'), findsOneWidget);
     expect(find.text('A01'), findsNothing);
     expect(find.text('+1'), findsNothing);
     expect(find.text('查看详情'), findsNothing);
     expect(find.byTooltip('刷新绑定关系'), findsNothing);
-    await tester.tap(find.text('绑定机位（4）'));
+    await tester.tap(find.text('关联拍摄点（4）'));
     await tester.pumpAndSettle();
     expect(find.textContaining('观景台4'), findsOneWidget);
     await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();
     await show('2');
-    await tester.tap(find.text('绑定机位（0）'));
+    await tester.tap(find.text('关联拍摄点（0）'));
     await tester.pumpAndSettle();
-    expect(find.text('暂未绑定上传机位'), findsOneWidget);
+    expect(find.text('暂无关联拍摄点'), findsOneWidget);
     expect(find.text('A01'), findsNothing);
   });
 }

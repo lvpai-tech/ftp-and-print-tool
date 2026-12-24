@@ -213,7 +213,7 @@ class NativePrintRuntime {
       _dispatching != null ||
       _reconciling != null;
   String get _token =>
-      _tokens[_profile?['id']] ?? (throw StateError('请先连接已分配的打印点'));
+      _tokens[_profile?['id']] ?? (throw StateError('请先连接已分配的取片点'));
   String get _printer => _config['printer'] as String? ?? '';
   List<PrintJson>? get _photoPrinters =>
       (_config['photoPrinters'] as List?)?.cast<PrintJson>();
@@ -544,7 +544,7 @@ class NativePrintRuntime {
       case 'deleteScenicProfile':
         return _delete(printObject(first, '景区档案无效'));
       case 'transferJobs':
-        final transfer = printObject(first, '指派参数无效');
+        final transfer = printObject(first, '更换取片点的参数无效');
         final count = await _json(
           '/jobs/transfer',
           post: true,
@@ -552,7 +552,7 @@ class NativePrintRuntime {
           token: _token,
         );
         if (count != (transfer['ids'] as List).length) {
-          throw StateError('指派结果不完整，请刷新核对');
+          throw StateError('更换取片点的结果不完整，请刷新核对');
         }
         await _refresh(quiet: true);
         return snapshot();

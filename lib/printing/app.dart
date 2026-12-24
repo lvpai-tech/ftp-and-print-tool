@@ -513,7 +513,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             _settingsContent(embedded: false),
             bridge.configured
                 ? jobsView()
-                : const Center(child: Text('请先选择商户管理员分配的打印点。')),
+                : const Center(child: Text('请先选择商户管理员分配的取片点。')),
             if (bridge.canSend) logsView() else _serviceStatus(),
           ],
         ),
@@ -557,7 +557,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 bottom: BorderSide(color: WorkstationStyle.line),
               ),
               leading: IconButton(
-                tooltip: showQueue ? '返回打印点列表' : '返回工作台',
+                tooltip: showQueue ? '返回取片点列表' : '返回工作台',
                 icon: const WorkGlyph(WorkIcon.back, size: 22),
                 onPressed: () {
                   _scaffoldKey.currentState?.closeEndDrawer();
@@ -1113,7 +1113,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             ? -1
             : 1,
       );
-    if (_localPoint == null) return const Text('无法确认本机打印点，请重新打开打印队列');
+    if (_localPoint == null) return const Text('无法确认本机取片点，请重新打开打印队列');
     final narrow = MediaQuery.sizeOf(context).width < 620;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1122,7 +1122,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         children: [
           if (!narrow)
             Text(
-              '打印点',
+              '取片点',
               style: WorkText.detail.copyWith(color: WorkstationStyle.muted),
             ),
           Expanded(
@@ -1256,23 +1256,23 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, update) => WorkstationFormDialog(
-          title: '指派打印点',
+          title: '更换取片点',
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             spacing: 12,
             children: [
-              Text('仅转移所选 ${ids.length} 单，后续新单仍按机位归属接单。'),
+              Text('仅转移所选 ${ids.length} 单，后续新单仍按拍摄点的默认设置分配。'),
               DropdownField<Json>(
-                label: '接收打印点',
-                placeholder: '请选择打印点',
+                label: '目标取片点',
+                placeholder: '请选择取片点',
                 options: targets,
-                searchHint: '搜索打印点',
+                searchHint: '搜索取片点',
                 labelFor: (p) => "${_pointCode(p['id'])} · ${p['location']}",
                 value: dest,
                 onChanged: (p) => update(() => dest = p),
               ),
-              const Text('请通知游客前往新的打印点取片。'),
+              const Text('请通知游客前往新的取片点领取照片。'),
             ],
           ),
           actions: [
@@ -1284,7 +1284,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               onPressed: dest == null
                   ? null
                   : () => Navigator.pop(context, dest),
-              child: const Text('确认指派'),
+              child: const Text('确认更换'),
             ),
           ],
         ),
@@ -1303,7 +1303,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     if (success) {
       await showAppMessage(
         context,
-        message: "已指派 ${ids.length} 单至 ${point['location']}，请通知游客前往取片。",
+        message: "已将 ${ids.length} 单的取片点更换为 ${point['location']}，请通知游客前往取片。",
       );
     }
     if (mounted) await query();
@@ -1583,7 +1583,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                 ))
               OutlinedButton(
                 onPressed: bridge.busy ? null : () => _transfer(ids),
-                child: const Text('指派打印点'),
+                child: const Text('更换取片点'),
               ),
             if (actions.isEmpty)
               const Text(
@@ -2128,7 +2128,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           ),
         if (job['actualPointId'] != null)
           Text(
-            '打印点 ${_pointCode(job['actualPointId'].toString())}',
+            '取片点 ${_pointCode(job['actualPointId'].toString())}',
             style: _jobMeta,
           ),
         if (job['originalPointId'] != null &&

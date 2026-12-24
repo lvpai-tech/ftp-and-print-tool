@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lvpai_ftp_client/runtime_reporter.dart';
 
 void main() {
-  test('切换打印点只结束旧打印档案，不下线机位', () async {
+  test('切换取片点只结束旧打印档案，不下线拍摄点', () async {
     final sent = <RuntimeBody>[];
     var token = 'old';
     final reporter = RuntimeReporter(

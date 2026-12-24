@@ -1056,11 +1056,11 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                 SizedBox(
                   width: 236,
                   child: Tooltip(
-                    message: '选择机位',
+                    message: '选择拍摄点',
                     child: DropdownField<Json>(
-                      label: '选择机位',
+                      label: '选择拍摄点',
                       showLabel: false,
-                      placeholder: '选择机位',
+                      placeholder: '选择拍摄点',
                       icon: Icons.videocam_outlined,
                       options: stations,
                       value: selectedStation,
@@ -1239,7 +1239,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
       final label = _loading
           ? '正在读取照片批次…'
           : _station == null
-          ? '当前景区暂无机位'
+          ? '当前景区暂无拍摄点'
           : _cardTailQuery.isNotEmpty
           ? '所选日期和状态下没有匹配的取片码'
           : _directory == 'all'

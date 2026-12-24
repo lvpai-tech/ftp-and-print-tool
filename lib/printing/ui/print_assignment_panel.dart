@@ -89,7 +89,7 @@ class _PanelState extends State<PrintAssignmentPanel> {
         if (!mounted || widget.session?.scenic?.id != site) return;
         final id = row['id'] as String;
         if (widget.bridge.config['activeScenicProfileId'] != id) {
-          throw StateError('打印点未启用，请重试');
+          throw StateError('取片点未启用，请重试');
         }
         devices[selected.grant] = id;
         widget.onOpen?.call(id);
@@ -142,10 +142,10 @@ class _PanelState extends State<PrintAssignmentPanel> {
           spacing: 12,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            if (available != null) Text('已分配 ${available.length} 个打印点'),
+            if (available != null) Text('已分配 ${available.length} 个取片点'),
             OutlinedButton(
               onPressed: busy ? null : _refresh,
-              child: Text(busy ? '处理中…' : '刷新打印点'),
+              child: Text(busy ? '处理中…' : '刷新取片点'),
             ),
           ],
         ),

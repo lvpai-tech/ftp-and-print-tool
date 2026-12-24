@@ -492,7 +492,7 @@ class BatchWorkspace extends ChangeNotifier {
       await _serial(() async {
         batch.state = receipt['state'] == 'ACCEPTED' ? 'accepted' : 'rejected';
         batch.error = batch.state == 'rejected'
-            ? '服务器未接收该批次，请核对卡片机位和结束照，联系运营处理'
+            ? '服务器未接收该批次，请核对卡片拍摄点和结束照，联系运营处理'
             : '';
         await _save();
       });

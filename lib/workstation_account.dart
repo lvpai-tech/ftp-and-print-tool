@@ -168,7 +168,7 @@ class WorkstationAccount {
     CosUploadProfile profile,
   ) async {
     if (profile.api.origin != origin?.origin || _token == null) {
-      throw const WorkstationAccountError('机位与当前工作台环境不一致');
+      throw const WorkstationAccountError('拍摄点与当前工作台环境不一致');
     }
     final data = await _request(
       'GET',
@@ -182,7 +182,7 @@ class WorkstationAccount {
         name.trim().isEmpty ||
         code is! String ||
         code.trim().isEmpty) {
-      throw const WorkstationAccountError('工作台服务未返回有效的机位名称或编码');
+      throw const WorkstationAccountError('工作台服务未返回有效的拍摄点名称或编号');
     }
     return (scenic: _scenic(data), name: name, code: code);
   }
@@ -348,7 +348,7 @@ class WorkstationAccount {
     }
   }
 
-  // 只续期仍归本机的占用。OPEN 会抢到已释放的空闲机位，不能用于自动恢复。
+  // 只续期仍归本机的占用。OPEN 会抢到已释放的空闲拍摄点，不能用于自动恢复。
   Future<String?> restoreUploadProof(AssignedResource r) async {
     final proof = await _storage.read(key: _leaseKey(r));
     if (proof == null) return null;

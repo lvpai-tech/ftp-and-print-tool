@@ -8,7 +8,7 @@ import 'workstation_session.dart';
 
 typedef RuntimeBody = Map<String, Object>;
 
-/// 按当前景区合并机位和打印档案。不持久化密钥或失败请求。
+/// 按当前景区合并拍摄点和打印档案。不持久化密钥或失败请求。
 RuntimeBody? runtimeBody(
   WorkstationSession session,
   Iterable<StationUpload> stations,
@@ -96,7 +96,7 @@ class RuntimeReporter {
       if (!stopped &&
           previousPrint is Map &&
           previousPrint['token'] != (body?['print'] as Map?)?['token']) {
-        // 切换打印点时只结束旧档案，其他仍在监听的机位继续在线。
+        // 切换取片点时只结束旧档案，其他仍在监听的拍摄点继续在线。
         final previous = _last!;
         _last = null;
         _previous = null;

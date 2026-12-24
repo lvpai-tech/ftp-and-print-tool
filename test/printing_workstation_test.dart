@@ -79,7 +79,7 @@ class ControlledBridge extends PrintBridge {
     }
     if (method == 'listBatchStations') {
       return <Json>[
-        {'id': '317', 'code': 'A08', 'name': '隔离测试机位'},
+        {'id': '317', 'code': 'A08', 'name': '隔离测试拍摄点'},
       ];
     }
     if (method == 'listPhotoBatches') return {'batches': <Json>[]};
@@ -456,7 +456,7 @@ void main() {
     expect(find.text('—'), findsOneWidget);
   });
 
-  testWidgets('打印锁占用时自动重连，打印点首页提示待核对工单', (tester) async {
+  testWidgets('打印锁占用时自动重连，取片点首页提示待核对工单', (tester) async {
     final bridge = _ReconnectingBridge()
       ..connected = false
       ..occupied = true
@@ -478,7 +478,7 @@ void main() {
     expect(find.text('核对工单 9007199254740993'), findsOneWidget);
   });
 
-  testWidgets('占用时可打开打印点、查看和刷新已打印工单', (tester) async {
+  testWidgets('占用时可打开取片点、查看和刷新已打印工单', (tester) async {
     final bridge = _ReadOnlyBridge();
     bridge.snapshot['state'] = {
       ...bridge.state,
@@ -849,11 +849,11 @@ void main() {
     );
     await tester.pumpAndSettle();
     final other = find.byKey(const ValueKey('print-location-other'));
-    expect(find.text('打印点'), findsOneWidget);
-    expect(find.text('本机已开通 2 个打印点'), findsOneWidget);
+    expect(find.text('取片点'), findsOneWidget);
+    expect(find.text('本机已开通 2 个取片点'), findsOneWidget);
     expect(find.text('隔离测试景区'), findsOneWidget);
     expect(find.text('另一景区 · NEXT'), findsOneWidget);
-    expect(find.text('请在当前打印点关闭自动打印后再切换。'), findsOneWidget);
+    expect(find.text('请在当前取片点关闭自动打印后再切换。'), findsOneWidget);
     expect(find.text('待打印'), findsNothing);
     await tester.tap(other);
     await tester.pumpAndSettle();
@@ -863,7 +863,7 @@ void main() {
     expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('返回打印点列表'));
+    await tester.tap(find.byTooltip('返回取片点列表'));
     await tester.pumpAndSettle();
     bridge.rejectSwitch = true;
     await tester.tap(other);
@@ -882,7 +882,7 @@ void main() {
     expect(find.text('另一景区'), findsNothing);
     expect(find.textContaining('打印服务已连接', findRichText: true), findsNothing);
     expect(find.text('检查更新'), findsNothing);
-    await tester.tap(find.byTooltip('返回打印点列表'));
+    await tester.tap(find.byTooltip('返回取片点列表'));
     await tester.pumpAndSettle();
     final current = find.byKey(const ValueKey('print-location-other'));
     expect(
@@ -1270,7 +1270,7 @@ void main() {
     expect(bridge.working, isTrue);
   });
 
-  testWidgets('查看批次在打印页标签栏内切换并读取机位', (tester) async {
+  testWidgets('查看批次在打印页标签栏内切换并读取拍摄点', (tester) async {
     final bridge = ControlledBridge();
     addTearDown(bridge.dispose);
     await tester.pumpWidget(

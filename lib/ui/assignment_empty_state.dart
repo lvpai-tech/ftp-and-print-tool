@@ -14,7 +14,7 @@ class AssignmentEmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final resource = printing ? '打印点' : '上传机位';
+    final resource = printing ? '取片点' : '拍摄点';
     return Container(
       width: double.infinity,
       decoration: WorkstationStyle.surface(),
@@ -34,12 +34,12 @@ class AssignmentEmptyState extends StatelessWidget {
               children: [
                 const TextSpan(text: '请联系商户管理员，在商户端的'),
                 TextSpan(
-                  text: '「设备管理 → 机位调配」',
+                  text: '「设备管理」',
                   style: WorkText.action.copyWith(color: WorkstationStyle.ink),
                 ),
                 TextSpan(
                   text:
-                      '中为当前账号分配$resource。\n分配完成后，${printing ? '刷新即可查看打印点。' : '刷新即可连接。'}',
+                      '中为当前账号分配$resource。\n分配完成后，${printing ? '刷新即可查看取片点。' : '刷新即可连接。'}',
                 ),
               ],
             ),
@@ -54,8 +54,8 @@ class AssignmentEmptyState extends StatelessWidget {
               onRefresh == null
                   ? '正在刷新…'
                   : printing
-                  ? '刷新打印点'
-                  : '刷新机位',
+                  ? '刷新取片点'
+                  : '刷新拍摄点',
             ),
           ),
         ],

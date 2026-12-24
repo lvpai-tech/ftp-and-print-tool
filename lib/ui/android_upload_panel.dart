@@ -89,7 +89,7 @@ class _AndroidUploadPanelState extends State<AndroidUploadPanel> {
                 children: [
                   Text(
                     station.name.isEmpty
-                        ? '机位 ${station.profile.stationId}'
+                        ? '拍摄点 ${station.profile.stationId}'
                         : station.name,
                     style: Theme.of(context).textTheme.titleLarge,
                   ),

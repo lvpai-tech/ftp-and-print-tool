@@ -2107,7 +2107,7 @@ void main() {
     expect(snapshot['config']['activeScenicProfileId'], profile);
   });
 
-  test('同一景区可独立激活两个打印点，重复刷新不覆盖其他点', () async {
+  test('同一景区可独立激活两个取片点，重复刷新不覆盖其他点', () async {
     const second = '00000000-0000-4000-8000-000000000002';
     final secret = 'b' * 64;
     backend.secondToken = secret;

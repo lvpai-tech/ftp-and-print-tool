@@ -17,7 +17,7 @@ class StationPhotoBatches {
     final scope = args.first;
     final stationId = scope is Map ? scope['stationId'] : scope;
     if (stationId != profile.stationId) {
-      throw StateError('照片批次不属于当前机位，请刷新');
+      throw StateError('照片批次不属于当前拍摄点，请刷新');
     }
     final (verb, path, query, body) = switch (method) {
       'listPhotoBatches' => ('GET', '', _range(scope), null),
@@ -60,7 +60,7 @@ class StationPhotoBatches {
   }
 
   Future<Map<String, dynamic>> printPoint() =>
-      _request('GET', '/print-point', null, null, '打印点');
+      _request('GET', '/print-point', null, null, '取片点');
 
   Future<Map<String, dynamic>> _request(
     String verb,
@@ -99,7 +99,7 @@ class StationPhotoBatches {
     }
     if (response.statusCode == 401 || response.statusCode == 403) {
       throw WorkstationResultError(
-        '当前账号或机位的$topic授权无法使用',
+        '当前账号或拍摄点的$topic授权无法使用',
         response.statusCode == 401 ? 40101 : 40301,
       );
     }

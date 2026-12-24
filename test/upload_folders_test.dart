@@ -68,7 +68,7 @@ void main() {
     return value;
   }
 
-  test('原单机位目录和已暂停的新机位拒绝同目录与父子目录', () async {
+  test('原单个拍摄点目录和已暂停的新拍摄点拒绝同目录与父子目录', () async {
     final old = await Directory(p.join(root.path, 'camera', 'old'))
         .create(recursive: true);
     final child = await Directory(p.join(old.path, 'child')).create();
@@ -91,7 +91,7 @@ void main() {
       if (Platform.isWindows) old.path.toUpperCase(),
     ]) {
       await newStation.changeFolder((path: path, bookmark: null));
-      expect(newStation.message, contains('机位 11'));
+      expect(newStation.message, contains('拍摄点 11'));
       expect(newStation.hasFolder, isFalse);
     }
     await newStation.changeFolder((path: other.path, bookmark: null));
@@ -99,7 +99,7 @@ void main() {
     expect(newStation.enabled, isFalse);
     expect(newStation.message, isNull);
     await oldStation.changeFolder((path: other.path, bookmark: null));
-    expect(oldStation.message, contains('机位 12'));
+    expect(oldStation.message, contains('拍摄点 12'));
     expect(oldStation.folder, old.path);
   });
 
@@ -139,7 +139,7 @@ void main() {
     expect(owner.message, isNull);
     final newcomer = await station(second);
     await newcomer.changeFolder((path: alias, bookmark: null));
-    expect(newcomer.message, contains('机位 11'));
+    expect(newcomer.message, contains('拍摄点 11'));
     expect(newcomer.hasFolder, isFalse);
   });
 
@@ -154,7 +154,7 @@ void main() {
     expect([a, b].where((value) => value.hasFolder), hasLength(1));
     final selected = [a, b].singleWhere((value) => value.hasFolder);
     final blocked = [a, b].singleWhere((value) => !value.hasFolder);
-    expect(blocked.message, contains('机位 ${selected.profile.stationId}'));
+    expect(blocked.message, contains('拍摄点 ${selected.profile.stationId}'));
     await selected.setEnabled(true);
     expect(selected.running, isTrue);
     await selected.suspend();
@@ -165,7 +165,7 @@ void main() {
     await restarted.suspend();
     await store.removeCos(selected.profile);
     await blocked.changeFolder(selection);
-    expect(blocked.message, contains('机位 ${selected.profile.stationId}'));
+    expect(blocked.message, contains('拍摄点 ${selected.profile.stationId}'));
   });
 
   test('收图目录离线时报告不可用，目录恢复后继续同一队列', () async {
@@ -292,7 +292,7 @@ void main() {
     expect((await store.loadWatch(first))?['folderBookmark'], 'local:original');
   });
 
-  test('重选授权失效的原目录后恢复已启用机位', () async {
+  test('重选授权失效的原目录后恢复已启用拍摄点', () async {
     final photos = await Directory(p.join(root.path, 'camera')).create();
     await store.saveCos(first);
     await store.saveWatch(first, {
@@ -570,7 +570,7 @@ void main() {
     return a;
   }
 
-  test('旧机位链接失效时不能绕过原目录的待传队列', () async {
+  test('旧拍摄点链接失效时不能绕过原目录的待传队列', () async {
     final a = await seedPending();
     final alias = await createAlias(a);
     await store.saveWatch(first, {'legacyFolder': alias, 'recursive': true});
@@ -583,7 +583,7 @@ void main() {
     expect((await store.loadWatch(first))?['legacyFolder'], alias);
   });
 
-  test('旧机位成功监听后保存实际路径，链接失效但队列已清空时可换目录', () async {
+  test('旧拍摄点成功监听后保存实际路径，链接失效但队列已清空时可换目录', () async {
     final a = await Directory(p.join(root.path, 'camera')).create();
     final alias = await createAlias(a);
     await store.saveCos(first);

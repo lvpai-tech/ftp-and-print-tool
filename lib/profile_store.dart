@@ -70,7 +70,7 @@ class ProfileStore {
     final key = '$_stationPrefix${uploadKey(profile)}';
     final saved = await _read(key);
     if (saved != null && saved['token'] != profile.token) {
-      throw StateError('机位连接已更新，请刷新后再移除');
+      throw StateError('拍摄点连接已更新，请刷新后再移除');
     }
     final legacy = await _read(_cosKey);
     if (legacy?['api'] == profile.api.origin &&

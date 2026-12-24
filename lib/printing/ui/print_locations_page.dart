@@ -62,9 +62,9 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
         widget.session?.account != null && widget.session?.scenic != null;
     final autoPrint = bridge.state['autoPrint'] == true;
     final lockMessage = bridge.printing
-        ? '当前正在打印，完成后可切换打印点。'
+        ? '当前正在打印，完成后可切换取片点。'
         : autoPrint
-        ? '请在当前打印点关闭自动打印后再切换。'
+        ? '请在当前取片点关闭自动打印后再切换。'
         : '正在处理打印操作，请稍候。';
 
     return ListView(
@@ -84,7 +84,7 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '打印点',
+                            '取片点',
                             style: WorkText.page.copyWith(
                               color: WorkstationStyle.ink,
                             ),
@@ -92,7 +92,7 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
                           if (!assigned && profiles.isNotEmpty) ...[
                             const SizedBox(height: 4),
                             Text(
-                              '本机已开通 ${profiles.length} 个打印点',
+                              '本机已开通 ${profiles.length} 个取片点',
                               style: WorkText.body.copyWith(
                                 color: WorkstationStyle.muted,
                               ),
@@ -187,12 +187,12 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
         ),
         const SizedBox(height: 12),
         Text(
-          '还没有打印点',
+          '还没有取片点',
           style: WorkText.card.copyWith(color: WorkstationStyle.ink),
         ),
         const SizedBox(height: 8),
         Text(
-          bridge.canSend ? '请联系商户管理员分配打印点。' : '请先恢复打印服务。',
+          bridge.canSend ? '请联系商户管理员分配取片点。' : '请先恢复打印服务。',
           textAlign: TextAlign.center,
           style: const TextStyle(color: WorkstationStyle.muted),
         ),
@@ -225,7 +225,7 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
               header: true,
               flex: _columns,
               cells: [
-                Text('打印点名称'),
+                Text('取片点名称'),
                 Text('状态'),
                 Align(alignment: Alignment.centerRight, child: Text('操作')),
               ],

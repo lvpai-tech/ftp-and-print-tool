@@ -344,7 +344,7 @@ void main() {
     bridge.dispose();
   });
 
-  testWidgets('上传存储检查失败时首页提示，重试通过后开放机位列表', (tester) async {
+  testWidgets('上传存储检查失败时首页提示，重试通过后开放拍摄点列表', (tester) async {
     var accessible = false;
     final bridge = WorkstationBridge();
     final session = WorkstationSession(
@@ -360,11 +360,11 @@ void main() {
 
     await open(tester, 'open-upload');
     expect(find.text('钥匙串需要解锁'), findsOneWidget);
-    expect(find.text('申请机位'), findsNothing);
+    expect(find.text('申请拍摄点'), findsNothing);
     accessible = true;
-    await tester.tap(find.text('重试读取机位'));
+    await tester.tap(find.text('重试读取拍摄点'));
     await tester.pumpAndSettle();
-    expect(find.text('刷新机位'), findsOneWidget);
+    expect(find.text('刷新拍摄点'), findsOneWidget);
   });
 
   testWidgets('桌面最小窗口的更多菜单提供检查更新入口', (tester) async {
@@ -538,18 +538,18 @@ void main() {
     expect(account.savedScenic, next.id);
     expect(bridge.shutdownCount, 1);
     expect(bridge.scenicStarts, [first.id, next.id]);
-    expect(find.text('上传机位'), findsOneWidget);
+    expect(find.text('拍摄点'), findsOneWidget);
     expect(tester.state(find.byType(TransferPage)), isNot(same(transfer)));
     expect(session.updateUploads, isNotNull);
 
     await tester.tap(find.byTooltip('返回工作台'));
     await tester.pumpAndSettle();
     await open(tester, 'open-print');
-    expect(find.text('打印点'), findsOneWidget);
-    expect(find.text('暂未分配打印点'), findsOneWidget);
-    expect(find.text('刷新打印点'), findsOneWidget);
-    expect(find.text('本机已开通 0 个打印点'), findsNothing);
-    expect(find.text('还没有打印点'), findsNothing);
+    expect(find.text('取片点'), findsOneWidget);
+    expect(find.text('暂未分配取片点'), findsOneWidget);
+    expect(find.text('刷新取片点'), findsOneWidget);
+    expect(find.text('本机已开通 0 个取片点'), findsNothing);
+    expect(find.text('还没有取片点'), findsNothing);
     await tester.tap(switchScenic);
     await tester.pumpAndSettle();
     expect(
@@ -564,7 +564,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(session.scenic, first);
     expect(bridge.scenicStarts, [first.id, next.id, first.id]);
-    expect(find.text('打印点'), findsOneWidget);
+    expect(find.text('取片点'), findsOneWidget);
     tester.view.physicalSize = const Size(1280, 800);
     await tester.pumpAndSettle();
     await tester.tap(switchScenic);
@@ -579,12 +579,12 @@ void main() {
     await open(tester, 'print-location-default');
     expect(switchScenic, findsNothing);
     expect(find.byTooltip('检查更新'), findsNothing);
-    await tester.tap(find.byTooltip('返回打印点列表'));
+    await tester.tap(find.byTooltip('返回取片点列表'));
     await tester.pumpAndSettle();
     expect(switchScenic, findsOneWidget);
   });
 
-  testWidgets('上传机位详情隐藏顶栏更新和景区选择，返回列表后恢复', (tester) async {
+  testWidgets('拍摄点详情隐藏顶栏更新和景区选择，返回列表后恢复', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1280, 800);
     addTearDown(tester.view.reset);
@@ -633,11 +633,11 @@ void main() {
     expect(scenicSelector, findsOneWidget);
     expect(update, findsOneWidget);
     await open(tester, '317');
-    expect(find.text('返回机位列表'), findsOneWidget);
+    expect(find.text('返回拍摄点列表'), findsOneWidget);
     expect(find.byTooltip('返回工作台'), findsOneWidget);
     expect(scenicSelector, findsNothing);
     expect(update, findsNothing);
-    await tester.tap(find.text('返回机位列表'));
+    await tester.tap(find.text('返回拍摄点列表'));
     await tester.pumpAndSettle();
     expect(scenicSelector, findsOneWidget);
     expect(update, findsOneWidget);
@@ -645,7 +645,7 @@ void main() {
     await tester.tap(find.byTooltip('返回工作台'));
     await tester.pumpAndSettle();
     await open(tester, 'open-upload');
-    expect(find.text('返回机位列表'), findsNothing);
+    expect(find.text('返回拍摄点列表'), findsNothing);
     expect(scenicSelector, findsOneWidget);
     expect(update, findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -677,7 +677,7 @@ void main() {
         find.image(const AssetImage('assets/icons/home-print-static.webp')),
         findsOneWidget,
       );
-      expect(tester.widget<Text>(keyed('status-upload')).data, '机位待配置');
+      expect(tester.widget<Text>(keyed('status-upload')).data, '拍摄点待配置');
       expect(tester.widget<Text>(keyed('status-print')).data, '自动打印已关闭');
       final upload = keyed('open-upload');
       final print = keyed('open-print');
@@ -695,19 +695,19 @@ void main() {
       }
       await open(tester, 'open-upload');
       expect(find.byType(TransferPage), findsOneWidget);
-      expect(find.text('刷新机位'), findsOneWidget);
+      expect(find.text('刷新拍摄点'), findsOneWidget);
       expect(version, findsNothing);
       final transferState = tester.state(find.byType(TransferPage));
       await tester.tap(find.byTooltip('返回工作台'));
       await tester.pumpAndSettle();
       await open(tester, 'open-print');
-      expect(find.text('打印点'), findsOneWidget);
-      expect(find.text('打印点名称'), width >= 820 ? findsOneWidget : findsNothing);
+      expect(find.text('取片点'), findsOneWidget);
+      expect(find.text('取片点名称'), width >= 820 ? findsOneWidget : findsNothing);
       expect(find.text('#9007199254740993'), findsNothing);
       await open(tester, 'print-location-default');
       expect(find.text('#9007199254740993'), findsOneWidget);
       expect(version, findsNothing);
-      await tester.tap(find.byTooltip('返回打印点列表'));
+      await tester.tap(find.byTooltip('返回取片点列表'));
       await tester.pumpAndSettle();
       await open(tester, 'print-settings-button');
       expect(find.text('景区档案'), findsNothing);
@@ -1059,7 +1059,7 @@ void main() {
       of: inDialog(find.byType(DropdownField<String>)),
       matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
     );
-    final location = inDialog(find.widgetWithText(TextFormField, '打印机位置备注'));
+    final location = inDialog(find.widgetWithText(TextFormField, '打印拍摄点置备注'));
     final save = inDialog(find.widgetWithText(FilledButton, '添加此打印机'));
     final cancel = inDialog(find.widgetWithText(OutlinedButton, '取消'));
     final alternate = find
@@ -1110,7 +1110,7 @@ void main() {
     await tap(alternate);
     expect(tester.widget<TextFormField>(location).controller!.text, isEmpty);
     await tap(save);
-    expect(inDialog(find.text('请输入打印机位置备注')), findsOneWidget);
+    expect(inDialog(find.text('请输入打印拍摄点置备注')), findsOneWidget);
     expect(bridge.calls, isNot(contains('saveConfig')));
     await tester.enterText(location, '右侧出纸口');
 
@@ -1216,7 +1216,7 @@ void main() {
     await tester.pumpAndSettle();
     await open(tester, 'open-print');
     await open(tester, 'print-settings-button');
-    final location = find.widgetWithText(InputDecorator, '打印机位置备注');
+    final location = find.widgetWithText(InputDecorator, '打印拍摄点置备注');
     await tester.ensureVisible(location);
     await tester.pumpAndSettle();
     await tester.tap(location);
@@ -1346,7 +1346,7 @@ void main() {
     await tester.pumpWidget(PhotoFtpApp(session: session));
     await tester.pumpAndSettle();
     await open(tester, 'open-upload');
-    expect(find.text('刷新机位'), findsOneWidget);
+    expect(find.text('刷新拍摄点'), findsOneWidget);
 
     session.setTransferActive(true);
     session.setTransferUploading(true);
@@ -1359,10 +1359,10 @@ void main() {
     await tester.ensureVisible(keyed('open-print'));
     await tester.tap(keyed('open-print'));
     await tester.pump();
-    expect(find.text('当前正在打印，完成后可切换打印点。'), findsOneWidget);
+    expect(find.text('当前正在打印，完成后可切换取片点。'), findsOneWidget);
     await open(tester, 'print-location-default');
     expect(find.text('#9007199254740993'), findsOneWidget);
-    await tester.tap(find.byTooltip('返回打印点列表'));
+    await tester.tap(find.byTooltip('返回取片点列表'));
     await tester.pump();
     await tester.tap(find.byTooltip('返回工作台'));
     await tester.pump();
@@ -1689,7 +1689,7 @@ void main() {
     expect(uninstall, findsNothing);
   }, skip: !Platform.isWindows);
 
-  testWidgets('打印不可用时，上传仍能查看机位分配', (tester) async {
+  testWidgets('打印不可用时，上传仍能查看拍摄点分配', (tester) async {
     final bridge = ControlledBridge()
       ..connected = false
       ..error = '隔离测试内核故障';
@@ -1697,7 +1697,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<Text>(keyed('status-print')).data, '暂不可用');
     await open(tester, 'open-upload');
-    expect(find.text('手动绑定机位'), findsNothing);
-    expect(find.text('刷新机位'), findsOneWidget);
+    expect(find.text('手动关联拍摄点'), findsNothing);
+    expect(find.text('刷新拍摄点'), findsOneWidget);
   });
 }

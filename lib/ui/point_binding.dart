@@ -8,7 +8,7 @@ import 'workstation_form_dialog.dart';
 
 String _field(dynamic value) {
   if (value is String && value.trim().isNotEmpty) return value.trim();
-  throw StateError('打印点信息不完整');
+  throw StateError('取片点信息不完整');
 }
 
 String _label(String id, String location) =>
@@ -77,7 +77,7 @@ class _UploadPointState extends State<UploadPoint> {
     future: _binding,
     builder: (context, snapshot) {
       if (snapshot.connectionState != ConnectionState.done) {
-        return const Text('正在获取打印点…');
+        return const Text('正在获取取片点…');
       }
       if (snapshot.hasError) return _error(snapshot.error!, _reload);
       final b = snapshot.requireData;
@@ -90,7 +90,7 @@ class _UploadPointState extends State<UploadPoint> {
           size: 17,
           color: WorkstationStyle.muted,
         ),
-        Text('绑定打印点　$current', style: WorkText.body),
+        Text('默认取片点　$current', style: WorkText.body),
         _refresh(_reload),
       ]);
     },
@@ -122,7 +122,7 @@ Future<PrintPointBinding> loadPrintPoint(
   );
 }
 
-/// 档案凭据决定本机打印点，切换查看其他队列时不跟随筛选变化。
+/// 档案凭据决定本机取片点，切换查看其他队列时不跟随筛选变化。
 class BoundStations extends StatefulWidget {
   const BoundStations({
     super.key,
@@ -184,18 +184,18 @@ class _BoundStationsState extends State<BoundStations> {
     showDialog<void>(
       context: context,
       builder: (context) => WorkstationFormDialog(
-        title: '绑定机位（${point.stations.length}）',
+        title: '关联拍摄点（${point.stations.length}）',
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: 12,
           children: [
             Text(point.title, style: WorkText.card),
-            if (point.stations.isEmpty) const Text('暂未绑定上传机位'),
+            if (point.stations.isEmpty) const Text('暂无关联拍摄点'),
             for (final station in point.stations)
               Text('${station.code}　${station.name}'),
             const Text(
-              '临时指派和代打不会改变默认绑定。',
+              '更换订单的取片点或代打，不会改变拍摄点的默认取片点。',
               style: TextStyle(color: WorkstationStyle.muted),
             ),
           ],
@@ -218,7 +218,7 @@ class _BoundStationsState extends State<BoundStations> {
       if (snapshot.connectionState != ConnectionState.done &&
           !snapshot.hasData) {
         if (widget.compact) return const Text('加载中…');
-        return _identity(widget.fallbackTitle ?? '正在获取绑定机位…', null);
+        return _identity(widget.fallbackTitle ?? '正在获取关联拍摄点…', null);
       }
       if (snapshot.hasError) {
         if (widget.compact) {
@@ -229,7 +229,7 @@ class _BoundStationsState extends State<BoundStations> {
         }
         if (widget.queue) return _error(snapshot.error!, _reload);
         return _identity(
-          widget.fallbackTitle ?? '打印点信息不可用',
+          widget.fallbackTitle ?? '取片点信息不可用',
           _error(snapshot.error!, _reload),
         );
       }
@@ -250,7 +250,7 @@ class _BoundStationsState extends State<BoundStations> {
           mainAxisSize: MainAxisSize.min,
           spacing: 4,
           children: [
-            Text('绑定机位（${stations.length}）'),
+            Text('关联拍摄点（${stations.length}）'),
             const WorkGlyph(WorkIcon.chevR, size: 14),
           ],
         ),
@@ -265,7 +265,7 @@ class _BoundStationsState extends State<BoundStations> {
             size: 20,
             color: WorkstationStyle.accent,
           ),
-          Text('本机打印点　${point.title}', style: WorkText.card),
+          Text('本机取片点　${point.title}', style: WorkText.card),
           const SizedBox(
             height: 16,
             child: VerticalDivider(width: 1, color: WorkstationStyle.line),

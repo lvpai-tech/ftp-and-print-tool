@@ -60,7 +60,7 @@ class AndroidFolderWatch {
           continue;
         }
         if ((await _FolderSettings.read(entry)).tree == tree) {
-          throw StateError('此收图文件夹已绑定其他机位，请另选文件夹');
+          throw StateError('此收图文件夹已绑定其他拍摄点，请另选文件夹');
         }
       }
       final folder = await _list(tree);

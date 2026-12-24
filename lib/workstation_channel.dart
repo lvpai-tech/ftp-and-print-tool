@@ -173,7 +173,7 @@ class WorkstationChannel {
     final renewed = (data['renewed'] as List).cast<String>().toSet();
     if (data['changed'] == false) {
       if (sentVersion == null || data['version'] != sentVersion) {
-        throw const FormatException('机位分配版本不一致');
+        throw const FormatException('拍摄点分配版本不一致');
       }
       return (renewed: renewed, items: null);
     }
