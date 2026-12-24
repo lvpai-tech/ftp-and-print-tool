@@ -527,6 +527,22 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('取片卡 457720'), findsOneWidget);
       expect(find.text('取片卡 004577'), findsNothing);
+      await tester.enterText(search, '999999');
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('重置筛选'));
+      await tester.tap(find.text('重置筛选'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(search).controller!.text, isEmpty);
+      expect(find.text('未归批'), findsOneWidget);
+      expect(find.text('全部状态'), findsOneWidget);
+      expect(find.text('重置筛选'), findsNothing);
+      expect(ranges, hasLength(2));
+      await tester.dragUntilVisible(
+        find.text('取片卡 004577'),
+        find.byType(CustomScrollView).last,
+        const Offset(0, -240),
+      );
+      expect(find.text('取片卡 004577'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 

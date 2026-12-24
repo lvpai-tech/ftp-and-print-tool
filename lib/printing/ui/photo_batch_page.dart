@@ -1245,23 +1245,48 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
           : _directory == 'all'
           ? '当天暂无收图'
           : '当天没有符合所选状态的批次';
-      if (widget.inline && !_loading) {
+      if (!_loading) {
+        final filtered = _directory != 'all' || _cardTailQuery.isNotEmpty;
+        final hint = _station == null
+            ? '请联系管理员配置拍摄点'
+            : _cardTailQuery.isNotEmpty
+            ? '请核对取片码尾号，或更换日期和状态'
+            : filtered
+            ? '试试更换日期或查看全部状态'
+            : '试试更换日期，或稍后刷新批次';
         return _timelineMessage(
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 24),
+            padding: const EdgeInsets.all(24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              spacing: 10,
               children: [
-                Transform.rotate(
-                  angle: -.12,
-                  child: const WorkGlyph(
-                    WorkIcon.image,
-                    size: 64,
-                    color: Color(0xffa7aeb8),
-                  ),
+                Image.asset(
+                  'assets/icons/photo-empty.png',
+                  height: widget.inline ? 80 : 104,
+                  excludeFromSemantics: true,
                 ),
+                const SizedBox(height: 12),
                 Text(label, textAlign: TextAlign.center, style: WorkText.card),
+                const SizedBox(height: 8),
+                Text(
+                  hint,
+                  textAlign: TextAlign.center,
+                  style: WorkText.body.copyWith(color: WorkstationStyle.muted),
+                ),
+                if (_station != null && filtered && !_selecting)
+                  TextButton.icon(
+                    icon: const WorkGlyph(WorkIcon.refresh, size: 16),
+                    label: const Text('重置筛选'),
+                    onPressed: _working || _draggingPhotoId != null
+                        ? null
+                        : () {
+                            _cardTailController.clear();
+                            setState(() {
+                              _cardTailQuery = '';
+                              _directory = 'all';
+                            });
+                          },
+                  ),
               ],
             ),
           ),
@@ -1271,7 +1296,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         Padding(
           padding: const EdgeInsets.all(20),
           child: _BatchMessage(
-            icon: _loading ? Icons.schedule : Icons.photo_library_outlined,
+            icon: Icons.schedule,
             color: WorkstationStyle.muted,
             background: WorkstationStyle.bg,
             child: Text(label, textAlign: TextAlign.center),
