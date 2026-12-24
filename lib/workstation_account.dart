@@ -46,6 +46,7 @@ class AssignedResource {
   AssignedResource(this.site, Map row)
     : id = row['id'] as String,
       grant = row['grantId'] as String,
+      photographer = row['photographer'] as String?,
       name = row['name'] as String,
       kind = row['kind'] as String,
       code = row['code'] as String,
@@ -54,6 +55,8 @@ class AssignedResource {
   final String site, id, grant, kind, name, code;
   final bool occupied;
   final String? printPointId;
+  final String? photographer;
+  bool get unassigned => kind == 'UPLOAD' && grant == '0';
   String get title =>
       kind == 'PRINT' ? 'D${id.padLeft(2, '0')} · $name' : '$code · $name';
 }

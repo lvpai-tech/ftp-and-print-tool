@@ -404,6 +404,24 @@ void main() {
     expect(account.actions, isEmpty);
   });
 
+  testWidgets('管理员看见摄影师和未分配拍摄点，仅已分配的可以进入', (tester) async {
+    final bridge = PrintBridge();
+    final account = _StationDetailsAccount(gateway)..admin = true;
+    final session = WorkstationSession(bridge, account: account)
+      ..scenic = _StationDetailsAccount.scenic;
+    addTearDown(session.dispose);
+    addTearDown(bridge.dispose);
+    await showUpload(tester, session: session);
+    expect(find.text('摄影师 · 张三'), findsOneWidget);
+    expect(find.text('请先分配摄影师'), findsOneWidget);
+    await tester.tap(find.text('A09 · 出口'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(account.actions, isEmpty);
+    await tester.tap(find.text('A08 · 原拍摄点'));
+    await tester.pumpAndSettle();
+    expect(account.actions.containsKey('OPEN'), isTrue);
+  });
+
   testWidgets('仅显示已分配的拍摄点，连接和释放使用同一份临时凭据', (tester) async {
     final bridge = PrintBridge();
     final account = _StationDetailsAccount(gateway);
@@ -651,16 +669,27 @@ class _StationDetailsAccount extends WorkstationAccount {
   ) async => details;
 
   final actions = <String, String>{};
+  bool admin = false;
   bool hasAssignment = true;
   bool occupied = false;
   String? holder;
   bool offline = false;
   @override
   Future<List<AssignedResource>> assigned(String site, String kind) async => [
+    if (admin)
+      AssignedResource(site, {
+        'id': '318',
+        'grantId': '0',
+        'name': '出口',
+        'code': 'A09',
+        'kind': kind,
+        'occupied': false,
+      }),
     if (hasAssignment)
       AssignedResource(site, {
         'id': '317',
         'grantId': '1',
+        if (admin) 'photographer': '张三',
         'name': '原拍摄点',
         'code': 'A08',
         'kind': kind,

@@ -257,7 +257,9 @@ class _TransferPageState extends State<TransferPage>
             session.scenic?.id == site;
         for (final r in _choices) {
           if (!current()) return;
-          if (r.site != site || _leases.containsKey(r.id)) continue;
+          if (r.unassigned || r.site != site || _leases.containsKey(r.id)) {
+            continue;
+          }
           final proof = await account.restoreUploadProof(r);
           if (!current()) return;
           if (proof != null) _rememberLease(r, proof);
@@ -700,6 +702,7 @@ class _TransferPageState extends State<TransferPage>
           a.id != b.id ||
           a.name != b.name ||
           a.code != b.code ||
+          a.photographer != b.photographer ||
           a.occupied != b.occupied ||
           a.printPointId != b.printPointId) {
         return false;
@@ -840,6 +843,10 @@ class _TransferPageState extends State<TransferPage>
         for (final r in _choices)
           if (r.site == scenicId && !_leases.containsKey(r.id)) r,
     ];
+    final byId = {
+      for (final r in _choices)
+        if (r.site == scenicId) r.id: r,
+    };
     final rows = [
       for (final station in stations)
         (
@@ -860,7 +867,7 @@ class _TransferPageState extends State<TransferPage>
             title: r.title,
             station: null,
             occupied: r.occupied,
-            onTap: _openingStation == null && !_refreshing
+            onTap: !r.unassigned && _openingStation == null && !_refreshing
                 ? () {
                     unawaited(_connect(r));
                   }
@@ -900,6 +907,13 @@ class _TransferPageState extends State<TransferPage>
     );
     Widget badge(String id, StationUpload? station, bool occupied) {
       if (station == null) {
+        if (byId[id]?.unassigned == true) {
+          return StatusTag(
+            label: '未分配',
+            color: WorkstationStyle.muted,
+            soft: WorkstationStyle.bg,
+          );
+        }
         final opening = _openingStation == id;
         return StatusTag(
           label: opening
@@ -999,14 +1013,17 @@ class _TransferPageState extends State<TransferPage>
             Card(
               child: ListTile(
                 title: Text(r.title),
-                subtitle: _openingStation == r.id
+                subtitle: r.unassigned
+                    ? const Text('请先分配摄影师')
+                    : _openingStation == r.id
                     ? const Text('正在进入…')
                     : r.occupied
                     ? const Text('占用中，点击重试')
                     : null,
                 trailing: const WorkGlyph(WorkIcon.chevR),
-                enabled: _openingStation == null && !_refreshing,
-                onTap: () => _connect(r),
+                enabled:
+                    !r.unassigned && _openingStation == null && !_refreshing,
+                onTap: r.unassigned ? null : () => _connect(r),
               ),
             ),
         if (scenicId != null &&
@@ -1072,10 +1089,14 @@ class _TransferPageState extends State<TransferPage>
                               children: [
                                 const SizedBox(height: 4),
                                 badge(id, station, occupied),
+                                if (byId[id]?.photographer case final name?)
+                                  Text('摄影师 · $name'),
                                 const SizedBox(height: 4),
                                 if (station == null)
                                   Text(
-                                    occupied && _openingStation != id
+                                    byId[id]?.unassigned == true
+                                        ? '请先分配摄影师'
+                                        : occupied && _openingStation != id
                                         ? '点击重试'
                                         : '待传 — · 异常 — · 最近入库 —',
                                   )
@@ -1102,7 +1123,9 @@ class _TransferPageState extends State<TransferPage>
                                   ),
                               ],
                             ),
-                            trailing: station == null
+                            trailing: byId[id]?.unassigned == true
+                                ? null
+                                : station == null
                                 ? const WorkGlyph(WorkIcon.chevR)
                                 : _uploadsOnly
                                 ? actions(station)
@@ -1180,6 +1203,9 @@ class _TransferPageState extends State<TransferPage>
                                       spacing: 3,
                                       children: [
                                         Text(title, style: WorkText.card),
+                                        if (byId[id]?.photographer
+                                            case final name?)
+                                          Text('摄影师 · $name'),
                                         if (station != null &&
                                             _operating.contains(station))
                                           const Text('正在处理…')
@@ -1218,6 +1244,11 @@ class _TransferPageState extends State<TransferPage>
                               }),
                               if (station != null)
                                 actions(station)
+                              else if (byId[id]?.unassigned == true)
+                                const Align(
+                                  alignment: Alignment.centerRight,
+                                  child: Text('请先分配摄影师'),
+                                )
                               else
                                 Row(
                                   mainAxisAlignment: MainAxisAlignment.end,
