@@ -1,0 +1,20 @@
+<!doctype html>
+<!-- 下载页原型 ?variant=A/B/C 比较产品展示、设备选择和版本列表。仅本地预览。 -->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>帧集快拍 · 下载中心原型</title>
+<link rel="stylesheet" href="download.prototype.css">
+<header><div><img src="../assets/branding/zhenji-brand.png" alt="">帧集快拍<span>下载中心</span>
+<button onclick="guide.showModal()">安装指南 ↗</button></div></header>
+<main></main>
+<dialog id="guide" aria-labelledby="guideTitle">
+<button onclick="guide.close()" aria-label="关闭">×</button>
+<h2 id="guideTitle">安装指南</h2>
+<h3>Windows x64</h3>在电脑上下载 EXE 文件，打开后按安装程序提示完成安装。
+<h3>macOS</h3>在苹果菜单的「关于本机」里查看芯片。M 系列请选择 Apple 芯片版，打开 DMG 后将应用拖入「应用程序」。Intel 版暂未发布。
+<h3>用手机打开了网页？</h3>在电脑版卡片中复制安装包链接，发送到电脑后在浏览器打开。手机无法运行 EXE 或 DMG。
+</dialog>
+<nav aria-label="原型切换"><button aria-label="上一方案" onclick="cycle(-1)">←</button><span></span><button aria-label="下一方案" onclick="cycle(1)">→</button></nav>
+<script src="download.prototype.js"></script>
+</html>
