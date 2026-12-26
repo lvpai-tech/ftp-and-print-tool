@@ -554,6 +554,7 @@ void main() {
       final writes = <Map<String, dynamic>>[];
       final moved = <Map<String, dynamic>>[];
       final regrouped = <List>[];
+      final regroupActions = <String>[];
       final removals = <Map<String, dynamic>>[];
       final groupRemovals = <Map<String, dynamic>>[];
       final batches = <Map<String, dynamic>>[
@@ -672,8 +673,14 @@ void main() {
             'regroupPhotoBatches' => () {
               final groups = (args.last as Map)['groups'] as List;
               regrouped.add(groups);
+              final body = args.last as Map;
+              regroupActions.add(body['action'] as String);
+              if (body['action'] == 'UNDO') {
+                expect(body['undoId'], '1234567890abcdef1234567890abcdef');
+              }
               return <String, dynamic>{
                 'photoCount': groups.expand((g) => g as List).length,
+                'changeId': '1234567890abcdef1234567890abcdef',
                 'groupCount': groups.length,
               };
             }(),
@@ -832,6 +839,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('切分结果预览'), findsNothing);
       expect(regrouped.single, hasLength(2));
+      expect(regroupActions, ['SPLIT']);
+      await tester.pump(const Duration(minutes: 10));
       await tester.tap(find.text('撤销切分'));
       await tester.pumpAndSettle();
       expect(regrouped.last.single.first['revision'], 1);
@@ -841,6 +850,11 @@ void main() {
       await tester.tap(find.text('撤销合并'));
       await tester.pumpAndSettle();
       expect(regrouped.last, hasLength(2));
+      expect(regroupActions, ['SPLIT', 'UNDO', 'MERGE', 'UNDO']);
+      await tester.tap(interval);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(minutes: 30));
+      expect(find.text('撤销切分'), findsNothing);
       await tester.longPress(interval);
       await tester.pumpAndSettle();
       expect(find.text('切分结果预览'), findsOneWidget);

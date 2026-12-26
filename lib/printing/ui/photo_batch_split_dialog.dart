@@ -13,6 +13,7 @@ class PhotoBatchSplitDialog extends StatelessWidget {
     required this.parts,
     required this.cardTail,
     required this.managementOnly,
+    this.manual = false,
     required this.thumbnail,
   });
 
@@ -22,6 +23,7 @@ class PhotoBatchSplitDialog extends StatelessWidget {
   final List<Json> parts;
   final String? cardTail;
   final bool managementOnly;
+  final bool manual;
   final Widget Function(Json) thumbnail;
 
   @override
@@ -150,7 +152,7 @@ class PhotoBatchSplitDialog extends StatelessWidget {
               );
             },
           ),
-          if (managementOnly)
+          if (manual || managementOnly)
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               spacing: 8,
@@ -162,7 +164,9 @@ class PhotoBatchSplitDialog extends StatelessWidget {
                 ),
                 Expanded(
                   child: Text(
-                    '切分将保存到照片管理。照片的取片卡和游客权益会保留。',
+                    manual
+                        ? '保存将更改人工设置的取片码，没有有效结束照的游客照将解除原归属。'
+                        : '切分将保存到照片管理。照片的取片卡和游客权益会保留。',
                     style: type.bodySmall?.copyWith(
                       color: colors.onSurfaceVariant,
                     ),
@@ -259,15 +263,22 @@ class _SplitGroup extends StatelessWidget {
         .length;
     final count = visitors.length - detected;
     final hasEnding = photos.any((photo) => photo['ending'] == true);
-    final status = switch (part['directory']) {
-      'aggregated' => '已归集',
-      'pending_claim' => '待认领',
-      'suspicious' => '可疑组',
-      'incoming' => '未归集',
-      _ => throw StateError('切分预览状态无效。'),
+    final status = switch (part['status']) {
+      'CARD' => '自动归批',
+      'REVIEW' => '待复核',
+      'INVALID_END' => '待识别',
+      'MISSING_END' => '未归批',
+      _ => switch (part['directory']) {
+        'aggregated' => '已归集',
+        'pending_claim' => '待认领',
+        'suspicious' => '可疑组',
+        'incoming' => '未归集',
+        _ => throw StateError('切分预览状态无效。'),
+      },
     };
+    final tail = part.containsKey('status') ? part['cardTail'] : cardTail;
     final assignment = hasEnding
-        ? (cardTail == null ? '有结束照' : '取片卡 $cardTail')
+        ? (tail == null ? '有结束照' : '取片卡 $tail')
         : '无结束照';
     return Container(
       padding: const EdgeInsets.all(12),

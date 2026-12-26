@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:math';
@@ -72,6 +73,8 @@ const _batchStatuses = {
 };
 
 class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
+  Timer? _undoExpiry;
+  ({String action, String id, Json scope, List<List<Json>> groups})? _undo;
   final _selected = <String>{};
   final _requests = <String, String>{};
   final _selectionOverlay = OverlayPortalController();
@@ -139,6 +142,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
 
   @override
   void dispose() {
+    _undoExpiry?.cancel();
     _cardTailController.dispose();
     super.dispose();
   }
@@ -223,6 +227,8 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     String action,
     List<List<Json>> groups, {
     List<List<Json>>? undo,
+    String? undoId,
+    bool manual = false,
   }) async {
     if (!_canWrite || _loading || _working || _selecting) return;
     final scope = _range;
@@ -230,35 +236,72 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     messenger.removeCurrentSnackBar();
     setState(() => _working = true);
     try {
+      if (manual) {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => WorkstationFormDialog(
+            title: '确认$action并重新归批？',
+            content: const Text(
+              '包含人工设置取片码的照片。将按各组有效结束照重新归批，没有有效结束照的游客照将解除原归属。',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text('确认$action'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true || !mounted) return;
+      }
       final result = await widget.call('regroupPhotoBatches', [
         scope,
-        {'groups': groups},
+        {
+          'groups': groups,
+          'action': undoId != null
+              ? 'UNDO'
+              : switch (action) {
+                  '移动' => 'MOVE',
+                  '切分' => 'SPLIT',
+                  '合并' => 'MERGE',
+                  _ => throw StateError('未知分组操作'),
+                },
+          'undoId': ?undoId,
+          if (manual) 'confirmManual': true,
+        },
       ]) as Json;
-      if (result['photoCount'] != groups.expand((g) => g).length ||
+      final id = result['changeId'];
+      if (id is! String ||
+          id.isEmpty ||
+          result['photoCount'] != groups.expand((g) => g).length ||
           result['groupCount'] != groups.length) {
         throw StateError('分组回执不完整，请刷新核对。');
       }
       if (!mounted) return;
       await _load();
       if (!mounted) return;
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(undo == null ? '已撤销$action' : '已$action，取片卡归属未变'),
-          duration: const Duration(seconds: 10),
-          action: undo == null
-              ? null
-              : SnackBarAction(
-                  label: '撤销$action',
-                  onPressed: () {
-                    if (mounted &&
-                        _station == scope['stationId'] &&
-                        _range['from'] == scope['from']) {
-                      _regroup(action, undo);
-                    }
-                  },
-                ),
-        ),
+      _undoExpiry?.cancel();
+      setState(
+        () => _undo = undo == null
+            ? null
+            : (action: action, id: id, scope: scope, groups: undo),
       );
+      if (undo != null) {
+        _undoExpiry = Timer(
+          const Duration(minutes: 30),
+          () => setState(() => _undo = null),
+        );
+      }
+      final message = undo == null
+          ? '已撤销$action'
+          : action == '移动'
+          ? '已移动，取片卡归属未变'
+          : '已$action，已按各组结束照重新判断归属';
+      messenger.showSnackBar(SnackBar(content: Text(message)));
     } catch (error) {
       if (!mounted) return;
       await _load();
@@ -279,6 +322,16 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         for (final part in parts)
           if (part.isNotEmpty) part.map(_version).toList(),
       ],
+      manual:
+          action != '移动' &&
+          parts
+              .expand((part) => part)
+              .any(
+                (p) =>
+                    p['manuallyAssigned'] == true &&
+                    p['assignedCardId'] != null &&
+                    p['ending'] != true,
+              ),
       undo: [
         for (final batch in batches)
           [for (final photo in _photos(batch)) _version(photo, advance: 1)],
@@ -1119,6 +1172,22 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             controls,
+            if (_undo case final undo?
+                when _canWrite &&
+                    !_selecting &&
+                    _station == undo.scope['stationId'] &&
+                    _range['from'] == undo.scope['from'])
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.undo, size: 18),
+                  label: Text('撤销${undo.action}'),
+                  onPressed: _loading || _working
+                      ? null
+                      : () =>
+                            _regroup(undo.action, undo.groups, undoId: undo.id),
+                ),
+              ),
             if (_loading || _submitting)
               const LinearProgressIndicator(minHeight: 2),
           ],
@@ -1485,7 +1554,8 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     final label = switch (status) {
       'MISSING_END' => '缺少结束照',
       'AFTER_END' => '结束照后收图',
-      'INVALID_END' => '结束照未匹配',
+      'INVALID_END' => '待识别',
+      'REVIEW' when cardIds.length > 1 => '待复核',
       'REVIEW' when batch['directory'] == 'suspicious' => '可疑组',
       'REVIEW' when batch['directory'] == 'pending_claim' => '待认领',
       'REVIEW' => '待复核组',
@@ -1964,7 +2034,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         child: Tooltip(
           message:
               (over ? '$label，超过 $threshold 秒阈值' : label) +
-              (enabled ? ' · 点击切分，长按预览' : ''),
+              (enabled ? ' · 点击切分并重新归批，长按预览' : ''),
           child: OutlinedButton(
             key: ValueKey('photo-interval-${before['id']}-${after['id']}'),
             style: OutlinedButton.styleFrom(
@@ -2025,13 +2095,19 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
           parts: parts,
           cardTail: preview['cardTail'] as String?,
           managementOnly: preview['managementOnly'] == true,
+          manual: preview['manual'] == true,
           thumbnail: _thumbnail,
         ),
       );
       if (confirmed != true || !mounted) return;
       final result = await widget.call('savePhotoBatchSplit', [
         _range,
-        {...point, 'snapshot': snapshot, 'thresholdSec': threshold},
+        {
+          ...point,
+          'snapshot': snapshot,
+          'thresholdSec': threshold,
+          if (preview['manual'] == true) 'confirmManual': true,
+        },
       ]) as Json;
       final messages = (result['messages'] as List)
           .whereType<String>()
