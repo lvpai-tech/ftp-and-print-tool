@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+
 import '../auto_upload/journal.dart';
 import '../transfer.dart';
 import '../photo_normalizer.dart';
@@ -106,9 +108,8 @@ class BatchWorkspace extends ChangeNotifier {
 
   Future<void> open() async {
     _journal = QueueJournal(File(p.join(storage.path, 'batches.jsonl')));
-    final events = await _journal!.open();
-    if (events.isNotEmpty) {
-      final last = events.last;
+    late Map<String, dynamic> last;
+    if (await _journal!.openAndReplay((event) => last = event)) {
       if (last['version'] != 1) throw StateError('批次记录版本不支持，禁止覆盖');
       for (final v in last['photos'] as List) {
         final photo = BatchPhoto.fromJson(Map<String, dynamic>.from(v));

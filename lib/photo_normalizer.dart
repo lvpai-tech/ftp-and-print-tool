@@ -162,19 +162,18 @@ Uint8List _stripJpegDigestTrailer(Uint8List bytes, int jpegEnd) {
   if (bytes.length < 4 || bytes[0] != 0xff || bytes[1] != 0xd8) {
     throw StateError('MPO 索引指向的画面不是 JPEG');
   }
-  final output = BytesBuilder(copy: false)..add(bytes.sublist(0, 2));
+  // 普通 JPEG 只校验标记。遇到 MPF 才收集要保留的连续区间。
+  BytesBuilder? output;
+  var keepStart = 0;
   var offset = 2;
-  var mpf = false;
   int? indexStart;
   int? indexEnd;
   var entropy = false;
   while (offset < bytes.length) {
-    final start = offset;
     if (entropy) {
       while (offset < bytes.length && bytes[offset] != 0xff) {
         offset++;
       }
-      output.add(bytes.sublist(start, offset));
       if (offset >= bytes.length) break;
     }
     final markerStart = offset;
@@ -185,12 +184,10 @@ Uint8List _stripJpegDigestTrailer(Uint8List bytes, int jpegEnd) {
     if (offset >= bytes.length) break;
     final marker = bytes[offset++];
     if (entropy && (marker == 0 || (marker >= 0xd0 && marker <= 0xd7))) {
-      output.add(bytes.sublist(markerStart, offset));
       continue;
     }
     entropy = false;
     if (marker == 0xd9) {
-      output.add(bytes.sublist(markerStart, offset));
       if (indexStart != null) {
         final selected = _representativeImage(
           bytes,
@@ -210,7 +207,9 @@ Uint8List _stripJpegDigestTrailer(Uint8List bytes, int jpegEnd) {
           return frame;
         }
       }
-      return (bytes: mpf ? output.takeBytes() : bytes, end: offset);
+      if (output == null) return (bytes: bytes, end: offset);
+      output.add(Uint8List.sublistView(bytes, keepStart, offset));
+      return (bytes: output.takeBytes(), end: offset);
     }
     if (marker == 0xd8 ||
         marker == 0 ||
@@ -229,14 +228,14 @@ Uint8List _stripJpegDigestTrailer(Uint8List bytes, int jpegEnd) {
         bytes[offset + 4] == 70 &&
         bytes[offset + 5] == 0;
     if (isMpf) {
-      mpf = true;
+      output ??= BytesBuilder(copy: false);
+      output.add(Uint8List.sublistView(bytes, keepStart, markerStart));
+      keepStart = offset + length;
       if (inspectIndex) {
         if (indexStart != null) throw StateError('MPO 存在多个主索引');
         indexStart = offset + 6;
         indexEnd = offset + length;
       }
-    } else {
-      output.add(bytes.sublist(markerStart, offset + length));
     }
     offset += length;
     entropy = marker == 0xda;

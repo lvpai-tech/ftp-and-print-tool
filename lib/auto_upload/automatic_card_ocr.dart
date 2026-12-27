@@ -40,11 +40,14 @@ class AutomaticCardOcr {
   scan(
     File photo, {
     bool barcodeAlreadyReported = false,
+    bool barcodeNotFound = false,
     bool scanOcr = true,
     bool? detectedCardPhoto,
   }) async {
     final snapshot = barcodeAlreadyReported ? null : await photo.readAsBytes();
-    if (snapshot == null || await decodeEndingBarcodeBytes(snapshot) != null) {
+    if (snapshot == null ||
+        (!barcodeNotFound &&
+            await decodeEndingBarcodeBytes(snapshot) != null)) {
       return (
         mark: null,
         unavailable: false,

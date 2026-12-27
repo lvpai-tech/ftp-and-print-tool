@@ -8,6 +8,7 @@ import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:image/image.dart' as img;
 
 import '../photo_normalizer.dart';
+import 'card_decoder.dart' show orientCardPhoto;
 import 'printed_card_regions.dart';
 
 const _height = 48;
@@ -19,7 +20,7 @@ img.Image _decode(Uint8List bytes, String? sourcePath) {
     normalizeJpegPrimary(bytes, sourcePath: sourcePath),
   );
   if (photo == null) throw StateError('照片无法解码');
-  return img.bakeOrientation(photo);
+  return orientCardPhoto(photo);
 }
 
 /// Preview and inference both use the EXIF-oriented pixel coordinates.
@@ -60,7 +61,7 @@ List<(Float32List, int)> _printedInputs((Uint8List, bool) request) {
   // The upload queue already prepared this immutable JPEG/PNG snapshot.
   final decoded = img.decodeImage(bytes);
   if (decoded == null) return [];
-  final photo = img.bakeOrientation(decoded);
+  final photo = orientCardPhoto(decoded);
   return [
     if (cardPhoto)
       for (final line in printedTextRegions(photo))
@@ -79,7 +80,7 @@ List<(Float32List, int)> _printedInputs((Uint8List, bool) request) {
 List<(Float32List, int)> _retryInputs(Uint8List bytes) {
   final decoded = img.decodeImage(bytes);
   if (decoded == null) return [];
-  final photo = enhancePrintedText(img.bakeOrientation(decoded));
+  final photo = enhancePrintedText(orientCardPhoto(decoded));
   return [
     for (final line in printedTextRegions(photo, extendPrefix: true))
       _input(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -148,6 +149,10 @@ void main() {
       await File(p.join(fixture.inbox.path, 'tourist.png'))
           .writeAsBytes(await _png());
       await _until(() => fixture.prepared.length == 1, '游客照开始上传');
+      final firstJobs = uploader.jobs;
+      expect(firstJobs.single.barcodeNotFound, isTrue);
+      expect(uploader.jobs, same(firstJobs));
+      expect(firstJobs.clear, throwsUnsupportedError);
       await samples.photo(fixture.inbox, 'ending', secret: 'ABCD12345678');
       await _until(() => fixture.notices.length == 1, '结束照提前上报');
       expect(fixture.prepared.length, 1);
@@ -155,6 +160,88 @@ void main() {
       fixture.ingested.add(fixture.prepared.first);
       await _until(() => fixture.prepared.length == 2, '队首入库后结束照上传');
       expect(fixture.prepared.last, fixture.notices.keys.single);
+      final digest = fixture.lastPrepare!['sha256'] as String;
+      expect(
+        fixture.notices.keys.single,
+        sha256.convert(utf8.encode('cos-content-v1\u0000$digest')).toString(),
+      );
+      await _until(() => fixture.uploadedDigests.length == 2, '结束照上传完成');
+      expect(firstJobs.single.state, 'ingested');
+      expect(uploader.jobs.last, same(firstJobs.single));
+      expect(uploader.jobs.first.id, fixture.prepared.last);
+      expect(uploader.jobs.first.barcodeNotFound, isFalse);
+      expect(fixture.uploadedDigests[fixture.notices.keys.single], digest);
+    });
+  });
+
+  test('等待桌面识别名额时停止监听，恢复后再识别并上传一次', () async {
+    final fixture = await _QueueFixture.open();
+    final slots = _PausedRecognition();
+    final uploader = fixture.uploader(preparationSlots: slots);
+    slots.uploader = uploader;
+    await fixture.run(() async {
+      await uploader.start(fixture.inbox, null, cosProfile: fixture.profile);
+      await File(p.join(fixture.inbox.path, 'photo.png'))
+          .writeAsBytes(await _png());
+      await _until(() => slots.waiting, '等待识别名额');
+      final beforeStop = uploader.jobs;
+      final stopped = uploader.stop();
+      slots.resume.complete();
+      await stopped;
+      expect(beforeStop.single.state, 'pending');
+      expect(beforeStop.single.attempts, 0);
+      expect(beforeStop.single.printedCardScanned, isFalse);
+      expect(fixture.prepared, isEmpty);
+
+      await uploader.start(fixture.inbox, null, cosProfile: fixture.profile);
+      await _until(() => fixture.uploaded.length == 1, '恢复并上传');
+      expect(uploader.jobs, isNot(same(beforeStop)));
+      expect(uploader.jobs.single.printedCardScanned, isTrue);
+      expect(fixture.prepared, [beforeStop.single.id]);
+    });
+  });
+
+  test('预扫后同名照片内容变化，即使长度和修改时间相同也不沿用未命中', () async {
+    final fixture = await _QueueFixture.open();
+    final uploader = FolderUploader(
+      storage: Directory(p.join(fixture.scratch.path, 'state')),
+      stableFor: Duration.zero,
+      scanInterval: const Duration(hours: 1),
+    );
+    addTearDown(() async {
+      await uploader.stop();
+      uploader.dispose();
+    });
+    await fixture.run(() async {
+      await uploader.start(
+        fixture.inbox,
+        null,
+        cosProfile: fixture.profile,
+        watchFileEvents: false,
+      );
+      final image = img.Image(width: 32, height: 24);
+      final file = File(p.join(fixture.inbox.path, 'photo.png'));
+      await file.writeAsBytes(img.encodePng(image, level: 0));
+      final modified = DateTime.utc(2026, 1, 1);
+      await file.setLastModified(modified);
+      final size = await file.length();
+      await uploader.scanNow();
+      await uploader.scanNow();
+      final queue = await uploader.storage.list().single;
+      final log = File(p.join(queue.path, 'queue.jsonl'));
+      await _until(
+        () => log.readAsStringSync().contains('"noticeChecked"'),
+        '完成预扫',
+      );
+      expect(uploader.jobs, isEmpty);
+
+      image.setPixelRgb(0, 0, 255, 255, 255);
+      await file.writeAsBytes(img.encodePng(image, level: 0));
+      await file.setLastModified(modified);
+      expect(await file.length(), size);
+      await uploader.scanNow();
+      expect(uploader.jobs.single.barcodeNotFound, isFalse);
+      await _until(() => fixture.uploaded.isNotEmpty, '新内容正式上传');
     });
   });
 
@@ -682,8 +769,9 @@ void main() {
       expect(fixture.prepared.last, fixture.notices.keys.single);
       expect(station.message, isNotNull);
       fixture.ingested.add(fixture.prepared.last);
-      await _until(() => station.uploader.canFinishMigration, '旧队列全部入库');
-      expect(station.message, isNull);
+      // 任务先变更状态，等入库日志写完并通知工作台后才清除目录提示。
+      await _until(() => station.message == null, '旧队列全部入库并通知工作台');
+      expect(station.uploader.canFinishMigration, isTrue);
       await station.changeFolder(selection);
       expect(station.legacy, isFalse);
       expect(station.folder, newFolder.path);
@@ -1409,6 +1497,22 @@ Future<List<int>> _png([int width = 12]) async {
   }
 }
 
+class _PausedRecognition extends UploadSlots {
+  _PausedRecognition() : super(1);
+  late final FolderUploader uploader;
+  bool waiting = false;
+  final resume = Completer<void>();
+
+  @override
+  Future<T> run<T>(Future<T> Function() operation) => super.run(() async {
+    if (uploader.runtimeCounts.uploading) {
+      waiting = true;
+      await resume.future;
+    }
+    return operation();
+  });
+}
+
 class _QueueFixture {
   final HttpServer server;
   final Directory scratch, inbox;
@@ -1502,9 +1606,11 @@ class _QueueFixture {
 
   FolderUploader uploader({
     Duration stableFor = const Duration(milliseconds: 80),
+    UploadSlots? preparationSlots,
   }) {
     final uploader = FolderUploader(
       storage: Directory(p.join(scratch.path, 'state')),
+      preparationSlots: preparationSlots,
       stableFor: stableFor,
       scanInterval: const Duration(milliseconds: 30),
       retryDelay: const Duration(milliseconds: 300),

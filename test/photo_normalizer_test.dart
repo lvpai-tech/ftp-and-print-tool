@@ -68,6 +68,30 @@ void main() {
     );
     expect(identical(normalizeJpegPrimary(png), png), isTrue);
   });
+  test('JPEG 保留转义和重启标记，旧版 MPO 仅移除 MPF 段和附图', () {
+    const mpf = [255, 226, 0, 6, 77, 80, 70, 0];
+    const comment = [255, 254, 0, 3, 12];
+    const scan = [255, 218, 0, 2, 42, 255, 0, 7, 255, 208, 99, 255, 217];
+    final jpeg = Uint8List.fromList([255, 216, ...comment, ...scan]);
+    expect(normalizeJpegPrimary(jpeg), same(jpeg));
+    final multi = Uint8List.fromList([
+      255,
+      216,
+      ...mpf,
+      ...comment,
+      ...mpf,
+      ...scan,
+      ...jpeg,
+    ]);
+    expect(normalizeJpegPrimary(multi, legacyFirstImage: true), jpeg);
+    expect(() => normalizeJpegPrimary(multi), throwsStateError);
+    expect(
+      () =>
+          normalizeJpegPrimary(Uint8List.sublistView(jpeg, 0, jpeg.length - 1)),
+      throwsStateError,
+    );
+  });
+
   test('普通 JPEG 和 PNG 不生成派生图', () async {
     final jpeg = primary();
     final png = img.encodePng(img.Image(width: 2, height: 2));

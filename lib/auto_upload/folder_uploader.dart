@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -19,6 +20,8 @@ import 'upload_slots.dart';
 class AutoJob {
   final String id, source, relative, signature, digest, snapshot;
   final bool normalized;
+  // 仅复用本次监听期间正常完成的预扫，旧队列或重启后仍按原流程识别。
+  final bool barcodeNotFound;
   final String? captureTime;
   bool printedCardScanned;
   String? printedCardMark;
@@ -38,6 +41,7 @@ class AutoJob {
     required this.digest,
     required this.snapshot,
     this.normalized = false,
+    this.barcodeNotFound = false,
     this.captureTime,
     this.printedCardScanned = false,
     this.printedCardMark,
@@ -159,6 +163,7 @@ Uint8List? _verifiedPhoto((Uint8List, String, String) request) {
 class _Observation {
   final String signature;
   final DateTime since;
+  String? noBarcodeDigest;
   _Observation(this.signature, this.since);
 }
 
@@ -172,6 +177,7 @@ class FolderUploader extends ChangeNotifier {
   final UploadSlots? transferSlots;
   final UploadSlots? preparationSlots;
   final Map<String, AutoJob> _jobs = {};
+  List<AutoJob>? _jobSnapshot;
   final Map<String, AutoJob> _cosJobsByDigest = {};
   final Map<String, String> _seen = {}, _ignored = {};
   final Map<String, _Observation> _observations = {};
@@ -236,7 +242,15 @@ class FolderUploader extends ChangeNotifier {
     return latest;
   }
 
-  List<AutoJob> get jobs => _jobs.values.toList().reversed.toList();
+  // 只固定顺序，任务对象仍反映实时进度。异步上传期间新增的任务留给下一轮。
+  List<AutoJob> get jobs => _jobSnapshot ??= UnmodifiableListView(
+    _jobs.values.toList(growable: false).reversed,
+  );
+
+  void _recordJob(AutoJob job) {
+    _jobs[job.id] = job;
+    _jobSnapshot = null;
+  }
 
   /// 监控只需汇总量，避免反复复制和反转整个历史队列。
   ({int pending, int failed, bool uploading, DateTime? latest})
@@ -607,6 +621,7 @@ class FolderUploader extends ChangeNotifier {
 
   void _resetQueue() {
     _jobs.clear();
+    _jobSnapshot = null;
     _clearBaseline();
     _cosJobsByDigest.clear();
     _observations.clear();
@@ -663,100 +678,96 @@ class FolderUploader extends ChangeNotifier {
     if (noticeIssues[source] == _noticeFailed) noticeIssues.remove(source);
   }
 
-  void _replay(List<Map<String, dynamic>> events) {
-    for (final event in events) {
-      switch (event['type']) {
-        case 'initialized':
-          _initialized =
-              _selectionId == null || event['selectionId'] == _selectionId;
-          _clearBaseline();
-          if (event['ignored'] != null) {
-            _ignored.addAll(Map<String, String>.from(event['ignored'] as Map));
+  void _replay(Map<String, dynamic> event) {
+    switch (event['type']) {
+      case 'initialized':
+        _initialized =
+            _selectionId == null || event['selectionId'] == _selectionId;
+        _clearBaseline();
+        if (event['ignored'] != null) {
+          _ignored.addAll(Map<String, String>.from(event['ignored'] as Map));
+        }
+      case 'removedBaseline':
+        _forgetRemoved((event['paths'] as List).cast<String>());
+      case 'noticeBaseline':
+        _noticeInitialized = true;
+        _noticeBaseline.addAll(Map<String, String>.from(event['files'] as Map));
+      case 'noticePending':
+        final source = event['source'] as String;
+        final signature = event['signature'] as String;
+        _trackNotice(source, signature, event['requestId'] as String?);
+        if (event['contentIdentity'] != true) {
+          _legacyNoticeSignatures[source] = signature;
+        }
+      case 'noticeChecked':
+        final source = event['source'] as String;
+        final signature = event['signature'] as String;
+        _noticePending.remove(source);
+        _noticeChecked[source] = signature;
+        if (event['contentIdentity'] != true) {
+          _legacyNoticeSignatures[source] = signature;
+        }
+        final requestId = event['reportedRequestId'];
+        if (requestId is String) _reportedEndingRequests.add(requestId);
+      case 'ignore':
+        _ignored[event['source'] as String] = event['signature'] as String;
+      case 'arrival':
+        _waiting.addAll(
+          (event['groups'] as List).map(
+            (group) => List<String>.from(group as List),
+          ),
+        );
+        final manual = event['manual'];
+        if (manual is List) _manualSources.addAll(manual.cast<String>());
+      case 'nextSource':
+        _prioritizeSource(
+          event['source'] as String,
+          reviewDuplicates: event['reviewDuplicates'] == true,
+        );
+      case 'resolvedSource':
+        final source = event['source'] as String;
+        _seen[source] = event['signature'] as String;
+        _resolveSource(source);
+      case 'discardSource':
+        if (event['duplicate'] == true) _skippedDuplicates++;
+        _discardSource(
+          event['source'] as String,
+          event['signature'] as String?,
+        );
+      case 'repeatUpload':
+        _repeatUploads[event['source'] as String] = (
+          digest: event['digest'] as String,
+          requestId: event['requestId'] as String,
+        );
+      case 'job':
+        final job = AutoJob.fromJson(event);
+        if (job.state == 'uploading') job.state = 'pending';
+        // Status updates for older jobs cannot consume a later observation
+        // of a different photo written to the same filename.
+        if (!_jobs.containsKey(job.id)) {
+          // 旧日志没有请求号，只关联紧随待上报记录首次入队的同路径、同签名任务。
+          final pending = _noticePending[job.source];
+          if (pending != null &&
+              pending.requestId == null &&
+              pending.signature == job.signature) {
+            _noticePending[job.source] = (
+              signature: job.signature,
+              requestId: job.id,
+            );
           }
-        case 'removedBaseline':
-          _forgetRemoved((event['paths'] as List).cast<String>());
-        case 'noticeBaseline':
-          _noticeInitialized = true;
-          _noticeBaseline.addAll(
-            Map<String, String>.from(event['files'] as Map),
-          );
-        case 'noticePending':
-          final source = event['source'] as String;
-          final signature = event['signature'] as String;
-          _trackNotice(source, signature, event['requestId'] as String?);
-          if (event['contentIdentity'] != true) {
-            _legacyNoticeSignatures[source] = signature;
+          _resolveSource(job.source);
+          _seen[job.source] = job.signature;
+        }
+        _recordJob(job);
+        _finishIngestedNotice(job);
+        if (_cos != null) {
+          final existing = _cosJobsByDigest[job.digest];
+          if (existing == null || existing.id == job.id) {
+            _cosJobsByDigest[job.digest] = job;
           }
-        case 'noticeChecked':
-          final source = event['source'] as String;
-          final signature = event['signature'] as String;
-          _noticePending.remove(source);
-          _noticeChecked[source] = signature;
-          if (event['contentIdentity'] != true) {
-            _legacyNoticeSignatures[source] = signature;
-          }
-          final requestId = event['reportedRequestId'];
-          if (requestId is String) _reportedEndingRequests.add(requestId);
-        case 'ignore':
-          _ignored[event['source'] as String] = event['signature'] as String;
-        case 'arrival':
-          _waiting.addAll(
-            (event['groups'] as List).map(
-              (group) => List<String>.from(group as List),
-            ),
-          );
-          final manual = event['manual'];
-          if (manual is List) _manualSources.addAll(manual.cast<String>());
-        case 'nextSource':
-          _prioritizeSource(
-            event['source'] as String,
-            reviewDuplicates: event['reviewDuplicates'] == true,
-          );
-        case 'resolvedSource':
-          final source = event['source'] as String;
-          _seen[source] = event['signature'] as String;
-          _resolveSource(source);
-        case 'discardSource':
-          if (event['duplicate'] == true) _skippedDuplicates++;
-          _discardSource(
-            event['source'] as String,
-            event['signature'] as String?,
-          );
-        case 'repeatUpload':
-          _repeatUploads[event['source'] as String] = (
-            digest: event['digest'] as String,
-            requestId: event['requestId'] as String,
-          );
-        case 'job':
-          final job = AutoJob.fromJson(event);
-          if (job.state == 'uploading') job.state = 'pending';
-          // Status updates for older jobs cannot consume a later observation
-          // of a different photo written to the same filename.
-          if (!_jobs.containsKey(job.id)) {
-            // 旧日志没有请求号，只关联紧随待上报记录首次入队的同路径、同签名任务。
-            final pending = _noticePending[job.source];
-            if (pending != null &&
-                pending.requestId == null &&
-                pending.signature == job.signature) {
-              _noticePending[job.source] = (
-                signature: job.signature,
-                requestId: job.id,
-              );
-            }
-            _resolveSource(job.source);
-            _seen[job.source] = job.signature;
-          }
-          _jobs[job.id] = job;
-          _finishIngestedNotice(job);
-          if (_cos != null) {
-            final existing = _cosJobsByDigest[job.digest];
-            if (existing == null || existing.id == job.id) {
-              _cosJobsByDigest[job.digest] = job;
-            }
-          }
-        default:
-          throw StateError('队列日志版本无法识别');
-      }
+        }
+      default:
+        throw StateError('队列日志版本无法识别');
     }
   }
 
@@ -768,7 +779,7 @@ class FolderUploader extends ChangeNotifier {
     bool recoverOriginal,
   ) async {
     try {
-      _replay(await journal.open());
+      await journal.openAndReplay(_replay);
       if (!_initialized && _selectionId != null) {
         if (!queueDrained && !recoverOriginal) {
           throw StateError('原目录还有未完成任务，不能重建收图记录');
@@ -863,15 +874,17 @@ class FolderUploader extends ChangeNotifier {
     final journal = QueueJournal(file);
     final history = FolderUploader(storage: storage);
     try {
-      final events = await journal.open(readOnly: true);
-      history._replay(events);
+      final hasRecords = await journal.openAndReplay(
+        history._replay,
+        readOnly: true,
+      );
       if (recovering) {
         await history._checkPendingSources();
       } else if (!history.queueDrained) {
         if (deletingStation) throw StateError('收图队列仍有未完成任务，请先处理后再删除拍摄点');
         throw StateError('请先恢复原目录监听，处理完未完成任务后再更换目录');
       }
-      return events.isNotEmpty;
+      return hasRecords;
     } on FormatException {
       if (deletingStation) throw StateError('收图队列日志损坏，无法确认待传任务，暂不能删除拍摄点');
       throw StateError('收图队列日志损坏，请检查日志后再更换目录');
@@ -1223,8 +1236,13 @@ class FolderUploader extends ChangeNotifier {
             duplicate = true;
             return;
           }
-          secret = await decodeEndingBarcode(snapshot);
-          if (secret != null) {
+          secret = await decodeEndingBarcodeBytes(
+            await snapshot.readAsBytes(),
+            throwOnError: true,
+          );
+          if (secret == null) {
+            _observations[source]?.noBarcodeDigest = digest;
+          } else {
             requestId =
                 existing?.id ?? _photoRequestId(source, signature, digest);
           }
@@ -1358,6 +1376,8 @@ class FolderUploader extends ChangeNotifier {
         }
       }
       final digest = (await sha256.bind(snapshot.openRead()).first).toString();
+      final barcodeNotFound =
+          _observations[file.path]?.noBarcodeDigest == digest;
       final relative = _uploadRelative(file.path);
       final captureTime = _cos != null && (raw || isJpegCameraPhoto(file.path))
           ? await readJpegCaptureTime(snapshot)
@@ -1393,7 +1413,7 @@ class FolderUploader extends ChangeNotifier {
             ? await cos.wasIngested(originalId)
             : const {'ingested', 'grouped'}.contains(existing.state);
         if (ingested) {
-          if (await decodeEndingBarcode(snapshot) != null) {
+          if (!barcodeNotFound && await decodeEndingBarcode(snapshot) != null) {
             await _recordDiscard(file.path, signature, duplicate: true);
             return true;
           }
@@ -1437,11 +1457,12 @@ class FolderUploader extends ChangeNotifier {
         digest: digest,
         snapshot: snapshot.path,
         normalized: normalized,
+        barcodeNotFound: barcodeNotFound,
         captureTime: captureTime,
       );
       // 复制文件的失败与日志写入失败分开处理，持久化失败必须中止。
       await _append(job.toJson());
-      _jobs[id] = job;
+      _recordJob(job);
       if (_cos != null) _cosJobsByDigest.putIfAbsent(digest, () => job);
       _resolveSource(file.path);
       _seen[file.path] = signature;
@@ -1471,9 +1492,11 @@ class FolderUploader extends ChangeNotifier {
   final _automaticCardOcr = AutomaticCardOcr();
 
   Future<void> _scanPrintedCard(AutoJob job, File photo) async {
+    if (!running) return;
     final result = await _automaticCardOcr.scan(
       photo,
       barcodeAlreadyReported: _reportedEndingRequests.contains(job.id),
+      barcodeNotFound: job.barcodeNotFound,
       scanOcr: !job.printedCardScanned,
       detectedCardPhoto: job.detectedCardPhoto,
     );
@@ -1493,7 +1516,7 @@ class FolderUploader extends ChangeNotifier {
 
   Future<void> _pump() async {
     if (_authorizationPaused) return;
-    for (final job in _jobs.values.toList()) {
+    for (final job in jobs.reversed) {
       if (!running) break;
       if (_cos != null && job.state == 'accepted') {
         await _refreshCosStatus(priority: job);
@@ -1544,7 +1567,14 @@ class FolderUploader extends ChangeNotifier {
         } else {
           if ((!job.printedCardScanned || job.detectedCardPhoto == null) &&
               (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
-            await _scanPrintedCard(job, file);
+            final preparation = preparationSlots;
+            // 已上报的条码只更新任务标记，无需等图片处理名额。
+            if (preparation == null ||
+                _reportedEndingRequests.contains(job.id)) {
+              await _scanPrintedCard(job, file);
+            } else {
+              await preparation.run(() => _scanPrintedCard(job, file));
+            }
             await _append(job.toJson());
             _notify();
           }
@@ -1559,12 +1589,15 @@ class FolderUploader extends ChangeNotifier {
                 ? null
                 : job.printedCardMark,
           );
-          final slots = transferSlots;
-          final status = slots == null
-              ? await upload()
-              : await slots.run<String?>(
-                  () async => running ? await upload() : null,
-                );
+          String? status;
+          if (running) {
+            final slots = transferSlots;
+            status = slots == null
+                ? await upload()
+                : await slots.run<String?>(
+                    () async => running ? await upload() : null,
+                  );
+          }
           if (status == null) {
             job.state = 'pending';
             job.attempts--;

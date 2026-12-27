@@ -10,6 +10,8 @@ import 'package:lvpai_ftp_client/manual_batch/card_tail_recognizer.dart';
 import 'package:lvpai_ftp_client/manual_batch/printed_card_regions.dart';
 import 'package:path/path.dart' as p;
 
+import 'support/card_photo.dart' as samples;
+
 void main() {
   test('A08 相邻选区漏掉前缀开头时保留实际读到的完整印刷号', () {
     const readings = ['HJZX-444', 'HJZX-444337', 'JZX-444337', 'HJZX-444337'];
@@ -152,6 +154,28 @@ void main() {
     expect(await scan([b], [a, a]), CardTailRecognizer.ambiguousPrintedMark);
     expect(await scan([], [a, b]), CardTailRecognizer.ambiguousPrintedMark);
     expect(retries, 4);
+  });
+
+  test('复用预扫未命中只跳过条码，仍执行卡照检测和数字 OCR', () async {
+    final dir = await Directory.systemTemp.createTemp('ocr-barcode-');
+    addTearDown(() => dir.delete(recursive: true));
+    // 用可识别的条码验证两个分支确实绕过或调用了扫码器。
+    final file = await samples.photo(dir, 'card', secret: 'ABCD12345678');
+    final calls = <String>[];
+    final scanner = AutomaticCardOcr(
+      detectCardPhoto: (_) async {
+        calls.add('detect');
+        return true;
+      },
+      recognize: (_, {required cardPhoto}) async {
+        calls.add('ocr:$cardPhoto');
+        return null;
+      },
+    );
+    await scanner.scan(file);
+    expect(calls, isEmpty);
+    await scanner.scan(file, barcodeNotFound: true);
+    expect(calls, ['detect', 'ocr:true']);
   });
 
   test('只有卡照启用四向扫描，重试复用已保存的检测结果', () async {

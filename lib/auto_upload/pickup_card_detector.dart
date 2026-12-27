@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:image/image.dart' as img;
 
+import '../manual_batch/card_decoder.dart' show orientCardPhoto;
+
 const _size = 320;
 const _plane = _size * _size;
 const _points = 2100;
@@ -14,7 +16,7 @@ const _threshold = .30;
 Float32List _input(Uint8List bytes) {
   final decoded = img.decodeImage(bytes);
   if (decoded == null) throw const FormatException('卡照检测无法读取照片');
-  final photo = img.bakeOrientation(decoded);
+  final photo = orientCardPhoto(decoded);
   final scale = _size / math.max(photo.width, photo.height);
   final width = math.max(1, (photo.width * scale).floor());
   final height = math.max(1, (photo.height * scale).floor());

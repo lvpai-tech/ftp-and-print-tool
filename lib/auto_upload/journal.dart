@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:path/path.dart' as p;
 
@@ -16,6 +17,38 @@ class QueueJournal {
   QueueJournal(this.file);
 
   Future<List<Map<String, dynamic>>> open({bool readOnly = false}) async {
+    final records = <Map<String, dynamic>>[];
+    await openAndReplay(records.add, readOnly: readOnly);
+    return records;
+  }
+
+  // 尾行可能截断在 UTF-8 字符中间，先按字节找到最后一个完整换行。
+  Future<int> _completeLength(int length) async {
+    if (length == 0) return 0;
+    final input = await file.open();
+    try {
+      while (length > 0) {
+        final start = max(0, length - 64 * 1024);
+        await input.setPosition(start);
+        final bytes = await input.read(length - start);
+        if (bytes.length != length - start) {
+          throw FileSystemException('读取队列日志不完整', file.path);
+        }
+        final last = bytes.lastIndexOf(10);
+        if (last >= 0) return start + last + 1;
+        length = start;
+      }
+      return 0;
+    } finally {
+      await input.close();
+    }
+  }
+
+  /// 按写入顺序回放，返回是否有记录。回放成功后才允许修复尾行。
+  Future<bool> openAndReplay(
+    void Function(Map<String, dynamic>) apply, {
+    bool readOnly = false,
+  }) async {
     if (_leasePath != null) throw StateError('队列日志已经打开');
     await file.parent.create(recursive: true);
     final canonical = p.join(
@@ -29,22 +62,28 @@ class QueueJournal {
     try {
       _lock = await File('${file.path}.lock').open(mode: FileMode.append);
       await _lock!.lock(FileLock.exclusive);
-      final bytes = await file.exists() ? await file.readAsBytes() : <int>[];
-      final last = bytes.lastIndexOf(10);
-      final validLength = last + 1;
-      if (readOnly && validLength != bytes.length) {
+      final length = await file.exists() ? await file.length() : 0;
+      final validLength = await _completeLength(length);
+      if (readOnly && validLength != length) {
         throw StateError('队列日志末尾不完整，请先恢复原目录监听');
       }
-      final text = utf8.decode(bytes.sublist(0, validLength));
-      final records = text
-          .split('\n')
-          .where((line) => line.isNotEmpty)
-          .map((line) => jsonDecode(line) as Map<String, dynamic>)
-          .toList();
-      if (readOnly) return records;
-      _writer = await file.open(mode: FileMode.append);
-      if (validLength != bytes.length) await _writer!.truncate(validLength);
-      return records;
+      var hasRecords = false;
+      if (validLength > 0) {
+        final lines = file
+            .openRead(0, validLength)
+            .transform(utf8.decoder)
+            .transform(const LineSplitter());
+        await for (final line in lines) {
+          if (line.isEmpty) continue;
+          apply(jsonDecode(line) as Map<String, dynamic>);
+          hasRecords = true;
+        }
+      }
+      if (!readOnly) {
+        _writer = await file.open(mode: FileMode.append);
+        if (validLength != length) await _writer!.truncate(validLength);
+      }
+      return hasRecords;
     } catch (_) {
       await close();
       rethrow;

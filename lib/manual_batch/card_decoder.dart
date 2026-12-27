@@ -12,10 +12,14 @@ Future<String?> decodeCard(File file) async =>
 Future<String?> decodeEndingBarcode(File file) async =>
     decodeEndingBarcodeBytes(await file.readAsBytes());
 
-Future<String?> decodeEndingBarcodeBytes(Uint8List bytes) async {
+Future<String?> decodeEndingBarcodeBytes(
+  Uint8List bytes, {
+  bool throwOnError = false,
+}) async {
   try {
     return await compute(_decodeEndingBarcode, bytes);
   } catch (_) {
+    if (throwOnError) rethrow;
     // 结束照识别是上传提示，交给服务端按收到的照片归集。
     return null;
   }
@@ -23,6 +27,13 @@ Future<String?> decodeEndingBarcodeBytes(Uint8List bytes) async {
 
 String? _decodeEndingBarcode(Uint8List bytes) =>
     decodeCardBytes(bytes, barcodeOnly: true);
+
+/// 识别独占刚解码的图片，方向正常时无需让 bakeOrientation 复制整幅像素。
+img.Image orientCardPhoto(img.Image photo) {
+  final exif = photo.exif.imageIfd;
+  if (!exif.hasOrientation || exif.orientation == 1) return photo;
+  return img.bakeOrientation(photo);
+}
 
 String? cardSecret(String raw) {
   final query = Uri.tryParse(raw)?.queryParameters['qrSecret'];
@@ -33,7 +44,7 @@ String? cardSecret(String raw) {
 String? decodeCardBytes(Uint8List bytes, {bool barcodeOnly = false}) {
   var image = img.decodeImage(bytes);
   if (image == null) throw StateError('照片无法解码，请检查文件是否完整');
-  image = img.bakeOrientation(image);
+  image = orientCardPhoto(image);
   if (image.width > 1800 || image.height > 1800) {
     image = img.copyResize(
       image,
@@ -43,23 +54,27 @@ String? decodeCardBytes(Uint8List bytes, {bool barcodeOnly = false}) {
   }
   for (final angle in [0, 90, 180, 270]) {
     final rotated = angle == 0 ? image : img.copyRotate(image, angle: angle);
+    // 两个扫码区域都延伸到图底，直接共用这一方向的灰度行。
+    final gray = Uint8List(rotated.width * rotated.height);
+    var offset = 0;
+    for (final pixel in rotated) {
+      // 沿用原 RGB 打包和取低 8 位的规则，包括高位深 PNG。
+      final rgb =
+          (pixel.r.toInt() << 16) | (pixel.g.toInt() << 8) | pixel.b.toInt();
+      gray[offset++] = RGBLuminanceSource.getLuminance(
+        (rgb >> 16) & 255,
+        (rgb >> 8) & 255,
+        rgb & 255,
+      );
+    }
     for (final top in [0.55, 0.0]) {
       final y = (rotated.height * top).floor();
-      final crop = img.copyCrop(
-        rotated,
-        x: 0,
-        y: y,
-        width: rotated.width,
-        height: rotated.height - y,
+      final source = RGBLuminanceSource.orig(
+        rotated.width,
+        rotated.height - y,
+        Uint8List.sublistView(gray, y * rotated.width),
       );
-      final pixels = Int32List(crop.width * crop.height);
-      for (final pixel in crop) {
-        pixels[pixel.y * crop.width + pixel.x] =
-            (pixel.r.toInt() << 16) | (pixel.g.toInt() << 8) | pixel.b.toInt();
-      }
-      final bitmap = BinaryBitmap(
-        HybridBinarizer(RGBLuminanceSource(crop.width, crop.height, pixels)),
-      );
+      final bitmap = BinaryBitmap(HybridBinarizer(source));
       try {
         final result = MultiFormatReader().decode(
           bitmap,
