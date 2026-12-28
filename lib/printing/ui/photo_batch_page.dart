@@ -223,6 +223,37 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     'revision': (photo['revision'] as int) + advance,
   };
 
+  Future<Json> _writePhoto(String method, Object scope, Json body) async {
+    Future<Json> send(Json payload) async =>
+        await widget.call(method, [scope, payload]) as Json;
+    try {
+      return await send(body);
+    } on WorkstationResultError catch (error) {
+      if (error.resultCode != 40903 || !mounted) rethrow;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => WorkstationFormDialog(
+          title: '确认更正照片归属？',
+          content: Text(error.message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('确认纠错'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) {
+        throw WorkstationResultError('已取消纠错，照片归属未变', 40901);
+      }
+      return send({...body, 'confirmRights': true});
+    }
+  }
+
   Future<void> _regroup(
     String action,
     List<List<Json>> groups, {
@@ -258,22 +289,19 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         );
         if (confirmed != true || !mounted) return;
       }
-      final result = await widget.call('regroupPhotoBatches', [
-        scope,
-        {
-          'groups': groups,
-          'action': undoId != null
-              ? 'UNDO'
-              : switch (action) {
-                  '移动' => 'MOVE',
-                  '切分' => 'SPLIT',
-                  '合并' => 'MERGE',
-                  _ => throw StateError('未知分组操作'),
-                },
-          'undoId': ?undoId,
-          if (manual) 'confirmManual': true,
-        },
-      ]) as Json;
+      final result = await _writePhoto('regroupPhotoBatches', scope, {
+        'groups': groups,
+        'action': undoId != null
+            ? 'UNDO'
+            : switch (action) {
+                '移动' => 'MOVE',
+                '切分' => 'SPLIT',
+                '合并' => 'MERGE',
+                _ => throw StateError('未知分组操作'),
+              },
+        'undoId': ?undoId,
+        if (manual) 'confirmManual': true,
+      });
       final id = result['changeId'];
       if (id is! String ||
           id.isEmpty ||
@@ -654,10 +682,10 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     final key = jsonEncode([_station, change]);
     final requestId = _requestId(key);
     try {
-      final result = await widget.call('correctPhotoBatch', [
-        _station!,
-        {'requestId': requestId, ...change},
-      ]) as Json;
+      final result = await _writePhoto('correctPhotoBatch', _station!, {
+        'requestId': requestId,
+        ...change,
+      });
       final tail = result['cardTail'];
       if (result['requestId'] != requestId ||
           result['assignedCount'] != photos.length ||
@@ -2100,15 +2128,12 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         ),
       );
       if (confirmed != true || !mounted) return;
-      final result = await widget.call('savePhotoBatchSplit', [
-        _range,
-        {
-          ...point,
-          'snapshot': snapshot,
-          'thresholdSec': threshold,
-          if (preview['manual'] == true) 'confirmManual': true,
-        },
-      ]) as Json;
+      final result = await _writePhoto('savePhotoBatchSplit', _range, {
+        ...point,
+        'snapshot': snapshot,
+        'thresholdSec': threshold,
+        if (preview['manual'] == true) 'confirmManual': true,
+      });
       final messages = (result['messages'] as List)
           .whereType<String>()
           .toList();

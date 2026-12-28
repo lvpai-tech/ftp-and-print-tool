@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lvpai_ftp_client/printing/ui/photo_batch_page.dart';
 import 'package:lvpai_ftp_client/printing/ui/photo_batch_split_dialog.dart';
 import 'package:lvpai_ftp_client/ui/upload_task_list.dart';
+import 'package:lvpai_ftp_client/workstation_result_error.dart';
 import 'package:material_ui/material_ui.dart';
 
 Widget _printBatchView({
@@ -671,6 +672,10 @@ void main() {
               };
             }(),
             'regroupPhotoBatches' => () {
+              if (args.last['action'] == 'SPLIT' &&
+                  args.last['confirmRights'] != true) {
+                throw WorkstationResultError('已有游客权益', 40903);
+              }
               final groups = (args.last as Map)['groups'] as List;
               regrouped.add(groups);
               final body = args.last as Map;
@@ -838,6 +843,10 @@ void main() {
       await tester.tap(interval);
       await tester.pumpAndSettle();
       expect(find.text('切分结果预览'), findsNothing);
+      expect(find.text('已有游客权益'), findsOneWidget);
+      expect(regrouped, isEmpty);
+      await tester.tap(find.text('确认纠错'));
+      await tester.pumpAndSettle();
       expect(regrouped.single, hasLength(2));
       expect(regroupActions, ['SPLIT']);
       await tester.pump(const Duration(minutes: 10));
@@ -853,6 +862,9 @@ void main() {
       expect(regroupActions, ['SPLIT', 'UNDO', 'MERGE', 'UNDO']);
       await tester.tap(interval);
       await tester.pumpAndSettle();
+      await tester.tap(find.text('确认纠错'));
+      await tester.pumpAndSettle();
+      expect(find.text('撤销切分'), findsOneWidget);
       await tester.pump(const Duration(minutes: 30));
       expect(find.text('撤销切分'), findsNothing);
       await tester.longPress(interval);
