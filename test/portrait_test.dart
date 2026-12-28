@@ -90,6 +90,8 @@ void main() {
     ));
     final commands = port.writes.join().split('\x03');
     expect(commands, containsAll(['FX6,1', 'TF1,1', '!3,1']));
+    expect(port.writes, contains(startsWith('TG3\x03')));
+    expect(commands, contains('Z6096,4064'));
     expect(commands.where((c) => c.startsWith('D')), hasLength(3));
   });
   test('检测只读型号、状态、刀具', () {

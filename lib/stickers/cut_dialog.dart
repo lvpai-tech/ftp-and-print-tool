@@ -51,7 +51,7 @@ class _CutDialogState extends State<CutDialog> {
       spacing: 8,
       children: [
         Text(
-          '请使用打印任务 ${widget.jobId} 的 A4 原尺寸样张，黑色方块朝左上，贴齐 8.5 × 12 英寸切割垫左上角并装载。',
+          '请使用打印任务 ${widget.jobId} 的 A4 原尺寸样张，黑色方块朝左上，贴齐 8 × 12 英寸切割垫左上角并装载。',
         ),
         if (settings == stickerKissCut)
           const Text('普通不干胶 · 半切（保留底纸）')

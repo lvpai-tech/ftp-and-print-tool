@@ -87,16 +87,16 @@ String runPortrait(CutterPort port, CutJob? job) {
   if (!auto) throw StateError('请安装并锁紧 Portrait 4 自动刀');
   final commands = _paths(job);
   final s = job.settings;
-  // Portrait 8.5 x 12 inch mat, portrait feed, three optical marks.
+  // Portrait 8 x 12 inch mat, portrait feed, three optical marks.
   void batch(List<String> items) => port.send(items.join(_end) + _end);
   port.send('\x1b\x04');
   _waitReady(port);
   batch([
-    'TG11',
+    'TG3',
     'FN0',
     'TB50,0',
     r'\0,0',
-    'Z6096,4318',
+    'Z6096,4064',
     'FX${s.force},1',
     'TJ0',
     '!${s.speed},1',

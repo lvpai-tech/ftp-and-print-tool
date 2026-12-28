@@ -194,6 +194,7 @@ void main() {
     final confirm = find.widgetWithText(FilledButton, '确认开始切割');
     expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
     expect(find.text('普通不干胶 · 半切（保留底纸）'), findsOneWidget);
+    expect(find.textContaining('8 × 12 英寸切割垫'), findsOneWidget);
     const defaults = '确认自动刀 1 档、刀压 6、速度 3、1 遍，已装垫且手已离开机器';
     await tap(defaults);
     expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
