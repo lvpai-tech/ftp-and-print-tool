@@ -1,0 +1,245 @@
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:archive/archive.dart';
+import 'package:image/image.dart' as img;
+import 'package:path/path.dart' as path;
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+
+import 'contour.dart';
+
+const maxStickerFiles = 12;
+const minLengthMm = 10;
+const maxLengthMm = 150;
+const minBorderMm = 0.5;
+const maxBorderMm = 10;
+
+class Sticker {
+  Sticker(this.png, this.mask);
+  final Uint8List png;
+  final StickerMask mask;
+
+  static Sticker decode(Uint8List bytes) {
+    final decoder = img.PngDecoder();
+    final info = decoder.startDecode(bytes);
+    if (info == null ||
+        info.width < 1 ||
+        info.height < 1 ||
+        decoder.numFrames() > 1) {
+      throw const FormatException('请选择静态 PNG');
+    }
+    if (info.width * info.height > 16000000 ||
+        max(info.width, info.height) > 8192) {
+      throw const FormatException('图片过大，请缩小到 1600 万像素以内，长边不超过 8192 像素');
+    }
+    final source = decoder.decodeFrame(0);
+    if (source == null) throw const FormatException('PNG 解码失败');
+    int left = source.width, top = source.height, right = -1, bottom = -1;
+    bool transparent = false;
+    for (final pixel in source) {
+      if (pixel.aNormalized < .05) {
+        transparent = true;
+        continue;
+      }
+      left = min(left, pixel.x);
+      top = min(top, pixel.y);
+      right = max(right, pixel.x);
+      bottom = max(bottom, pixel.y);
+    }
+    if (!transparent || right < left) {
+      throw const FormatException('请使用包含图案的透明背景 PNG');
+    }
+    final w = right - left + 1, h = bottom - top + 1;
+    var art = img.copyCrop(source, x: left, y: top, width: w, height: h);
+    // Retain enough pixels for the largest setting at 300 dpi.
+    final limit = (maxLengthMm * 300 / 25.4).ceil();
+    if (max(w, h) > limit) {
+      art = img.copyResize(
+        art,
+        width: max(1, (w * limit / max(w, h)).round()),
+        height: max(1, (h * limit / max(w, h)).round()),
+        interpolation: img.Interpolation.average,
+      );
+    }
+    return Sticker(img.encodePng(art), StickerMask(art));
+  }
+}
+
+List<Sticker> readStickers(List<String> paths) {
+  if (paths.isEmpty || paths.length > maxStickerFiles) {
+    throw const FormatException('每次请选择 1 至 12 个 PNG');
+  }
+  return paths.map((name) {
+    try {
+      final file = File(name);
+      if (file.lengthSync() > 32 * 1024 * 1024) {
+        throw const FormatException('文件超过 32 MB');
+      }
+      return Sticker.decode(file.readAsBytesSync());
+    } on FormatException catch (e) {
+      throw FormatException('${path.basename(name)} · ${e.message}');
+    }
+  }).toList();
+}
+
+typedef SizedSticker = ({
+  Uint8List png,
+  double width,
+  double height,
+  List<Point<double>> outline,
+});
+typedef Placement = ({SizedSticker art, double x, double y});
+
+// Reserve 15 mm around A4. Each slot includes half the 4 mm gap on each side.
+class StickerSheet {
+  static const _margin = 15.0;
+  static const _gap = 4.0;
+  static const _width = 210 - 2 * _margin;
+  static const _height = 297 - 2 * _margin;
+
+  StickerSheet._(this.columns, this.rows, this._art, this.border);
+  final int columns, rows;
+  final double border;
+  final List<SizedSticker> _art;
+  int get capacity => columns * rows;
+
+  factory StickerSheet(
+    List<Sticker> images, {
+    double length = 50,
+    double border = 2,
+  }) {
+    if (!length.isFinite || length < minLengthMm || length > maxLengthMm) {
+      throw const FormatException('图案长边请输入 $minLengthMm–$maxLengthMm mm');
+    }
+    if (!border.isFinite || border < minBorderMm || border > maxBorderMm) {
+      throw const FormatException('白边请输入 $minBorderMm–$maxBorderMm mm');
+    }
+    final sizes = images.map((image) {
+      final m = image.mask;
+      final longest = max(m.width, m.height);
+      return (
+        width: length * m.width / longest,
+        height: length * m.height / longest,
+      );
+    }).toList();
+    int fit(double available, Iterable<double> sides) {
+      final side = sides.isEmpty ? length : sides.reduce(max);
+      return (available / (side + 2 * border + _gap)).floor();
+    }
+
+    final columns = fit(_width, sizes.map((s) => s.width));
+    final rows = fit(_height, sizes.map((s) => s.height));
+    if (images.length > columns * rows) {
+      throw FormatException(
+        '当前尺寸每页最多 ${columns * rows} 枚，已选 ${images.length} 张。请缩小尺寸或减少图片。',
+      );
+    }
+    final art = <SizedSticker>[];
+    for (final (index, image) in images.indexed) {
+      final size = sizes[index];
+      art.add((
+        png: image.png,
+        width: size.width,
+        height: size.height,
+        outline: stickerContour(image.mask, size.width, size.height, border),
+      ));
+    }
+    return StickerSheet._(columns, rows, art, border);
+  }
+
+  List<Placement> arrange({bool fill = false}) {
+    if (_art.isEmpty) return [];
+    return [
+      for (int i = 0; i < (fill ? capacity : _art.length); i++)
+        slot(i, _art[i % _art.length]),
+    ];
+  }
+
+  Placement slot(int i, SizedSticker art) => (
+    art: art,
+    x: _margin + (i % columns + .5) * _width / columns - art.width / 2,
+    y: _margin + (i ~/ columns + .5) * _height / rows - art.height / 2,
+  );
+
+  Placement move(Placement c, double dx, double dy) {
+    final edge = _margin + border;
+    return (
+      art: c.art,
+      x: (c.x + dx).clamp(edge, 210 - edge - c.art.width),
+      y: (c.y + dy).clamp(edge, 297 - edge - c.art.height),
+    );
+  }
+
+  bool overlaps(Placement a, Placement b) =>
+      a.x < b.x + b.art.width + 2 * border &&
+      b.x < a.x + a.art.width + 2 * border &&
+      a.y < b.y + b.art.height + 2 * border &&
+      b.y < a.y + a.art.height + 2 * border;
+
+  bool hasOverlap(List<Placement> cells) {
+    for (var i = 0; i < cells.length; i++) {
+      for (var j = 0; j < i; j++) {
+        if (overlaps(cells[i], cells[j])) return true;
+      }
+    }
+    return false;
+  }
+}
+
+Future<Uint8List> stickerPdf(List<Placement> cells, {bool lines = false}) {
+  final doc = pw.Document();
+  const mm = PdfPageFormat.mm;
+  final images = <Uint8List, pw.MemoryImage>{};
+  doc.addPage(
+    pw.Page(
+      pageFormat: PdfPageFormat.a4,
+      margin: pw.EdgeInsets.zero,
+      build: (_) => pw.Stack(
+        fit: pw.StackFit.expand,
+        children: [
+          for (final c in cells)
+            pw.Positioned(
+              left: c.x * mm,
+              top: c.y * mm,
+              child: pw.Image(
+                images.putIfAbsent(c.art.png, () => pw.MemoryImage(c.art.png)),
+                width: c.art.width * mm,
+                height: c.art.height * mm,
+                fit: pw.BoxFit.fill,
+              ),
+            ),
+          if (lines)
+            pw.SvgImage(
+              svg: stickerSvg(cells),
+              width: PdfPageFormat.a4.width,
+              height: PdfPageFormat.a4.height,
+            ),
+        ],
+      ),
+    ),
+  );
+  return doc.save();
+}
+
+String stickerSvg(List<Placement> cells) {
+  final svg = StringBuffer(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="210mm" height="297mm" viewBox="0 0 210 297" fill="none" stroke="red" stroke-width="0.1">',
+  );
+  for (final c in cells) {
+    final points = c.art.outline.map(
+      (p) =>
+          '${(c.x + p.x).toStringAsFixed(3)},${(c.y + p.y).toStringAsFixed(3)}',
+    );
+    svg.write('<path d="M${points.join(' L')} Z"/>');
+  }
+  return (svg..write('</svg>')).toString();
+}
+
+Future<Uint8List> stickerArchive(List<Placement> cells) async {
+  final archive = Archive()
+    ..addFile(ArchiveFile.bytes('print.pdf', await stickerPdf(cells)))
+    ..addFile(ArchiveFile.string('cut.svg', stickerSvg(cells)));
+  return ZipEncoder().encodeBytes(archive);
+}
