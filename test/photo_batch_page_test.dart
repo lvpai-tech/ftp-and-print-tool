@@ -31,102 +31,124 @@ Future<void> showTimeline(WidgetTester tester) async {
 
 void main() {
   for (final inline in [false, true]) {
-    testWidgets('${inline ? '上传' : '打印'}批次剪刀分组、补码、留空一次提交', (tester) async {
-      final writes = <Map<String, dynamic>>[];
-      Future<dynamic> call(String method, List<dynamic> args) async {
-        if (method == 'listBatchStations') {
-          return <Map<String, dynamic>>[
-            {'id': '17', 'code': 'A', 'name': '大厅'},
-          ];
-        }
-        if (method == 'regroupPhotoBatches') {
-          writes.add(args.last as Map<String, dynamic>);
-          return <String, dynamic>{
-            'photoCount': 3,
-            'groupCount': 2,
-            'changeId': 'abc',
-          };
-        }
-        expect(method, 'listPhotoBatches');
-        return <String, dynamic>{
-          'canWrite': true,
-          'suspiciousIntervalSec': 180,
-          'batches': <Map<String, dynamic>>[
-            {
-              'receiptLimitSec': 120,
-              'id': 'card-98',
-              'status': 'CARD',
-              'targetCardId': '98',
-              'cardTail': '001234',
-              'directory': 'aggregated',
-              'receivedAt': '2026-12-14T01:50:46Z',
-              'photos': <Map<String, dynamic>>[
-                for (var i = 1; i <= 3; i++)
-                  {
-                    'id': '$i',
-                    'assignedCardId': '98',
-                    'activeGap': false,
-                    'ending': false,
-                    'revision': 0,
-                    'assetRole': 'PHOTO',
-                    'receivedAt': [
-                      '2026-12-14T01:50:46Z',
-                      '2026-12-14T01:53:12Z',
-                      '2026-12-14T01:55:12Z',
-                    ][i - 1],
-                    'shotAt': '2026-12-14 09:50:00',
-                  },
+    for (final confirm in [false, true]) {
+      testWidgets(
+        '${inline ? '上传' : '打印'}${confirm ? '确认归集无误' : '批次剪刀分组、补码、留空一次提交'}',
+        (tester) async {
+          final writes = <Map<String, dynamic>>[];
+          Future<dynamic> call(String method, List<dynamic> args) async {
+            if (method == 'listBatchStations') {
+              return <Map<String, dynamic>>[
+                {'id': '17', 'code': 'A', 'name': '大厅'},
+              ];
+            }
+            if (method == 'regroupPhotoBatches') {
+              writes.add(args.last as Map<String, dynamic>);
+              return <String, dynamic>{
+                'photoCount': 3,
+                'groupCount': confirm ? 1 : 2,
+                'changeId': 'abc',
+              };
+            }
+            expect(method, 'listPhotoBatches');
+            return <String, dynamic>{
+              'canWrite': true,
+              'suspiciousIntervalSec': 180,
+              'batches': <Map<String, dynamic>>[
+                {
+                  'receiptLimitSec': 120,
+                  'gapConfirmed': confirm && writes.isNotEmpty,
+                  'id': 'card-98',
+                  'status': 'CARD',
+                  'targetCardId': '98',
+                  'cardTail': '001234',
+                  'directory': 'aggregated',
+                  'receivedAt': '2026-12-14T01:50:46Z',
+                  'photos': <Map<String, dynamic>>[
+                    for (var i = 1; i <= 3; i++)
+                      {
+                        'id': '$i',
+                        'assignedCardId': '98',
+                        'activeGap': false,
+                        'ending': false,
+                        'revision': 0,
+                        'assetRole': 'PHOTO',
+                        'receivedAt': [
+                          '2026-12-14T01:50:46Z',
+                          '2026-12-14T01:53:12Z',
+                          '2026-12-14T01:55:12Z',
+                        ][i - 1],
+                        'shotAt': '2026-12-14 09:50:00',
+                      },
+                  ],
+                },
               ],
-            },
-          ],
-        };
-      }
+            };
+          }
 
-      await tester.pumpWidget(
-        MaterialApp(
-          home: inline
-              ? Scaffold(
-                  body: CustomScrollView(
-                    slivers: [
-                      PhotoBatchTimeline.inline(
-                        stationId: '17',
-                        scenicName: '大厅',
-                        call: call,
+          await tester.pumpWidget(
+            MaterialApp(
+              home: inline
+                  ? Scaffold(
+                      body: CustomScrollView(
+                        slivers: [
+                          PhotoBatchTimeline.inline(
+                            stationId: '17',
+                            scenicName: '大厅',
+                            call: call,
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                )
-              : _printBatchView(call: call, scenicName: '大厅'),
-        ),
+                    )
+                  : _printBatchView(call: call, scenicName: '大厅'),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('AI 成片'), findsNothing);
+          expect(find.text('异常间隔'), findsOneWidget);
+          expect(find.text('02′26″'), findsOneWidget);
+          expect(find.text('02′00″'), findsOneWidget);
+          if (confirm) {
+            await tester.tap(find.byTooltip('更多批次操作'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('确认归集无误'));
+            await tester.pumpAndSettle();
+            expect(writes.single['action'], 'CONFIRM');
+            expect((writes.single['groups'] as List).single, hasLength(3));
+            expect(find.text('处理归集'), findsNothing);
+            return;
+          }
+          await tester.tap(find.text('处理归集'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byTooltip('在第 1 张后切分'));
+          await tester.pumpAndSettle();
+          await tester.enterText(
+            find.byKey(const ValueKey('batch-code-1')),
+            '223344',
+          );
+          final lastCode = find.byKey(const ValueKey('batch-code-3'));
+          expect(tester.widget<TextField>(lastCode).controller!.text, '001234');
+          expect(
+            tester.widget<TextField>(lastCode).decoration!.suffixText,
+            '原卡',
+          );
+          await tester.enterText(lastCode, '');
+          await tester.tap(find.text('合并这两组'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byTooltip('在第 1 张后切分'));
+          await tester.pumpAndSettle();
+          expect(writes, isEmpty);
+          await tester.tap(find.text('确认归集'));
+          await tester.pumpAndSettle();
+          expect(writes.single['action'], 'RESOLVE');
+          expect(writes.single['cardCodes'], ['223344', null]);
+          expect((writes.single['groups'] as List).map((g) => g.length), [
+            1,
+            2,
+          ]);
+        },
       );
-      await tester.pumpAndSettle();
-      expect(find.text('AI 成片'), findsNothing);
-      expect(find.text('异常间隔'), findsOneWidget);
-      expect(find.text('02′26″'), findsOneWidget);
-      expect(find.text('02′00″'), findsOneWidget);
-      await tester.tap(find.text('处理归集'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('在第 1 张后切分'));
-      await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byKey(const ValueKey('batch-code-1')),
-        '223344',
-      );
-      final lastCode = find.byKey(const ValueKey('batch-code-3'));
-      expect(tester.widget<TextField>(lastCode).controller!.text, '001234');
-      expect(tester.widget<TextField>(lastCode).decoration!.suffixText, '原卡');
-      await tester.enterText(lastCode, '');
-      await tester.tap(find.text('合并这两组'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('在第 1 张后切分'));
-      await tester.pumpAndSettle();
-      expect(writes, isEmpty);
-      await tester.tap(find.text('确认归集'));
-      await tester.pumpAndSettle();
-      expect(writes.single['action'], 'RESOLVE');
-      expect(writes.single['cardCodes'], ['223344', null]);
-      expect((writes.single['groups'] as List).map((g) => g.length), [1, 2]);
-    });
+    }
   }
 
   testWidgets('只读和复核批次只可核对，多卡先选择卡照再手选游客照', (tester) async {
@@ -877,13 +899,7 @@ void main() {
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
       expect(regrouped, isEmpty);
-      await tester.tap(find.text('合并后组'));
-      await tester.pumpAndSettle();
-      expect(regrouped.last.single, hasLength(4));
-      await tester.tap(find.text('撤销合并'));
-      await tester.pumpAndSettle();
-      expect(regrouped.last, hasLength(2));
-      expect(regroupActions, ['MERGE', 'UNDO']);
+      expect(find.text('合并后组'), findsNothing);
       await tester.tap(interval);
       await tester.pumpAndSettle();
       await tester.tap(find.text('保存为待归集'));

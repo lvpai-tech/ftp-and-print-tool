@@ -103,7 +103,9 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
 
   String _category(Json batch) {
     final rows = _ordered(batch);
-    if (_hasGap(batch, rows)) return 'suspicious';
+    if (batch['gapConfirmed'] != true && _hasGap(batch, rows)) {
+      return 'suspicious';
+    }
     final visitors = rows.where(_tourist);
     if (visitors.isEmpty
         ? batch['targetCardId'] == null
@@ -357,7 +359,6 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     List<List<Json>> groups, {
     List<List<Json>>? undo,
     String? undoId,
-    bool manual = false,
   }) async {
     if (!_canWrite || _loading || _working || _selecting) return;
     final scope = _range;
@@ -365,39 +366,16 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     messenger.removeCurrentSnackBar();
     setState(() => _working = true);
     try {
-      if (manual) {
-        final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (context) => WorkstationFormDialog(
-            title: '确认$action并重新归批？',
-            content: const Text(
-              '包含人工设置取片码的照片。将按各组有效结束照重新归批，没有有效结束照的游客照将解除原归属。',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: Text('确认$action'),
-              ),
-            ],
-          ),
-        );
-        if (confirmed != true || !mounted) return;
-      }
       final result = await _writePhoto('regroupPhotoBatches', scope, {
         'groups': groups,
         'action': undoId != null
             ? 'UNDO'
             : switch (action) {
                 '移动' => 'MOVE',
-                '合并' => 'MERGE',
+                '确认归集无误' => 'CONFIRM',
                 _ => throw StateError('未知分组操作'),
               },
         'undoId': ?undoId,
-        if (manual) 'confirmManual': true,
       });
       final id = result['changeId'];
       if (id is! String ||
@@ -421,11 +399,11 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
           () => setState(() => _undo = null),
         );
       }
-      final message = undo == null
+      final message = action == '确认归集无误'
+          ? '已确认归集无误'
+          : undo == null
           ? '已撤销$action'
-          : action == '移动'
-          ? '已移动，取片卡归属未变'
-          : '已$action，已按各组结束照重新判断归属';
+          : '已移动，取片卡归属未变';
       messenger.showSnackBar(SnackBar(content: Text(message)));
     } catch (error) {
       if (!mounted) return;
@@ -447,16 +425,6 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         for (final part in parts)
           if (part.isNotEmpty) part.map(_version).toList(),
       ],
-      manual:
-          action != '移动' &&
-          parts
-              .expand((part) => part)
-              .any(
-                (p) =>
-                    p['manuallyAssigned'] == true &&
-                    p['assignedCardId'] != null &&
-                    p['ending'] != true,
-              ),
       undo: [
         for (final batch in batches)
           [for (final photo in _photos(batch)) _version(photo, advance: 1)],
@@ -1549,9 +1517,6 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         : _received(batch)
               .difference(_received(_photos(batches[index + 1]).last))
               .inSeconds;
-    final next = last || _directory != 'all' || _cardTailQuery.isNotEmpty
-        ? null
-        : batches[index + 1];
     final wall = _wall(batch);
     final center =
         MediaQuery.textScalerOf(context).scale(WorkText.card.fontSize!) *
@@ -1622,7 +1587,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                         ],
                       ),
                     ),
-                    _batchCard(batch, hovering.isNotEmpty, next),
+                    _batchCard(batch, hovering.isNotEmpty),
                   ],
                 ),
               ),
@@ -1660,7 +1625,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     );
   }
 
-  Widget _batchCard(Json batch, bool hovering, Json? next) {
+  Widget _batchCard(Json batch, bool hovering) {
     final photos = _ordered(batch);
     final eligible = photos
         .where((p) => _canSelect(p) && !_isDetectedCardPhoto(p))
@@ -1669,8 +1634,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         .map((p) => p['assignedCardId'])
         .whereType<String>()
         .toSet();
-    final merge = next != null && _canWrite && !_selecting;
-    final abnormal = _hasGap(batch, photos);
+    final abnormal = batch['gapConfirmed'] != true && _hasGap(batch, photos);
     final status = batch['status'];
     final pending = _unassigned(batch);
     final canSelectGroup = _selecting && photos.any(_canSelect);
@@ -1751,6 +1715,24 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                           ? null
                           : () => _resolveBatch(batch, photos),
                       child: const Text('处理归集'),
+                    ),
+                  if (_canWrite &&
+                      !_selecting &&
+                      _directory == 'suspicious' &&
+                      photos.any(_tourist) &&
+                      photos
+                          .where(_tourist)
+                          .every((p) => p['assignedCardId'] != null))
+                    PopupMenuButton<String>(
+                      tooltip: '更多批次操作',
+                      enabled: !_working && !_loading,
+                      icon: const Icon(Icons.more_vert, size: 20),
+                      onSelected: (action) => _regroup(action, [
+                        photos.map((p) => _version(p)).toList(),
+                      ]),
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(value: '确认归集无误', child: Text('确认归集无误')),
+                      ],
                     ),
                   if (cardIds.length > 1)
                     StatusTag(
@@ -1876,38 +1858,14 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
               key: PageStorageKey(batch['id']),
               primary: false,
               scrollDirection: Axis.horizontal,
-              itemCount: photos.length + (merge ? 1 : 0),
-              separatorBuilder: (_, index) => index + 1 == photos.length
-                  ? const SizedBox(width: 12)
-                  : _interval(batch, photos, index),
-              itemBuilder: (_, index) => index == photos.length && next != null
-                  ? Center(
-                      child: TextButton(
-                        onPressed: _working || _loading
-                            ? null
-                            : () => _repartition(
-                                '合并',
-                                [batch, next],
-                                [
-                                  [...photos, ..._photos(next)],
-                                ],
-                              ),
-                        child: const Column(
-                          mainAxisSize: MainAxisSize.min,
-                          spacing: 5,
-                          children: [
-                            Icon(Icons.swap_horiz, size: 24),
-                            Text('合并后组'),
-                          ],
-                        ),
-                      ),
-                    )
-                  : _photoTile(
-                      photos[index],
-                      batch,
-                      hasDestination,
-                      captionLines,
-                    ),
+              itemCount: photos.length,
+              separatorBuilder: (_, index) => _interval(batch, photos, index),
+              itemBuilder: (_, index) => _photoTile(
+                photos[index],
+                batch,
+                hasDestination,
+                captionLines,
+              ),
             ),
           ),
         ],
