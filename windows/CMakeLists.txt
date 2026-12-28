@@ -79,7 +79,8 @@ if(NOT EXISTS "${ONNXRUNTIME_LIBRARY}" OR
     message(FATAL_ERROR "Could not extract the ONNX Runtime CPU package")
   endif()
 endif()
-set(USE_SYSTEM_ONNXRUNTIME ON)
+# Match the plugin's option() cache type even on its first configure (CMP0077).
+set(USE_SYSTEM_ONNXRUNTIME ON CACHE BOOL "Use the pinned ONNX Runtime package" FORCE)
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
