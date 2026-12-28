@@ -32,6 +32,7 @@ dependencies:
   tray_manager: ^0.5.2
   flutter_onnxruntime: 1.9.0
   desktop_drop: 0.8.4
+  pdf: ^3.14.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

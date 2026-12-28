@@ -367,6 +367,20 @@ void main() {
     expect(find.text('刷新拍摄点'), findsOneWidget);
   });
 
+  testWidgets('Windows 首页可进入贴纸排版并返回', (tester) async {
+    final bridge = WorkstationBridge();
+    final session = WorkstationSession(bridge);
+    addTearDown(bridge.dispose);
+    addTearDown(session.dispose);
+    await tester.pumpWidget(PhotoFtpApp(session: session));
+    await tester.pumpAndSettle();
+    await open(tester, 'open-stickers');
+    expect(find.text('导入 PNG'), findsOneWidget);
+    await tester.tap(find.byTooltip('返回工作台'));
+    await tester.pumpAndSettle();
+    expect(keyed('open-stickers'), findsOneWidget);
+  }, skip: !Platform.isWindows);
+
   testWidgets('桌面最小窗口的更多菜单提供检查更新入口', (tester) async {
     tester.view.physicalSize = const Size(820, 600);
     tester.view.devicePixelRatio = 1;

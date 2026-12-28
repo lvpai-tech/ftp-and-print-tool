@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../branding.dart';
 import '../printing/app.dart';
 import '../printing/pickup_cards/page.dart';
+import '../stickers/page.dart';
 import '../workstation_account.dart';
 import '../workstation_channel.dart';
 import '../workstation_session.dart';
@@ -434,6 +435,15 @@ class _WorkstationShellState extends State<WorkstationShell> {
                             )
                           else
                             const SizedBox.shrink(),
+                          if (Platform.isWindows &&
+                              module == WorkModule.stickers)
+                            StickerPage(
+                              key: ValueKey((
+                                session.identity?.id,
+                                session.scenic?.id,
+                              )),
+                              session: session,
+                            ),
                         ],
                       ),
                     ),

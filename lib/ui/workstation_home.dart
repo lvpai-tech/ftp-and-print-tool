@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
@@ -14,7 +16,8 @@ const workstationWideWidth = 800.0;
 enum WorkModule {
   upload('上传照片', '指定文件夹中的新照片会自动上传', '查看上传', WorkIcon.upload),
   print('打印照片', '查看待打印照片，核对后打印', '进入打印', WorkIcon.printer),
-  pickupCards('打印取片码', '', '', null);
+  pickupCards('打印取片码', '', '', null),
+  stickers('贴纸排版', '', '', WorkIcon.image);
 
   const WorkModule(this.label, this.description, this.action, this.icon);
 
@@ -66,12 +69,29 @@ class WorkstationHome extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: spacious ? 32 : 24,
               children: [
-                Semantics(
-                  header: true,
-                  child: Text(
-                    '照片工作台',
-                    style: WorkText.page.copyWith(color: WorkstationStyle.ink),
-                  ),
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 16,
+                  runSpacing: 8,
+                  children: [
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        '照片工作台',
+                        style: WorkText.page.copyWith(
+                          color: WorkstationStyle.ink,
+                        ),
+                      ),
+                    ),
+                    if (Platform.isWindows)
+                      OutlinedButton.icon(
+                        key: const ValueKey('open-stickers'),
+                        onPressed: () => onOpen(WorkModule.stickers),
+                        icon: const WorkGlyph(WorkIcon.image),
+                        label: const Text('贴纸排版与打印'),
+                      ),
+                  ],
                 ),
                 if (wide)
                   IntrinsicHeight(

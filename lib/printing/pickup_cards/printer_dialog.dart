@@ -19,6 +19,7 @@ class PickupPrinterDialog extends StatefulWidget {
     required this.bridge,
     this.printer,
     this.fileName,
+    this.a4Document,
     this.paper = PickupPaper.legacy,
     this.sample = false,
     this.autoInstall = false,
@@ -28,6 +29,7 @@ class PickupPrinterDialog extends StatefulWidget {
   final PrintBridge bridge;
   final String? printer;
   final String? fileName;
+  final String? a4Document;
   final PickupPaper paper;
   final bool sample;
   final bool autoInstall;
@@ -293,7 +295,7 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
                   ? '配置 A4 打印机'
                   : widget.sample
                   ? '确认试打 A4 样张'
-                  : '确认打印 A4 取片码'
+                  : '确认打印 A4 ${widget.a4Document ?? '取片码'}'
             : file == null
             ? '配置取片卡打印机'
             : widget.sample
@@ -304,7 +306,9 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
           spacing: 12,
           children: [
             if (file != null) Text(file),
-            if (file != null && a4)
+            if (file != null && a4 && widget.a4Document != null)
+              const Text('请装入 A4 纸，按纵向、单面、原尺寸打印。请关闭无边距扩印，核对纸张类型。')
+            else if (file != null && a4)
               Text(
                 '请装入 A4 纸，纵向、单面、原尺寸打印。每页最多 '
                 '${widget.paper.grid!.columns * widget.paper.grid!.rows} 个取片码。',
@@ -420,6 +424,8 @@ class _PickupPrinterDialogState extends State<PickupPrinterDialog>
                   ? a4
                         ? '送打一页样张'
                         : '送打一张样卡'
+                  : widget.a4Document != null
+                  ? '打印一页'
                   : '送打此卷',
             ),
           ),
