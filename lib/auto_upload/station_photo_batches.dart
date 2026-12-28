@@ -59,6 +59,15 @@ class StationPhotoBatches {
     return _request(verb, '/photo-batches$path', query, body, '照片批次');
   }
 
+  Future<Map<String, dynamic>> interval([Map<String, dynamic>? change]) =>
+      _request(
+        change == null ? 'GET' : 'POST',
+        '/photo-batches/interval',
+        null,
+        change,
+        '异常间隔',
+      );
+
   Future<Map<String, dynamic>> printPoint() =>
       _request('GET', '/print-point', null, null, '取片点');
 

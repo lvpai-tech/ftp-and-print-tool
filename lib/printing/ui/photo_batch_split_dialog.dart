@@ -67,8 +67,8 @@ class PhotoBatchSplitDialog extends StatelessWidget {
               children: [
                 Text(
                   sharedDate == null
-                      ? '切分点 · 拍摄时间'
-                      : '切分点 · 拍摄时间 · $sharedDate',
+                      ? '切分点 · 收图时间'
+                      : '切分点 · 收图时间 · $sharedDate',
                   style: type.labelLarge?.copyWith(
                     color: colors.onSurfaceVariant,
                     fontFeatures: const [FontFeature.tabularFigures()],
@@ -385,8 +385,10 @@ class _SplitPhoto extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final time = parseCameraWallClock(photo['shotAt']);
-    final full = time == null ? '拍摄时间未知' : formatWallClock(time);
+    final time = DateTime.tryParse(photo['receivedAt'] as String? ?? '');
+    final full = time == null
+        ? '收图时间未知'
+        : formatWallClock(shanghaiWallClock(time));
     final caption = time == null ? full : full.split(' ').last;
     final ending = photo['ending'] == true;
     final card = photo['assetRole'] == 'CARD';

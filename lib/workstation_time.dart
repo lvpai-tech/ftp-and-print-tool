@@ -3,10 +3,6 @@
 DateTime shanghaiWallClock(DateTime instant) =>
     instant.toUtc().add(const Duration(hours: 8));
 
-/// 读取接口返回的无偏移拍摄时间，避免系统时区改变相机钟点。
-DateTime? parseCameraWallClock(Object? value) =>
-    value is String ? DateTime.tryParse('${value}Z') : null;
-
 /// 把操作员选中的墙钟时间写成查询用的上海时间。
 ///
 /// 使用年月日时分秒的数字本身，并固定标注 `+08:00`。

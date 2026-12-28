@@ -29,6 +29,7 @@ import 'app_dialogs.dart';
 import 'assignment_empty_state.dart';
 import 'auto_upload_panel.dart';
 import 'point_binding.dart';
+import 'station_interval.dart';
 import 'design.dart';
 import 'update_button.dart';
 
@@ -1316,6 +1317,16 @@ class _TransferPageState extends State<TransferPage>
                           key: ValueKey(station.profile.stationId),
                           station: station,
                           allowDrop: widget.visible,
+                          intervalControl: widget.visible
+                              ? StationInterval(
+                                  name: station.name,
+                                  api: StationPhotoBatches(
+                                    _batchClient,
+                                    station.profile,
+                                    station.personnelToken,
+                                  ),
+                                )
+                              : null,
                           pointBinding: widget.visible
                               ? UploadPoint(
                                   key: ValueKey(

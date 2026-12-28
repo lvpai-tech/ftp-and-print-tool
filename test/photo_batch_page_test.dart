@@ -50,9 +50,10 @@ void main() {
         expect(method, 'listPhotoBatches');
         return <String, dynamic>{
           'canWrite': true,
-          'suspiciousIntervalSec': 5,
+          'suspiciousIntervalSec': 180,
           'batches': <Map<String, dynamic>>[
             {
+              'receiptLimitSec': 120,
               'id': 'card-98',
               'status': 'CARD',
               'targetCardId': '98',
@@ -64,12 +65,16 @@ void main() {
                   {
                     'id': '$i',
                     'assignedCardId': '98',
-                    'activeGap': i == 2,
+                    'activeGap': false,
                     'ending': false,
                     'revision': 0,
                     'assetRole': 'PHOTO',
-                    'receivedAt': '2026-12-14T01:50:4${i}Z',
-                    'shotAt': '2026-12-14 09:50:${i * 10}',
+                    'receivedAt': [
+                      '2026-12-14T01:50:46Z',
+                      '2026-12-14T01:53:12Z',
+                      '2026-12-14T01:55:12Z',
+                    ][i - 1],
+                    'shotAt': '2026-12-14 09:50:00',
                   },
               ],
             },
@@ -96,6 +101,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('AI 成片'), findsNothing);
+      expect(find.text('异常间隔'), findsOneWidget);
+      expect(find.text('02′26″'), findsOneWidget);
+      expect(find.text('02′00″'), findsOneWidget);
       await tester.tap(find.text('处理归集'));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('在第 1 张后切分'));
@@ -104,7 +112,10 @@ void main() {
         find.byKey(const ValueKey('batch-code-1')),
         '223344',
       );
-      await tester.enterText(find.byKey(const ValueKey('batch-code-3')), '');
+      final lastCode = find.byKey(const ValueKey('batch-code-3'));
+      expect(tester.widget<TextField>(lastCode).controller!.text, '001234');
+      expect(tester.widget<TextField>(lastCode).decoration!.suffixText, '原卡');
+      await tester.enterText(lastCode, '');
       await tester.tap(find.text('合并这两组'));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('在第 1 张后切分'));
@@ -316,13 +327,13 @@ void main() {
       {
         'directory': 'incoming',
         'photos': [
-          {'id': '1', 'shotAt': '2026-11-24T23:59:53', 'ending': false},
+          {'id': '1', 'receivedAt': '2026-11-24T15:59:53Z', 'ending': false},
         ],
       },
       {
         'directory': 'aggregated',
         'photos': [
-          {'id': '2', 'shotAt': '2026-11-25T00:00:05', 'ending': true},
+          {'id': '2', 'receivedAt': '2026-11-24T16:00:05Z', 'ending': true},
         ],
       },
     ];
@@ -689,7 +700,7 @@ void main() {
               };
             }(),
             'regroupPhotoBatches' => () {
-              if (args.last['action'] == 'SPLIT' &&
+              if (args.last['action'] == 'RESOLVE' &&
                   args.last['confirmRights'] != true) {
                 throw WorkstationResultError('已有游客权益', 40903);
               }
@@ -841,7 +852,7 @@ void main() {
       expect(tester.getTopLeft(gap).dy, lessThan(tester.getTopLeft(older).dy));
       expect(
         tester.getCenter(find.text('游客照 10:01:00')).dx,
-        lessThan(tester.getCenter(find.text('游客照 10:03:05')).dx),
+        lessThan(tester.getCenter(find.text('游客照 10:01:05')).dx),
       );
 
       expect(find.byKey(const ValueKey('drag-photo-1')), findsOneWidget);
@@ -849,42 +860,43 @@ void main() {
       expect(find.byKey(const ValueKey('drag-photo-2')), findsOneWidget);
       expect(find.byKey(const ValueKey('drag-photo-3')), findsOneWidget);
       final interval = find.byKey(const ValueKey('photo-interval-1-3'));
-      expect(find.text('02′05″'), findsOneWidget);
+      expect(find.text('00′05″'), findsOneWidget);
       expect(
         tester
             .widget<OutlinedButton>(interval)
             .style!
             .foregroundColor!
             .resolve({}),
-        const Color(0xffbc3067),
+        isNot(const Color(0xffbc3067)),
       );
       await tester.tap(interval);
       await tester.pumpAndSettle();
-      expect(find.text('切分结果预览'), findsNothing);
-      expect(find.text('已有游客权益'), findsOneWidget);
+      expect(find.text('按游客分组，填写取片码'), findsOneWidget);
+      expect(find.text('合并这两组'), findsOneWidget);
       expect(regrouped, isEmpty);
-      await tester.tap(find.text('确认纠错'));
+      await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
-      expect(regrouped.single, hasLength(2));
-      expect(regroupActions, ['SPLIT']);
-      await tester.pump(const Duration(minutes: 10));
-      await tester.tap(find.text('撤销切分'));
-      await tester.pumpAndSettle();
-      expect(regrouped.last.single.first['revision'], 1);
+      expect(regrouped, isEmpty);
       await tester.tap(find.text('合并后组'));
       await tester.pumpAndSettle();
       expect(regrouped.last.single, hasLength(4));
       await tester.tap(find.text('撤销合并'));
       await tester.pumpAndSettle();
       expect(regrouped.last, hasLength(2));
-      expect(regroupActions, ['SPLIT', 'UNDO', 'MERGE', 'UNDO']);
+      expect(regroupActions, ['MERGE', 'UNDO']);
       await tester.tap(interval);
       await tester.pumpAndSettle();
+      await tester.tap(find.text('保存为待归集'));
+      await tester.pumpAndSettle();
+      expect(find.text('已有游客权益'), findsOneWidget);
       await tester.tap(find.text('确认纠错'));
       await tester.pumpAndSettle();
-      expect(find.text('撤销切分'), findsOneWidget);
-      await tester.pump(const Duration(minutes: 30));
-      expect(find.text('撤销切分'), findsNothing);
+      expect(regroupActions.last, 'RESOLVE');
+      expect(regrouped.last, hasLength(2));
+      await tester.tap(find.textContaining('未归集').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('收图时间轴').last);
+      await tester.pumpAndSettle();
       await tester.longPress(interval);
       await tester.pumpAndSettle();
       expect(find.text('切分结果预览'), findsOneWidget);

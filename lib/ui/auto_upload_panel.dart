@@ -21,6 +21,7 @@ class AutoUploadPanel extends StatefulWidget {
   final StationUpload station;
   final Widget? batchTimeline;
   final Widget? pointBinding;
+  final Widget? intervalControl;
   final bool allowDrop;
 
   const AutoUploadPanel({
@@ -28,6 +29,7 @@ class AutoUploadPanel extends StatefulWidget {
     required this.station,
     this.batchTimeline,
     this.pointBinding,
+    this.intervalControl,
     this.allowDrop = true,
   });
 
@@ -370,6 +372,7 @@ class _AutoUploadPanelState extends State<AutoUploadPanel> {
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
+        ?widget.intervalControl,
         if (showMonitoringControl) ...[
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),

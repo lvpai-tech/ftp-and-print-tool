@@ -103,25 +103,26 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
 
   String _category(Json batch) {
     final rows = _ordered(batch);
+    if (_hasGap(batch, rows)) return 'suspicious';
     final visitors = rows.where(_tourist);
     if (visitors.isEmpty
         ? batch['targetCardId'] == null
         : visitors.any((p) => p['assignedCardId'] == null)) {
       return 'incoming';
     }
-    if (rows.every((row) => row['activeGap'] is bool)) {
-      return rows.any((row) => row['activeGap'] == true)
-          ? 'suspicious'
-          : 'aggregated';
-    }
-    // Older servers only supply the interval threshold.
-    for (var i = 1; i < rows.length; i++) {
-      if (_intervalThreshold != null &&
-          (_intervalSeconds(rows[i - 1], rows[i]) ?? 0) > _intervalThreshold!) {
-        return 'suspicious';
-      }
-    }
     return 'aggregated';
+  }
+
+  int? _batchLimit(Json batch) =>
+      (batch['receiptLimitSec'] as int?) ?? _intervalThreshold;
+
+  bool _hasGap(Json batch, List<Json> rows) {
+    final threshold = _batchLimit(batch);
+    if (threshold == null) return false;
+    for (var i = 1; i < rows.length; i++) {
+      if (_intervalSeconds(rows[i - 1], rows[i]) > threshold) return true;
+    }
+    return false;
   }
 
   List<Json> get _statusBatches => _directory == 'all'
@@ -281,15 +282,13 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
 
   List<Json> _ordered(Json batch) {
     final rows = [..._photos(batch)];
-    if (rows.every((p) => _shotAt(p) != null)) {
-      rows.sort((a, b) {
-        final order = _shotAt(a)!.compareTo(_shotAt(b)!);
-        return order != 0
-            ? order
-            : BigInt.parse(a['id'] as String)
-                  .compareTo(BigInt.parse(b['id'] as String));
-      });
-    }
+    rows.sort((a, b) {
+      final order = _received(a).compareTo(_received(b));
+      return order != 0
+          ? order
+          : BigInt.parse(a['id'] as String)
+                .compareTo(BigInt.parse(b['id'] as String));
+    });
     return rows;
   }
 
@@ -313,9 +312,9 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         tail: tail,
         thumbnail: _thumbnail,
         preview: _preview,
-        time: _displayTime,
+        time: _time,
         seconds: _intervalSeconds,
-        threshold: _intervalThreshold,
+        threshold: _batchLimit(batch),
         save: (starts, codes) async {
           final groups = <List<Json>>[];
           for (final p in photos) {
@@ -394,7 +393,6 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
             ? 'UNDO'
             : switch (action) {
                 '移动' => 'MOVE',
-                '切分' => 'SPLIT',
                 '合并' => 'MERGE',
                 _ => throw StateError('未知分组操作'),
               },
@@ -1672,13 +1670,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         .whereType<String>()
         .toSet();
     final merge = next != null && _canWrite && !_selecting;
-    final abnormal =
-        _intervalThreshold != null &&
-        Iterable.generate(max(0, photos.length - 1)).any(
-          (i) =>
-              (_intervalSeconds(photos[i], photos[i + 1]) ?? 0) >
-              _intervalThreshold!,
-        );
+    final abnormal = _hasGap(batch, photos);
     final status = batch['status'];
     final pending = _unassigned(batch);
     final canSelectGroup = _selecting && photos.any(_canSelect);
@@ -1691,7 +1683,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
       'AFTER_END' => '结束照后收图',
       'INVALID_END' => '待识别',
       'REVIEW' when cardIds.length > 1 => '待复核',
-      'REVIEW' when batch['directory'] == 'suspicious' => '可疑组',
+      'REVIEW' when abnormal => '可疑组',
       'REVIEW' when batch['directory'] == 'pending_claim' => '待认领',
       'REVIEW' => '待复核组',
       _ when photos.any((photo) => photo['manuallyAssigned'] == true) =>
@@ -1930,7 +1922,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     int captionLines,
   ) {
     final ending = photo['ending'] == true;
-    final time = _displayTime(photo);
+    final time = _time(photo);
     final id = photo['id'] as String;
     final canMove =
         _canWrite && !_selecting && hasDestination && !_working && !_loading;
@@ -2128,36 +2120,31 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
     );
   }
 
-  String _displayTime(Json photo) {
-    final shot = _shotAt(photo);
-    return shot == null ? _time(photo) : formatWallClock(shot).substring(11);
-  }
-
-  int? _intervalSeconds(Json before, Json after) {
-    final first = _shotAt(before);
-    final second = _shotAt(after);
-    return first == null || second == null
-        ? null
-        : second.difference(first).inSeconds.abs();
-  }
+  int _intervalSeconds(Json before, Json after) =>
+      _received(after).difference(_received(before)).inSeconds.abs();
 
   Widget _interval(Json batch, List<Json> photos, int index) {
     final before = photos[index], after = photos[index + 1];
     final seconds = _intervalSeconds(before, after);
-    final threshold = _intervalThreshold;
-    final over = seconds != null && threshold != null && seconds > threshold;
-    final label = seconds == null ? '拍摄间隔未知' : '间隔 ${_gap(seconds)}';
-    final text = seconds == null
-        ? '未知'
-        : "${(seconds ~/ 60).toString().padLeft(2, '0')}′${(seconds % 60).toString().padLeft(2, '0')}″";
-    final enabled = _canWrite && !_loading && !_working && !_selecting;
+    final threshold = _batchLimit(batch);
+    final over = threshold != null && seconds > threshold;
+    final label = '收图间隔 ${_gap(seconds)}';
+    final text =
+        "${(seconds ~/ 60).toString().padLeft(2, '0')}′${(seconds % 60).toString().padLeft(2, '0')}″";
+    final enabled =
+        _canWrite &&
+        !_loading &&
+        !_working &&
+        !_selecting &&
+        _tourist(after) &&
+        photos.take(index + 1).any(_tourist);
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8),
         child: Tooltip(
           message:
               (over ? '$label，超过 $threshold 秒阈值' : label) +
-              (enabled ? ' · 点击切分并重新归批，长按预览' : ''),
+              (enabled ? ' · 点击分组并填写取片码，长按预览' : ''),
           child: OutlinedButton(
             key: ValueKey('photo-interval-${before['id']}-${after['id']}'),
             style: OutlinedButton.styleFrom(
@@ -2175,15 +2162,9 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
               textStyle: WorkText.caption,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-            onPressed: !enabled
-                ? null
-                : _reviewing && _tourist(after)
+            onPressed: enabled
                 ? () => _resolveBatch(batch, photos, after)
-                : () => _repartition(
-                    '切分',
-                    [batch],
-                    [photos.sublist(0, index + 1), photos.sublist(index + 1)],
-                  ),
+                : null,
             onLongPress: !enabled ? null : () => _split(before, after, label),
             child: Text(text),
           ),
@@ -2207,15 +2188,15 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
           snapshot is! String ||
           !RegExp(r'^[a-f0-9]{64}$').hasMatch(snapshot) ||
           threshold is! int ||
-          threshold < 30) {
+          threshold < 1) {
         throw StateError('切分预览响应不完整。');
       }
       if (!mounted) return;
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => PhotoBatchSplitDialog(
-          before: _shotAt(before),
-          after: _shotAt(after),
+          before: shanghaiWallClock(_received(before)),
+          after: shanghaiWallClock(_received(after)),
           interval: label,
           parts: parts,
           cardTail: preview['cardTail'] as String?,
@@ -2252,8 +2233,6 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
       if (mounted) setState(() => _working = false);
     }
   }
-
-  DateTime? _shotAt(Json photo) => parseCameraWallClock(photo['shotAt']);
 
   Future<void> _runPhotoAction(_PhotoAction action, _Dragged item) async {
     final photo = item.photo;

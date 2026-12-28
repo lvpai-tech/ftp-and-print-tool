@@ -18,14 +18,10 @@ void main() {
     );
   });
 
-  test('带偏移的时间点跨日转换，拍摄墙钟保留相机钟点', () {
+  test('带偏移的时间点跨日转换', () {
     final instant = DateTime.parse('2026-11-30T23:50:00+01:00');
     expect(formatWallClock(shanghaiWallClock(instant)), '2026-12-01 06:50:00');
     expect(shanghaiWallClock(instant.toLocal()), shanghaiWallClock(instant));
-    expect(
-      parseCameraWallClock('2026-03-08T02:30:00'),
-      DateTime.utc(2026, 3, 8, 2, 30),
-    );
   });
 
   testWidgets('日期范围在北京时间跨月时打开当月', (tester) async {

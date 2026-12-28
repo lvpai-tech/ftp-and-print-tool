@@ -20,7 +20,7 @@ class _ResolutionDialog extends StatefulWidget {
   final Widget Function(Json) thumbnail;
   final Future<void> Function(Json) preview;
   final String Function(Json) time;
-  final int? Function(Json, Json) seconds;
+  final int Function(Json, Json) seconds;
   final int? threshold;
   final Future<void> Function(Set<Json>, List<String?>) save;
   @override
@@ -104,6 +104,9 @@ class _ResolutionDialogState extends State<_ResolutionDialog> {
           decoration: InputDecoration(
             labelText: '第 ${index + 1} 组 · ${end - start} 张',
             hintText: '6 位尾号或 12 位取片码',
+            suffixText: widget.tail != null && codes[index] == widget.tail
+                ? '原卡'
+                : null,
             border: const OutlineInputBorder(),
             suffixIcon: IconButton(
               tooltip: '清空取片码',
@@ -237,10 +240,7 @@ class _ResolutionDialogState extends State<_ResolutionDialog> {
 
   Widget cutButton(int i) {
     final seconds = widget.seconds(widget.photos[i - 1], widget.photos[i]);
-    final abnormal =
-        widget.threshold != null &&
-        seconds != null &&
-        seconds > widget.threshold!;
+    final abnormal = widget.threshold != null && seconds > widget.threshold!;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -252,8 +252,7 @@ class _ResolutionDialogState extends State<_ResolutionDialog> {
             color: abnormal ? WorkstationStyle.accent : WorkstationStyle.muted,
           ),
         ),
-        if (times)
-          Text(seconds == null ? '未知' : '$seconds 秒', style: WorkText.caption),
+        if (times) Text('$seconds 秒', style: WorkText.caption),
       ],
     );
   }
