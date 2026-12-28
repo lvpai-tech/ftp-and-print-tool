@@ -92,14 +92,27 @@ typedef SizedSticker = ({
 });
 typedef Placement = ({SizedSticker art, double x, double y});
 
-// Reserve 15 mm around A4. Each slot includes half the 4 mm gap on each side.
-class StickerSheet {
-  static const _margin = 15.0;
-  static const _gap = 4.0;
-  static const _width = 210 - 2 * _margin;
-  static const _height = 297 - 2 * _margin;
+// A4 portrait. The registration origin is the top-left of the black square.
+// Keep artwork clear of the 20 mm arms and the sensor search area.
+const markInset = 10.0;
+const cutMargin = markInset + 22;
+const markWidth = 210 - 2 * markInset;
+const markHeight = 297 - 2 * markInset;
+const registrationRects = [
+  (markInset, markInset, 5.0, 5.0),
+  (markInset + markWidth - 20, markInset - .25, 20.25, .5),
+  (markInset + markWidth - .25, markInset, .5, 20.0),
+  (markInset - .25, markInset + markHeight - 20, .5, 20.25),
+  (markInset, markInset + markHeight - .25, 20.0, .5),
+];
 
-  StickerSheet._(this.columns, this.rows, this._art, this.border);
+class StickerSheet {
+  final double _margin;
+  static const _gap = 4.0;
+  double get _width => 210 - 2 * _margin;
+  double get _height => 297 - 2 * _margin;
+
+  StickerSheet._(this.columns, this.rows, this._art, this.border, this._margin);
   final int columns, rows;
   final double border;
   final List<SizedSticker> _art;
@@ -109,6 +122,7 @@ class StickerSheet {
     List<Sticker> images, {
     double length = 50,
     double border = 2,
+    bool registration = false,
   }) {
     if (!length.isFinite || length < minLengthMm || length > maxLengthMm) {
       throw const FormatException('图案长边请输入 $minLengthMm–$maxLengthMm mm');
@@ -129,8 +143,9 @@ class StickerSheet {
       return (available / (side + 2 * border + _gap)).floor();
     }
 
-    final columns = fit(_width, sizes.map((s) => s.width));
-    final rows = fit(_height, sizes.map((s) => s.height));
+    final margin = registration ? cutMargin : 15.0;
+    final columns = fit(210 - 2 * margin, sizes.map((s) => s.width));
+    final rows = fit(297 - 2 * margin, sizes.map((s) => s.height));
     if (images.length > columns * rows) {
       throw FormatException(
         '当前尺寸每页最多 ${columns * rows} 枚，已选 ${images.length} 张。请缩小尺寸或减少图片。',
@@ -146,7 +161,7 @@ class StickerSheet {
         outline: stickerContour(image.mask, size.width, size.height, border),
       ));
     }
-    return StickerSheet._(columns, rows, art, border);
+    return StickerSheet._(columns, rows, art, border, margin);
   }
 
   List<Placement> arrange({bool fill = false}) {
@@ -188,7 +203,44 @@ class StickerSheet {
   }
 }
 
-Future<Uint8List> stickerPdf(List<Placement> cells, {bool lines = false}) {
+typedef StickerPaths = List<List<Point<double>>>;
+
+// Freeze absolute A4 coordinates once, including manual moves and duplicates.
+class StickerSnapshot {
+  StickerSnapshot(List<Placement> cells)
+    : _cells = List.unmodifiable(cells),
+      paths = List.unmodifiable([
+        for (final c in cells)
+          List<Point<double>>.unmodifiable([
+            for (final p in c.art.outline) Point(c.x + p.x, c.y + p.y),
+          ]),
+      ]);
+
+  final List<Placement> _cells;
+  final StickerPaths paths;
+
+  String get svg => _svg(paths);
+  Future<Uint8List> printPdf(bool registration) =>
+      _pdf(_cells, lines: svg, registration: registration);
+}
+
+Future<Uint8List> stickerPdf(
+  List<Placement> cells, {
+  bool lines = false,
+  bool registration = false,
+}) {
+  return _pdf(
+    cells,
+    lines: lines ? stickerSvg(cells) : null,
+    registration: registration,
+  );
+}
+
+Future<Uint8List> _pdf(
+  List<Placement> cells, {
+  String? lines,
+  required bool registration,
+}) {
   final doc = pw.Document();
   const mm = PdfPageFormat.mm;
   final images = <Uint8List, pw.MemoryImage>{};
@@ -210,9 +262,20 @@ Future<Uint8List> stickerPdf(List<Placement> cells, {bool lines = false}) {
                 fit: pw.BoxFit.fill,
               ),
             ),
-          if (lines)
+          if (registration)
+            for (final (x, y, w, h) in registrationRects)
+              pw.Positioned(
+                left: x * mm,
+                top: y * mm,
+                child: pw.Container(
+                  width: w * mm,
+                  height: h * mm,
+                  color: PdfColors.black,
+                ),
+              ),
+          if (lines != null)
             pw.SvgImage(
-              svg: stickerSvg(cells),
+              svg: lines,
               width: PdfPageFormat.a4.width,
               height: PdfPageFormat.a4.height,
             ),
@@ -223,14 +286,15 @@ Future<Uint8List> stickerPdf(List<Placement> cells, {bool lines = false}) {
   return doc.save();
 }
 
-String stickerSvg(List<Placement> cells) {
+String stickerSvg(List<Placement> cells) => StickerSnapshot(cells).svg;
+
+String _svg(StickerPaths paths) {
   final svg = StringBuffer(
     '<svg xmlns="http://www.w3.org/2000/svg" width="210mm" height="297mm" viewBox="0 0 210 297" fill="none" stroke="red" stroke-width="0.1">',
   );
-  for (final c in cells) {
-    final points = c.art.outline.map(
-      (p) =>
-          '${(c.x + p.x).toStringAsFixed(3)},${(c.y + p.y).toStringAsFixed(3)}',
+  for (final path in paths) {
+    final points = path.map(
+      (p) => '${p.x.toStringAsFixed(3)},${p.y.toStringAsFixed(3)}',
     );
     svg.write('<path d="M${points.join(' L')} Z"/>');
   }

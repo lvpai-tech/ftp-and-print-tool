@@ -9,15 +9,14 @@ class StickerPreview extends StatefulWidget {
     super.key,
     required this.cells,
     required this.lines,
-    this.selected,
+    this.registration = false,
     this.onSelect,
     this.onMove,
   });
-  final int? selected;
   final ValueChanged<int>? onSelect;
   final void Function(int, double, double)? onMove;
   final List<Placement> cells;
-  final bool lines;
+  final bool lines, registration;
 
   @override
   State<StickerPreview> createState() => _StickerPreviewState();
@@ -128,6 +127,15 @@ class _StickerPreviewState extends State<StickerPreview> {
                         maxScale: _maxZoom,
                         child: Stack(
                           children: [
+                            if (widget.registration)
+                              for (final (x, y, w, h) in registrationRects)
+                                Positioned(
+                                  left: x * scale,
+                                  top: y * scale,
+                                  width: w * scale,
+                                  height: h * scale,
+                                  child: const ColoredBox(color: Colors.black),
+                                ),
                             for (final (i, c) in cells.indexed)
                               Positioned(
                                 left: c.x * scale,
@@ -153,20 +161,9 @@ class _StickerPreviewState extends State<StickerPreview> {
                                             d.delta.dx / scale,
                                             d.delta.dy / scale,
                                           ),
-                                    child: Container(
-                                      foregroundDecoration: widget.selected == i
-                                          ? BoxDecoration(
-                                              border: Border.all(
-                                                color: Theme.of(context)
-                                                    .colorScheme
-                                                    .primary,
-                                              ),
-                                            )
-                                          : null,
-                                      child: Image.memory(
-                                        c.art.png,
-                                        fit: BoxFit.fill,
-                                      ),
+                                    child: Image.memory(
+                                      c.art.png,
+                                      fit: BoxFit.fill,
                                     ),
                                   ),
                                 ),

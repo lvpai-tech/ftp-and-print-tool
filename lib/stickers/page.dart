@@ -11,7 +11,10 @@ import '../ui/app_dialogs.dart';
 import '../ui/design.dart';
 import '../ui/workstation_selectable_text.dart';
 import '../workstation_session.dart';
+import 'cut_dialog.dart';
 import 'layout.dart';
+import 'portrait.dart';
+import 'portrait_usb.dart';
 import 'preview.dart';
 
 class StickerPage extends StatefulWidget {
@@ -26,13 +29,53 @@ class _StickerPageState extends State<StickerPage> {
   List<Sticker> _art = [];
   final _length = TextEditingController(text: '50');
   final _border = TextEditingController(text: '2');
-  StickerSheet? _sheet = StickerSheet([]);
+  late StickerSheet? _sheet = StickerSheet([], registration: _registration);
   List<Placement> _cells = [];
   int _selected = 0;
+  bool _registration = Platform.isWindows;
+  ({String id, StickerPaths paths})? _printedJob;
+  String? _device;
+
+  Future<void> _detect() async {
+    _device = null;
+    _device = await compute(portraitUsb, null);
+  }
+
+  Future<void> _cut() async {
+    final job = _printedJob;
+    if (job == null || !_registration) throw StateError('请先打印带定位标记的本页');
+    final session = widget.session;
+    final settings = await showDialog<BladeSettings>(
+      context: context,
+      builder: (_) => CutDialog(count: job.paths.length, jobId: job.id),
+    );
+    if (settings == null || !mounted) return;
+    if (session.personnelToken == null ||
+        session.updating ||
+        session.closingWorkspace ||
+        _printedJob != job) {
+      throw StateError('工作台状态已变更，请重新确认');
+    }
+    setState(() {
+      _printedJob = null;
+      _device = null;
+      _message = '正在连接、定位并切割，请勿移动纸张。';
+    });
+    try {
+      _message = await compute(portraitUsb, (
+        paths: job.paths,
+        settings: settings,
+      ));
+    } catch (e) {
+      throw StateError('${appErrorMessage(e)}。请先核对机器和纸面，不会自动重试。');
+    }
+  }
+
   List<Placement>? _beforeFill;
   String? _layoutError;
 
   void _edit(List<Placement> cells, int selected) {
+    _printedJob = null;
     _cells = cells;
     _selected = selected;
     _fill = false;
@@ -63,6 +106,7 @@ class _StickerPageState extends State<StickerPage> {
       _art = _art.where((a) => remaining.contains(a.png)).toList();
       _sheet = StickerSheet(
         _art,
+        registration: _registration,
         length: double.parse(_length.text),
         border: double.parse(_border.text),
       );
@@ -75,7 +119,7 @@ class _StickerPageState extends State<StickerPage> {
     ], _selected);
   }
 
-  bool _fill = false, _lines = true, _busy = false;
+  bool _fill = false, _busy = false;
   String? _message, _printer;
   bool _error = false;
 
@@ -87,11 +131,13 @@ class _StickerPageState extends State<StickerPage> {
   }
 
   void _reflow() {
+    _printedJob = null;
     _beforeFill = null;
     _message = null;
     try {
       _sheet = StickerSheet(
         _art,
+        registration: _registration,
         length: double.tryParse(_length.text) ?? double.nan,
         border: double.tryParse(_border.text) ?? double.nan,
       );
@@ -177,7 +223,7 @@ class _StickerPageState extends State<StickerPage> {
       297,
       grid: (columns: _sheet!.columns, rows: _sheet!.rows),
     );
-    final lines = _lines;
+    final registration = _registration;
     final printer = await showDialog<String>(
       context: context,
       builder: (_) => PickupPrinterDialog(
@@ -185,15 +231,15 @@ class _StickerPageState extends State<StickerPage> {
         printer: _printer,
         paper: paper,
         a4Document: '贴纸',
-        fileName: '${cells.length} 枚贴纸 · ${lines ? '打印红色刀线' : '不打印刀线'}',
+        fileName:
+            '${cells.length} 枚贴纸 · 打印红色刀线${registration ? ' · 含定位标记' : ''}',
       ),
     );
     if (printer == null || !mounted) return;
     _printer = printer;
-    final bytes = await compute(
-      ((List<Placement>, bool) job) => stickerPdf(job.$1, lines: job.$2),
-      (cells, lines),
-    );
+    _printedJob = null;
+    final snapshot = StickerSnapshot(cells);
+    final bytes = await compute(snapshot.printPdf, registration);
     final temp = await Directory.systemTemp.createTemp('zhenji-stickers-');
     try {
       final file = await File(path.join(temp.path, 'stickers-A4.pdf'))
@@ -214,6 +260,9 @@ class _StickerPageState extends State<StickerPage> {
           result['submitted'] != true ||
           result['jobId'] == null) {
         throw StateError('送打结果未确认，请先检查系统队列和出纸情况');
+      }
+      if (registration && identical(cells, _cells) && _registration) {
+        _printedJob = (id: result['jobId'].toString(), paths: snapshot.paths);
       }
       _message = '已提交至「$printer」 · 任务 ${result['jobId']}，请核对出纸。';
     } finally {
@@ -379,6 +428,7 @@ class _StickerPageState extends State<StickerPage> {
                 value: _fill,
                 onChanged: enabled
                     ? (v) => setState(() {
+                        _printedJob = null;
                         _fill = v!;
                         if (_fill) {
                           _beforeFill = _cells;
@@ -392,20 +442,32 @@ class _StickerPageState extends State<StickerPage> {
                       })
                     : null,
               ),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                title: const Text('显示并打印红色刀线', style: WorkText.body),
-                value: _lines,
-                onChanged: enabled ? (v) => setState(() => _lines = v!) : null,
-              ),
               const Divider(height: 8),
               Text(
                 '本页 ${_cells.length} 枚 · 210 × 297 mm',
                 style: WorkText.card,
               ),
+              if (Platform.isWindows) ...[
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('打印三点定位标记', style: WorkText.body),
+                  value: _registration,
+                  onChanged: _busy
+                      ? null
+                      : (v) => setState(() {
+                          _registration = v!;
+                          _reflow();
+                        }),
+                ),
+                if (_registration)
+                  const Text(
+                    '已预留三处黑标。请按 A4 原尺寸打印，确认出纸后再装垫切割。',
+                    style: WorkText.detail,
+                  ),
+              ],
               const Text(
-                '导出时图案 PDF 和刀线 SVG 分开保存。打印和导出均不含定位标记。',
+                '导出包中图案 PDF 与刀线 SVG 分开保存，不含定位标记。',
                 style: WorkText.detail,
               ),
               FilledButton.icon(
@@ -421,6 +483,38 @@ class _StickerPageState extends State<StickerPage> {
                     : null,
                 child: const Text('导出 PDF 和 SVG'),
               ),
+              if (Platform.isWindows) ...[
+                const Divider(height: 8),
+                const Text('Silhouette Portrait 4 · USB', style: WorkText.card),
+                if (_device != null) Text(_device!, style: WorkText.detail),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    OutlinedButton(
+                      onPressed: _busy ? null : () => _run(_detect),
+                      child: const Text('检测切割机'),
+                    ),
+                    OutlinedButton(
+                      onPressed:
+                          enabled &&
+                              !overlap &&
+                              _registration &&
+                              _printedJob != null
+                          ? () => _run(_cut)
+                          : null,
+                      child: const Text('切割本页'),
+                    ),
+                  ],
+                ),
+                if (_printedJob == null)
+                  Text(
+                    _registration
+                        ? '打印本页后可切割。改动排版后需重新打印。'
+                        : '切割前请勾选三点定位标记并重新打印。',
+                    style: WorkText.detail,
+                  ),
+              ],
               if (_busy) const LinearProgressIndicator(),
               if (_message != null)
                 WorkstationSelectableText(
@@ -436,9 +530,9 @@ class _StickerPageState extends State<StickerPage> {
       final preview = StickerPreview(
         key: ObjectKey(_art),
         cells: cells,
-        lines: _lines,
-        selected: _selected,
-        onSelect: enabled ? (i) => setState(() => _selected = i) : null,
+        lines: true,
+        registration: _registration,
+        onSelect: enabled ? (i) => _selected = i : null,
         onMove: enabled
             ? (i, dx, dy) => setState(() {
                 final moved = [..._cells]..[i] = sheet!.move(_cells[i], dx, dy);

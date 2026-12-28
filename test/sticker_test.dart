@@ -117,6 +117,14 @@ void main() {
 
     await tap('导入 PNG');
     await finish();
+    StickerPreview preview() =>
+        tester.widget<StickerPreview>(find.byType(StickerPreview));
+    expect(preview().registration, isTrue);
+    expect(find.text('显示并打印红色刀线'), findsNothing);
+    expect(preview().lines, isTrue);
+    await tap('打印三点定位标记');
+    expect(preview().registration, isFalse);
+    expect(preview().lines, isTrue);
     final plus = find.byTooltip('增加一枚');
     await tester.ensureVisible(plus);
     await tester.tap(plus);
@@ -155,9 +163,14 @@ void main() {
     expect(find.textContaining('本页 10 枚'), findsOneWidget);
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
+    await tap('打印三点定位标记');
+    expect(
+      tester.widget<StickerPreview>(find.byType(StickerPreview)).registration,
+      isTrue,
+    );
     await tap('选择打印机并打印');
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('枚贴纸 · 打印红色刀线'), findsOneWidget);
+    expect(find.textContaining('枚贴纸 · 打印红色刀线 · 含定位标记'), findsOneWidget);
     await tap('请选择系统打印队列');
     await tester.pump(const Duration(milliseconds: 400));
     await tap('测试队列');
@@ -176,6 +189,31 @@ void main() {
     expect(bridge.submitted.single.skip(2), [210, 297]);
     expect(File(bridge.submitted.single[1] as String).existsSync(), isFalse);
     expect(find.textContaining('任务 42'), findsOneWidget);
+    await tap('切割本页');
+    await tester.pump(const Duration(milliseconds: 400));
+    final confirm = find.widgetWithText(FilledButton, '确认开始切割');
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    expect(find.text('普通不干胶 · 半切（保留底纸）'), findsOneWidget);
+    const defaults = '确认自动刀 1 档、刀压 6、速度 3、1 遍，已装垫且手已离开机器';
+    await tap(defaults);
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
+    await tester.ensureVisible(find.byTooltip('增大刀压'));
+    await tester.tap(find.byTooltip('增大刀压'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    expect(find.text('自定义参数'), findsOneWidget);
+    await tap('恢复普通不干胶半切');
+    expect(find.text(defaults), findsOneWidget);
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    await tap('取消');
+    await finish();
+    await tap('自动排版');
+    expect(
+      tester
+          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '切割本页'))
+          .onPressed,
+      isNull,
+    );
   }, skip: !Platform.isWindows);
   test('透明边裁剪，2 mm 外扩，内部镂空不生成内刀线', () {
     final sticker = StickerSheet([Sticker.decode(graphic())])

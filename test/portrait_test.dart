@@ -1,0 +1,149 @@
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lvpai_ftp_client/stickers/layout.dart';
+import 'package:lvpai_ftp_client/stickers/portrait.dart';
+
+class _Port implements CutterPort {
+  final writes = <String>[];
+  final queries = <String>[];
+  String model = 'Portrait 4 V1.05   ',
+      status = '0',
+      tool = ' 2, 0',
+      scan = '    0';
+  @override
+  void send(String data) => writes.add(data);
+  @override
+  String query(String data, {int timeout = 3000}) {
+    queries.add(data);
+    return switch (data) {
+      'FG\x03' => model,
+      '\x1b\x05' => status,
+      '\x1b\x15' => tool,
+      'TB123,5540,3800,0,0\x03' => scan,
+      _ => throw StateError('unexpected request'),
+    };
+  }
+}
+
+void main() {
+  final art = (
+    png: Uint8List(0),
+    width: 10.0,
+    height: 10.0,
+    outline: const [
+      Point<double>(0, 0),
+      Point<double>(10, 0),
+      Point<double>(0, 10),
+    ],
+  );
+  final cell = (art: art, x: 40.0, y: 50.0);
+  const settings = (depth: 1, force: 3, speed: 3, passes: 2);
+  final job = (paths: StickerSnapshot([cell]).paths, settings: settings);
+  test('手动拖动和复制后，打印红线与切割共用冻结的纸面坐标', () {
+    final outline = [...art.outline];
+    final moved = (
+      art: (
+        png: art.png,
+        width: art.width,
+        height: art.height,
+        outline: outline,
+      ),
+      x: 91.25,
+      y: 63.5,
+    );
+    final cells = [moved, cell];
+    final snapshot = StickerSnapshot(cells);
+    cells.clear();
+    outline.clear();
+    expect(
+      snapshot.svg,
+      contains('M91.250,63.500 L101.250,63.500 L91.250,73.500 Z'),
+    );
+    expect(snapshot.paths, hasLength(2));
+    expect(() => snapshot.paths.clear(), throwsUnsupportedError);
+    expect(() => snapshot.paths.first.clear(), throwsUnsupportedError);
+    final port = _Port();
+    runPortrait(port, (paths: snapshot.paths, settings: stickerKissCut));
+    final moves = port.writes
+        .join()
+        .split('\x03')
+        .where((s) => RegExp(r'^[MD]\d+,\d+$').hasMatch(s));
+    expect(moves, [
+      'M1070,1625',
+      'D1070,1825',
+      'D1270,1625',
+      'D1070,1625',
+      'M800,600',
+      'D800,800',
+      'D1000,600',
+      'D800,600',
+      'M0,0', // Return to origin after both outlines.
+    ]);
+  });
+  test('普通不干胶默认刀深 1、刀压 6、速度 3，只走一遍轮廓', () {
+    final port = _Port();
+    runPortrait(port, (
+      paths: StickerSnapshot([cell]).paths,
+      settings: stickerKissCut,
+    ));
+    final commands = port.writes.join().split('\x03');
+    expect(commands, containsAll(['FX6,1', 'TF1,1', '!3,1']));
+    expect(commands.where((c) => c.startsWith('D')), hasLength(3));
+  });
+  test('检测只读型号、状态、刀具', () {
+    final port = _Port();
+    expect(runPortrait(port, null), 'Portrait 4 V1.05 · 就绪 · AutoBlade');
+    expect(port.writes, isEmpty);
+    expect(port.queries, ['FG\x03', '\x1b\x05', '\x1b\x15']);
+  });
+  test('型号、装载、刀具、越界或参数异常均不启动', () {
+    for (final port in [
+      _Port()..model = 'Portrait 3 V1.05',
+      _Port()..status = '1',
+      _Port()..status = '2',
+      _Port()..tool = ' 0, 0',
+    ]) {
+      expect(() => runPortrait(port, job), throwsStateError);
+      expect(port.writes, isEmpty);
+    }
+    final port = _Port();
+    expect(
+      () => runPortrait(port, (
+        paths: StickerSnapshot([(art: art, x: 1.0, y: 20.0)]).paths,
+        settings: settings,
+      )),
+      throwsStateError,
+    );
+    expect(
+      () => runPortrait(port, (
+        paths: StickerSnapshot([cell]).paths,
+        settings: (depth: 0, force: 4, speed: 3, passes: 1),
+      )),
+      throwsStateError,
+    );
+    expect(port.writes, isEmpty);
+  });
+  test('普通就绪或定位失败不允许发送刀线', () {
+    for (final result in ['0', '    1', '']) {
+      final port = _Port()..scan = result;
+      expect(() => runPortrait(port, job), throwsStateError);
+      expect(port.writes.join(), isNot(contains('D')));
+    }
+  });
+  test('按定位原点转换毫米，闭合两遍并在命令边界分包', () {
+    final port = _Port();
+    runPortrait(port, (
+      paths: StickerSnapshot(List.filled(30, cell)).paths,
+      settings: settings,
+    ));
+    expect(port.writes.where((p) => p.contains('D')).length, greaterThan(1));
+    expect(port.writes.every((p) => p.length <= 1024), isTrue);
+    final all = port.writes.join();
+    expect(
+      'M800,600\x03D800,800\x03D1000,600\x03D800,600\x03'.allMatches(all),
+      hasLength(60),
+    );
+  });
+}

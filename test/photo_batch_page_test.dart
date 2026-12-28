@@ -22,35 +22,35 @@ Widget _printBatchView({
   ),
 );
 
+Future<void> showTimeline(WidgetTester tester) async {
+  await tester.tap(find.textContaining('可疑归集').first);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('收图时间轴').last);
+  await tester.pumpAndSettle();
+}
+
 void main() {
   for (final inline in [false, true]) {
-    testWidgets('${inline ? '上传' : '打印'}按实际取片卡查成片，区分无套餐与制作中', (tester) async {
-      var reads = 0;
+    testWidgets('${inline ? '上传' : '打印'}批次剪刀分组、补码、留空一次提交', (tester) async {
+      final writes = <Map<String, dynamic>>[];
       Future<dynamic> call(String method, List<dynamic> args) async {
         if (method == 'listBatchStations') {
           return <Map<String, dynamic>>[
             {'id': '17', 'code': 'A', 'name': '大厅'},
           ];
         }
-        if (method == 'getBatchCreativeSets') {
-          expect(args, ['17', '12', '98']);
-          reads++;
+        if (method == 'regroupPhotoBatches') {
+          writes.add(args.last as Map<String, dynamic>);
           return <String, dynamic>{
-            'sets': <Map<String, dynamic>>[
-              if (reads > 1)
-                {
-                  'id': '48',
-                  'themeName': '古城',
-                  'status': 'WAITING_AI',
-                  'expectedCount': 6,
-                  'works': [],
-                },
-            ],
+            'photoCount': 3,
+            'groupCount': 2,
+            'changeId': 'abc',
           };
         }
         expect(method, 'listPhotoBatches');
         return <String, dynamic>{
-          'canWrite': false,
+          'canWrite': true,
+          'suspiciousIntervalSec': 5,
           'batches': <Map<String, dynamic>>[
             {
               'id': 'card-98',
@@ -60,14 +60,17 @@ void main() {
               'directory': 'aggregated',
               'receivedAt': '2026-12-14T01:50:46Z',
               'photos': <Map<String, dynamic>>[
-                {
-                  'id': '12',
-                  'assignedCardId': '98',
-                  'ending': false,
-                  'revision': 0,
-                  'assetRole': 'PHOTO',
-                  'receivedAt': '2026-12-14T01:50:46Z',
-                },
+                for (var i = 1; i <= 3; i++)
+                  {
+                    'id': '$i',
+                    'assignedCardId': '98',
+                    'activeGap': i == 2,
+                    'ending': false,
+                    'revision': 0,
+                    'assetRole': 'PHOTO',
+                    'receivedAt': '2026-12-14T01:50:4${i}Z',
+                    'shotAt': '2026-12-14 09:50:${i * 10}',
+                  },
               ],
             },
           ],
@@ -92,16 +95,26 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(reads, 0);
-      await tester.tap(find.text('AI 成片'));
+      expect(find.text('AI 成片'), findsNothing);
+      await tester.tap(find.text('处理归集'));
       await tester.pumpAndSettle();
-      expect(find.text('暂无 AI 成片'), findsOneWidget);
-      await tester.tap(find.byTooltip('关闭'));
+      await tester.tap(find.byTooltip('在第 1 张后切分'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('AI 成片'));
+      await tester.enterText(
+        find.byKey(const ValueKey('batch-code-1')),
+        '223344',
+      );
+      await tester.enterText(find.byKey(const ValueKey('batch-code-3')), '');
+      await tester.tap(find.text('合并这两组'));
       await tester.pumpAndSettle();
-      expect(find.text('制作中 · 0/6 张'), findsOneWidget);
-      expect(find.text('古城'), findsOneWidget);
+      await tester.tap(find.byTooltip('在第 1 张后切分'));
+      await tester.pumpAndSettle();
+      expect(writes, isEmpty);
+      await tester.tap(find.text('确认归集'));
+      await tester.pumpAndSettle();
+      expect(writes.single['action'], 'RESOLVE');
+      expect(writes.single['cardCodes'], ['223344', null]);
+      expect((writes.single['groups'] as List).map((g) => g.length), [1, 2]);
     });
   }
 
@@ -149,6 +162,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await showTimeline(tester);
     }
 
     for (final status in ['MISSING_END', 'REVIEW', 'CARD']) {
@@ -246,6 +260,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await showTimeline(tester);
       final retry = find.text('重新识别');
       expect(retry, findsOneWidget);
       if (!invalidEnd) {
@@ -426,6 +441,7 @@ void main() {
     }
 
     await render(0, 0);
+    await showTimeline(tester);
     expect(find.text('重新识别'), findsOneWidget);
     expect(find.text('取片卡 394373'), findsOneWidget);
     expect(find.text('0 张游客照 · 1 张取片卡照片'), findsOneWidget);
@@ -476,6 +492,7 @@ void main() {
                 'photos': [
                   {
                     'id': id,
+                    'assignedCardId': cardTail,
                     'ending': false,
                     'receivedAt': '2026-11-24T08:33:5${id}Z',
                   },
@@ -503,6 +520,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await showTimeline(tester);
 
       final search = find.widgetWithText(TextField, '搜索取片码尾号');
       expect(search.hitTestable(), findsOneWidget);
@@ -512,32 +530,31 @@ void main() {
       expect(find.text('取片卡 457720'), findsNothing);
       expect(find.text('未归批'), findsNothing);
 
-      await tester.tap(find.text('全部状态'));
+      await tester.tap(find.text('收图时间轴'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('待认领'));
+      await tester.tap(find.textContaining('未归集').last);
       await tester.pumpAndSettle();
-      expect(find.text('所选日期和状态下没有匹配的取片码'), findsOneWidget);
+      expect(search, findsNothing);
+      expect(find.text('未归批'), findsOneWidget);
       expect(ranges, hasLength(1));
       await tester.tap(find.byTooltip('刷新批次'));
       await tester.pumpAndSettle();
       expect(ranges, hasLength(2));
       expect(ranges.first, ranges.last);
-      expect(find.text('所选日期和状态下没有匹配的取片码'), findsOneWidget);
-
-      await tester.tap(find.byTooltip('清除取片码搜索'));
+      await tester.tap(find.textContaining('未归集').first);
       await tester.pumpAndSettle();
-      expect(find.text('取片卡 457720'), findsOneWidget);
-      expect(find.text('取片卡 004577'), findsNothing);
+      await tester.tap(find.textContaining('已归集').last);
+      await tester.pumpAndSettle();
       await tester.enterText(search, '999999');
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('重置筛选'));
       await tester.tap(find.text('重置筛选'));
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(search).controller!.text, isEmpty);
-      expect(find.text('未归批'), findsOneWidget);
-      expect(find.text('全部状态'), findsOneWidget);
+      expect(find.textContaining('可疑归集'), findsOneWidget);
       expect(find.text('重置筛选'), findsNothing);
       expect(ranges, hasLength(2));
+      await showTimeline(tester);
       await tester.dragUntilVisible(
         find.text('取片卡 004577'),
         find.byType(CustomScrollView).last,
@@ -750,6 +767,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await showTimeline(tester);
       expect(find.text('照片归属'), inline ? findsNothing : findsOneWidget);
       expect(find.text('重新识别'), inline ? findsNWidgets(2) : findsNothing);
       expect(
@@ -763,15 +781,15 @@ void main() {
         expect(find.byTooltip('选择拍摄点'), findsNothing);
         expect(find.textContaining('A17'), findsNothing);
       }
-      await tester.tap(find.text('全部状态'));
+      await tester.tap(find.text('收图时间轴'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('已归集').last);
+      await tester.tap(find.textContaining('已归集').last);
       await tester.pumpAndSettle();
       expect(find.text('10:01:00'), findsNothing);
       expect(tester.takeException(), isNull);
-      await tester.tap(find.text('已归集').first);
+      await tester.tap(find.textContaining('已归集').first);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('全部状态').last);
+      await tester.tap(find.text('收图时间轴').last);
       await tester.pumpAndSettle();
       final newer = find.text('10:04:05');
       final older = find.text('10:01:00');
@@ -1258,6 +1276,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await showTimeline(tester);
 
     expect(find.byType(Draggable), findsNothing);
     expect(find.byIcon(Icons.lock_outline), findsNothing);

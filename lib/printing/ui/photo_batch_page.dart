@@ -17,8 +17,9 @@ import '../../ui/workstation_selectable_text.dart';
 import '../../workstation_result_error.dart';
 import '../../workstation_time.dart';
 import '../print_bridge.dart';
-import 'batch_creative_drawer.dart';
 import 'photo_batch_split_dialog.dart';
+
+part 'batch_resolution.dart';
 
 enum _PhotoAction {
   recognize('识别取片码', Icons.document_scanner_outlined),
@@ -65,11 +66,10 @@ class PhotoBatchTimeline extends StatefulWidget {
 const _batchThumbnailHeight = 136.0;
 const _maxSelection = 100;
 const _batchStatuses = {
-  'all': '全部状态',
-  'incoming': '未归集',
+  'suspicious': '可疑归集',
   'aggregated': '已归集',
-  'suspicious': '可疑组',
-  'pending_claim': '待认领',
+  'incoming': '未归集',
+  'all': '收图时间轴',
 };
 
 class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
@@ -82,7 +82,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
   List<Json>? _stations;
   List<Json> _batches = [];
   String _cardTailQuery = '';
-  String _directory = 'all';
+  String _directory = 'suspicious';
   int? _intervalThreshold;
   String? _draggingPhotoId;
   String? _station;
@@ -101,9 +101,32 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
 
   bool get _canWrite => !widget.inline || _uploadCanWrite;
 
+  String _category(Json batch) {
+    final rows = _ordered(batch);
+    final visitors = rows.where(_tourist);
+    if (visitors.isEmpty
+        ? batch['targetCardId'] == null
+        : visitors.any((p) => p['assignedCardId'] == null)) {
+      return 'incoming';
+    }
+    if (rows.every((row) => row['activeGap'] is bool)) {
+      return rows.any((row) => row['activeGap'] == true)
+          ? 'suspicious'
+          : 'aggregated';
+    }
+    // Older servers only supply the interval threshold.
+    for (var i = 1; i < rows.length; i++) {
+      if (_intervalThreshold != null &&
+          (_intervalSeconds(rows[i - 1], rows[i]) ?? 0) > _intervalThreshold!) {
+        return 'suspicious';
+      }
+    }
+    return 'aggregated';
+  }
+
   List<Json> get _statusBatches => _directory == 'all'
       ? _batches
-      : _batches.where((batch) => batch['directory'] == _directory).toList();
+      : _batches.where((batch) => _category(batch) == _directory).toList();
 
   List<Json> get _visibleBatches {
     final batches = _statusBatches;
@@ -252,6 +275,82 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
       }
       return send({...body, 'confirmRights': true});
     }
+  }
+
+  bool get _reviewing => _directory == 'suspicious' || _directory == 'incoming';
+
+  List<Json> _ordered(Json batch) {
+    final rows = [..._photos(batch)];
+    if (rows.every((p) => _shotAt(p) != null)) {
+      rows.sort((a, b) {
+        final order = _shotAt(a)!.compareTo(_shotAt(b)!);
+        return order != 0
+            ? order
+            : BigInt.parse(a['id'] as String)
+                  .compareTo(BigInt.parse(b['id'] as String));
+      });
+    }
+    return rows;
+  }
+
+  Future<void> _resolveBatch(Json batch, List<Json> photos, [Json? cut]) async {
+    if (!_canWrite || _loading || _working || _selecting) return;
+    final scope = _range;
+    final visitors = photos.where(_tourist).toList();
+    final cards = visitors
+        .map((p) => p['assignedCardId'])
+        .whereType<String>()
+        .toSet();
+    final tail = cards.length == 1 && cards.single == batch['targetCardId']
+        ? batch['cardTail'] as String?
+        : null;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => _ResolutionDialog(
+        photos: visitors,
+        initialCut: cut,
+        tail: tail,
+        thumbnail: _thumbnail,
+        preview: _preview,
+        time: _displayTime,
+        seconds: _intervalSeconds,
+        threshold: _intervalThreshold,
+        save: (starts, codes) async {
+          final groups = <List<Json>>[];
+          for (final p in photos) {
+            if (groups.isEmpty || starts.contains(p)) groups.add([]);
+            groups.last.add(_version(p));
+          }
+          final body = {
+            'action': 'RESOLVE',
+            'groups': groups,
+            'cardCodes': codes,
+            'confirmManual': true,
+          };
+          final key = jsonEncode(body);
+          final result = await _writePhoto('regroupPhotoBatches', scope, {
+            ...body,
+            'requestId': _requestId(key),
+          });
+          if (result['changeId'] == null ||
+              result['groupCount'] != groups.length ||
+              result['photoCount'] != photos.length) {
+            throw StateError('未收到完整归集回执，请刷新核对');
+          }
+          _requests.remove(key);
+          if (!mounted) return;
+          _undoExpiry?.cancel();
+          _cardTailController.clear();
+          setState(() {
+            _undo = null;
+            _directory = codes.contains(null) ? 'incoming' : 'aggregated';
+            _cardTailQuery = '';
+          });
+          await _load();
+        },
+      ),
+    );
   }
 
   Future<void> _regroup(
@@ -1040,6 +1139,10 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         _load();
       },
     );
+    final counts = <String, int>{};
+    for (final batch in _batches) {
+      counts.update(_category(batch), (n) => n + 1, ifAbsent: () => 1);
+    }
     final statusFilter = SizedBox(
       width: 138,
       child: DropdownField<String>(
@@ -1048,9 +1151,17 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
         placeholder: '全部状态',
         options: _batchStatuses.keys.toList(),
         value: _directory,
-        labelFor: (value) => _batchStatuses[value]!,
+        labelFor: (value) =>
+            _batchStatuses[value]! +
+            (counts.containsKey(value) ? ' (${counts[value]})' : ''),
         onChanged: enabled && !_selecting
-            ? (value) => setState(() => _directory = value)
+            ? (value) => setState(() {
+                _directory = value;
+                if (value == 'incoming') {
+                  _cardTailController.clear();
+                  _cardTailQuery = '';
+                }
+              })
             : null,
       ),
     );
@@ -1116,7 +1227,11 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                 Row(
                   spacing: 12,
                   children: [
-                    Expanded(child: cardTailSearch),
+                    Expanded(
+                      child: _directory == 'incoming'
+                          ? const SizedBox.shrink()
+                          : cardTailSearch,
+                    ),
                     dateFilter,
                     statusFilter,
                     refresh,
@@ -1156,12 +1271,12 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                     ),
                   ),
                 ),
-              if (widget.inline) cardTailSearch,
+              if (widget.inline && _directory != 'incoming') cardTailSearch,
               dateFilter,
               statusFilter,
               refresh,
               if (_canWrite) selection,
-              if (!widget.inline) cardTailSearch,
+              if (!widget.inline && _directory != 'incoming') cardTailSearch,
               if (readOnly) notice,
             ],
           );
@@ -1343,13 +1458,14 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
           ? '当天暂无收图'
           : '当天没有符合所选状态的批次';
       if (!_loading) {
-        final filtered = _directory != 'all' || _cardTailQuery.isNotEmpty;
+        final filtered =
+            _directory != 'suspicious' || _cardTailQuery.isNotEmpty;
         final hint = _station == null
             ? '请联系管理员配置拍摄点'
             : _cardTailQuery.isNotEmpty
             ? '请核对取片码尾号，或更换日期和状态'
             : filtered
-            ? '试试更换日期或查看全部状态'
+            ? '试试更换日期或切换分类'
             : '试试更换日期，或稍后刷新批次';
         return _timelineMessage(
           Padding(
@@ -1380,7 +1496,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                             _cardTailController.clear();
                             setState(() {
                               _cardTailQuery = '';
-                              _directory = 'all';
+                              _directory = 'suspicious';
                             });
                           },
                   ),
@@ -1547,16 +1663,7 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
   }
 
   Widget _batchCard(Json batch, bool hovering, Json? next) {
-    final photos = [..._photos(batch)];
-    if (photos.every((photo) => _shotAt(photo) != null)) {
-      photos.sort((first, second) {
-        final time = _shotAt(first)!.compareTo(_shotAt(second)!);
-        return time != 0
-            ? time
-            : BigInt.parse(first['id'] as String)
-                  .compareTo(BigInt.parse(second['id'] as String));
-      });
-    }
+    final photos = _ordered(batch);
     final eligible = photos
         .where((p) => _canSelect(p) && !_isDetectedCardPhoto(p))
         .toList();
@@ -1643,27 +1750,15 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
                     color: statusColor,
                     soft: statusBackground,
                   ),
-                  if (status == 'CARD' &&
-                      batch['cardTail'] != null &&
-                      cardIds.length == 1 &&
-                      cardIds.single == batch['targetCardId'])
-                    TextButton(
-                      onPressed: () {
-                        final station = _station!;
-                        final anchor = photos.firstWhere(
-                          (p) => p['assignedCardId'] == cardIds.single,
-                        );
-                        showBatchCreativeDrawer(
-                          context,
-                          _label(batch),
-                          () => widget.call('getBatchCreativeSets', [
-                            station,
-                            anchor['id'],
-                            cardIds.single,
-                          ]),
-                        );
-                      },
-                      child: const Text('AI 成片'),
+                  if (_canWrite &&
+                      !_selecting &&
+                      photos.any(_tourist) &&
+                      _reviewing)
+                    FilledButton.tonal(
+                      onPressed: _working || _loading
+                          ? null
+                          : () => _resolveBatch(batch, photos),
+                      child: const Text('处理归集'),
                     ),
                   if (cardIds.length > 1)
                     StatusTag(
@@ -2082,6 +2177,8 @@ class _PhotoBatchTimelineState extends State<PhotoBatchTimeline> {
             ),
             onPressed: !enabled
                 ? null
+                : _reviewing && _tourist(after)
+                ? () => _resolveBatch(batch, photos, after)
                 : () => _repartition(
                     '切分',
                     [batch],
