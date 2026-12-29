@@ -10,10 +10,12 @@ class StickerPreview extends StatefulWidget {
     required this.cells,
     required this.lines,
     this.registration = false,
+    this.selected,
     this.onSelect,
     this.onMove,
   });
-  final ValueChanged<int>? onSelect;
+  final int? selected;
+  final ValueChanged<int?>? onSelect;
   final void Function(int, double, double)? onMove;
   final List<Placement> cells;
   final bool lines, registration;
@@ -105,7 +107,20 @@ class _StickerPreviewState extends State<StickerPreview> {
                             : null,
                         child: const Text('整页'),
                       ),
-                      if (bounds.maxWidth > 420)
+                      if (widget.selected case final index?)
+                        Flexible(
+                          child: Text(
+                            widget.lines
+                                ? '已选第 ${index + 1} 枚 · 打印全部刀线'
+                                : '已选第 ${index + 1} 枚 · 红线仅预览',
+                            style: WorkText.detail.copyWith(
+                              color: WorkstationStyle.bad,
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        )
+                      else if (bounds.maxWidth > 420)
                         const Text('拖动贴纸 · 滚轮缩放', style: WorkText.detail),
                     ],
                   );
@@ -136,6 +151,12 @@ class _StickerPreviewState extends State<StickerPreview> {
                                   height: h * scale,
                                   child: const ColoredBox(color: Colors.black),
                                 ),
+                            Positioned.fill(
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => widget.onSelect?.call(null),
+                              ),
+                            ),
                             for (final (i, c) in cells.indexed)
                               Positioned(
                                 left: c.x * scale,
@@ -168,10 +189,17 @@ class _StickerPreviewState extends State<StickerPreview> {
                                   ),
                                 ),
                               ),
-                            if (widget.lines)
+                            if (widget.lines || widget.selected != null)
                               Positioned.fill(
                                 child: IgnorePointer(
-                                  child: CustomPaint(painter: _CutLines(cells)),
+                                  child: CustomPaint(
+                                    painter: _CutLines(
+                                      cells,
+                                      widget.lines,
+                                      widget.selected,
+                                      _transform,
+                                    ),
+                                  ),
                                 ),
                               ),
                           ],
@@ -187,17 +215,26 @@ class _StickerPreviewState extends State<StickerPreview> {
 }
 
 class _CutLines extends CustomPainter {
-  _CutLines(this.cells);
+  _CutLines(this.cells, this.showAll, this.selected, this.transform)
+    : super(repaint: transform);
   final List<Placement> cells;
+  final bool showAll;
+  final int? selected;
+  final TransformationController transform;
 
   @override
   void paint(Canvas canvas, Size size) {
     final scale = size.width / 210;
+    final zoom = transform.value.getMaxScaleOnAxis();
     final pen = Paint()
-      ..color = WorkstationStyle.bad
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1;
-    for (final c in cells) {
+      ..strokeJoin = StrokeJoin.round;
+    for (final (i, c) in cells.indexed) {
+      final highlighted = i == selected;
+      if (!showAll && !highlighted) continue;
+      pen
+        ..color = highlighted ? const Color(0xffe12235) : WorkstationStyle.bad
+        ..strokeWidth = (highlighted ? 2.5 : 1) / zoom;
       final line = Path()
         ..addPolygon([
           for (final p in c.art.outline)
@@ -208,5 +245,6 @@ class _CutLines extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_CutLines old) => old.cells != cells;
+  bool shouldRepaint(_CutLines old) =>
+      old.cells != cells || old.showAll != showAll || old.selected != selected;
 }

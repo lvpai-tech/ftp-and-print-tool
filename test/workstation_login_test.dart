@@ -137,7 +137,7 @@ void main() {
       ..transferConfigured = true
       ..transferActive = true
       ..activeStations = ['A08', 'A99'];
-    expect(session.signOutBlockers, [contains('A08、A99'), contains('关闭自动打印')]);
+    expect(session.signOutBlockers, [contains('A08、A99'), contains('暂停自动打印')]);
     session.transferActive = false;
     session.activeStations = [];
     bridge.snapshot = {};

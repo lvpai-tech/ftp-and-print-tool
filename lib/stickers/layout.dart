@@ -92,18 +92,25 @@ typedef SizedSticker = ({
 });
 typedef Placement = ({SizedSticker art, double x, double y});
 
-// A4 portrait. The registration origin is the top-left of the black square.
-// Keep artwork clear of the 20 mm arms and the sensor search area.
-const markInset = 10.0;
-const cutMargin = markInset + 22;
+// Studio 5, Portrait 4, A4 portrait. The 5/8" inset displays as 15.88 mm.
+// The registration origin is on the stroke centreline, not the ink edge.
+const markInset = 15.875;
+const markLength = 20.0;
+const markThickness = .5;
+const cutMargin = markInset + markLength + 2;
 const markWidth = 210 - 2 * markInset;
 const markHeight = 297 - 2 * markInset;
+const _inkStart = markInset - markThickness / 2;
+const _square = 5.0 + markThickness;
+const _arm = markLength + markThickness;
+const _right = _inkStart + markWidth;
+const _bottom = _inkStart + markHeight;
 const registrationRects = [
-  (markInset, markInset, 5.0, 5.0),
-  (markInset + markWidth - 20, markInset - .25, 20.25, .5),
-  (markInset + markWidth - .25, markInset, .5, 20.0),
-  (markInset - .25, markInset + markHeight - 20, .5, 20.25),
-  (markInset, markInset + markHeight - .25, 20.0, .5),
+  (_inkStart, _inkStart, _square, _square),
+  (_right - markLength, _inkStart, _arm, markThickness),
+  (_right, _inkStart, markThickness, _arm),
+  (_inkStart, _bottom - markLength, markThickness, _arm),
+  (_inkStart, _bottom, _arm, markThickness),
 ];
 
 class StickerSheet {
@@ -112,11 +119,23 @@ class StickerSheet {
   double get _width => 210 - 2 * _margin;
   double get _height => 297 - 2 * _margin;
 
-  StickerSheet._(this.columns, this.rows, this._art, this.border, this._margin);
+  StickerSheet._(
+    this.columns,
+    this.rows,
+    this._compact,
+    this._art,
+    this.border,
+    this._margin,
+  );
   final int columns, rows;
+  final ({int columns, int rows}) _compact;
   final double border;
   final List<SizedSticker> _art;
+
+  // The regular grid reserves a gap for each cell. Neither grid limits
+  // manually placed stickers, which may have different aspect ratios.
   int get capacity => columns * rows;
+  int get compactCapacity => _compact.columns * _compact.rows;
 
   factory StickerSheet(
     List<Sticker> images, {
@@ -138,17 +157,25 @@ class StickerSheet {
         height: length * m.height / longest,
       );
     }).toList();
-    int fit(double available, Iterable<double> sides) {
+    int fit(double available, Iterable<double> sides, double gap) {
       final side = sides.isEmpty ? length : sides.reduce(max);
-      return (available / (side + 2 * border + _gap)).floor();
+      return (available / (side + 2 * border + gap)).floor();
     }
 
     final margin = registration ? cutMargin : 15.0;
-    final columns = fit(210 - 2 * margin, sizes.map((s) => s.width));
-    final rows = fit(297 - 2 * margin, sizes.map((s) => s.height));
+    int across(double gap) =>
+        fit(210 - 2 * margin, sizes.map((s) => s.width), gap);
+    int down(double gap) =>
+        fit(297 - 2 * margin, sizes.map((s) => s.height), gap);
+    final compact = (columns: across(0), rows: down(0));
+    var columns = across(_gap), rows = down(_gap);
+    if (images.length > columns * rows) {
+      columns = compact.columns;
+      rows = compact.rows;
+    }
     if (images.length > columns * rows) {
       throw FormatException(
-        '当前尺寸每页最多 ${columns * rows} 枚，已选 ${images.length} 张。请缩小尺寸或减少图片。',
+        '当前尺寸网格可排 ${columns * rows} 枚，已选 ${images.length} 张。请缩小尺寸或减少图片。',
       );
     }
     final art = <SizedSticker>[];
@@ -161,22 +188,69 @@ class StickerSheet {
         outline: stickerContour(image.mask, size.width, size.height, border),
       ));
     }
-    return StickerSheet._(columns, rows, art, border, margin);
+    return StickerSheet._(columns, rows, compact, art, border, margin);
   }
 
-  List<Placement> arrange({bool fill = false}) {
+  List<Placement> arrange({bool fill = false, bool compact = false}) {
     if (_art.isEmpty) return [];
+    final count = fill ? (compact ? compactCapacity : capacity) : _art.length;
     return [
-      for (int i = 0; i < (fill ? capacity : _art.length); i++)
-        slot(i, _art[i % _art.length]),
+      for (int i = 0; i < count; i++)
+        slot(i, _art[i % _art.length], compact: compact),
     ];
   }
 
-  Placement slot(int i, SizedSticker art) => (
-    art: art,
-    x: _margin + (i % columns + .5) * _width / columns - art.width / 2,
-    y: _margin + (i ~/ columns + .5) * _height / rows - art.height / 2,
-  );
+  List<Placement> rearrange(List<Placement> cells, {bool compact = false}) => [
+    for (final (i, c) in cells.indexed)
+      slot(i, c.art, compact: compact || cells.length > capacity),
+  ];
+
+  Placement slot(int i, SizedSticker art, {bool compact = false}) {
+    final cols = compact ? _compact.columns : columns;
+    final lines = compact ? _compact.rows : rows;
+    RangeError.checkValueInInterval(i, 0, cols * lines - 1);
+    return (
+      art: art,
+      x: _margin + (i % cols + .5) * _width / cols - art.width / 2,
+      y: _margin + (i ~/ cols + .5) * _height / lines - art.height / 2,
+    );
+  }
+
+  // Keep the existing sheet stationary. Try evenly spaced positions first,
+  // then sweep the top edge and every lower edge of the occupied rectangles.
+  Placement? findSpace(List<Placement> cells, SizedSticker art) {
+    final compact = cells.length >= capacity;
+    final count = compact ? compactCapacity : capacity;
+    for (var i = 0; i < count; i++) {
+      final p = slot(i, art, compact: compact);
+      if (!cells.any((c) => overlaps(c, p))) return p;
+    }
+    final start = _margin + border;
+    final sorted = [...cells]..sort((a, b) => a.x.compareTo(b.x));
+    for (final gap in [1.0, 0.0]) {
+      final space = 2 * border + gap;
+      final rows = {
+        start,
+        for (final c in cells) c.y + c.art.height + space,
+      }.toList()..sort();
+      for (final y in rows) {
+        if (y + art.height > 297 - start + _epsilon) break;
+        var x = start;
+        for (final c in sorted) {
+          if (c.y + c.art.height + space <= y + _epsilon ||
+              y + art.height + space <= c.y + _epsilon) {
+            continue;
+          }
+          if (x + art.width + space <= c.x + _epsilon) break;
+          x = max(x, c.x + c.art.width + space);
+        }
+        if (x + art.width <= 210 - start + _epsilon) {
+          return (art: art, x: x, y: y);
+        }
+      }
+    }
+    return null;
+  }
 
   Placement move(Placement c, double dx, double dy) {
     final edge = _margin + border;
@@ -187,11 +261,13 @@ class StickerSheet {
     );
   }
 
+  static const _epsilon = 1e-8;
+
   bool overlaps(Placement a, Placement b) =>
-      a.x < b.x + b.art.width + 2 * border &&
-      b.x < a.x + a.art.width + 2 * border &&
-      a.y < b.y + b.art.height + 2 * border &&
-      b.y < a.y + a.art.height + 2 * border;
+      a.x < b.x + b.art.width + 2 * border - _epsilon &&
+      b.x < a.x + a.art.width + 2 * border - _epsilon &&
+      a.y < b.y + b.art.height + 2 * border - _epsilon &&
+      b.y < a.y + a.art.height + 2 * border - _epsilon;
 
   bool hasOverlap(List<Placement> cells) {
     for (var i = 0; i < cells.length; i++) {
@@ -207,7 +283,7 @@ typedef StickerPaths = List<List<Point<double>>>;
 
 // Freeze absolute A4 coordinates once, including manual moves and duplicates.
 class StickerSnapshot {
-  StickerSnapshot(List<Placement> cells)
+  StickerSnapshot(List<Placement> cells, {this.printLines = false})
     : _cells = List.unmodifiable(cells),
       paths = List.unmodifiable([
         for (final c in cells)
@@ -218,10 +294,11 @@ class StickerSnapshot {
 
   final List<Placement> _cells;
   final StickerPaths paths;
+  final bool printLines;
 
   String get svg => _svg(paths);
   Future<Uint8List> printPdf(bool registration) =>
-      _pdf(_cells, lines: svg, registration: registration);
+      _pdf(_cells, lines: printLines ? svg : null, registration: registration);
 }
 
 Future<Uint8List> stickerPdf(

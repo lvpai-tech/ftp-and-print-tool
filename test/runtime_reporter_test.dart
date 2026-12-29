@@ -59,6 +59,37 @@ void main() {
     expect(sent.map((e) => e['session']).toSet(), hasLength(1));
   });
 
+  test('退出和慢请求相遇时串行结束完整主机并保留打印档案', () async {
+    final gate = Completer<void>();
+    final sent = <RuntimeBody>[];
+    bool locked = false;
+    final reporter = RuntimeReporter(
+      () => locked
+          ? null
+          : {
+              'scenicId': '1',
+              'host': {'kind': 'DESKTOP', 'mode': 'FOREGROUND'},
+              'print': {'token': 'print'},
+              'stations': [],
+            },
+      (body) async {
+        sent.add(body);
+        await gate.future;
+      },
+    );
+    final first = reporter.tick();
+    locked = true;
+    final ending = reporter.stop();
+    gate.complete();
+    await first;
+    await ending;
+    expect(sent, hasLength(2));
+    expect(sent.last['host'], sent.first['host']);
+    expect(sent.last['print'], sent.first['print']);
+    expect(sent.last['stopped'], true);
+    reporter.dispose();
+  });
+
   test('慢请求不重叠，失败退避后只提交最新状态', () async {
     final gate = Completer<void>();
     int t = 0;

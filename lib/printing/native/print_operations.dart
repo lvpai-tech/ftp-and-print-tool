@@ -76,7 +76,6 @@ extension _PrintOperations on NativePrintRuntime {
       if (!_listing) _refreshLater();
     });
     if (readOnly) return;
-    _scheduleAuto();
     _scheduleMonitor();
   }
 
@@ -518,7 +517,7 @@ extension _PrintOperations on NativePrintRuntime {
     bool eligible(PrintJson? value) =>
         value?['workOffline'] == false &&
         const {0x02, 0x80, 0x82}.contains(value?['windowsStatus']);
-    bool monitoring() => _visible || (_auto && reading['autoPrint'] == true);
+    bool monitoring() => _visible || _autoPrinters.contains(printer);
     if (!eligible(reading) || !monitoring()) {
       _quickChecks.remove(printer)?.cancel();
       return;
@@ -556,7 +555,7 @@ extension _PrintOperations on NativePrintRuntime {
       for (final device in _devices) {
         final printer = device['printer'] as String;
         if (_printing.containsKey(printer) ||
-            (!_visible && !_reporting && device['autoPrint'] != true)) {
+            (!_visible && !_reporting && !_autoPrinters.contains(printer))) {
           continue;
         }
         _track(_probe(printer));
@@ -840,15 +839,10 @@ extension _PrintOperations on NativePrintRuntime {
                   : '状态变化',
             );
           }
-          if (_auto &&
+          if (_autoPrinters.contains(printer) &&
               reading['status'] == 'ready' &&
               const {'offline', 'fault'}.contains(before?['status'])) {
-            final retry = _retryAutoPrinter;
-            if (retry == null) {
-              _wakeAuto();
-            } else {
-              retry(printer);
-            }
+            _wakePrinter(printer);
             await _writeDiagnostic(reading, '恢复派单检查');
           }
           _emit();

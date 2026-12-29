@@ -1,7 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lvpai_ftp_client/printing/print_bridge.dart';
+import 'package:lvpai_ftp_client/runtime_reporter.dart';
+import 'package:lvpai_ftp_client/workstation_session.dart';
 import 'package:lvpai_ftp_client/workstation_account.dart';
 import 'package:lvpai_ftp_client/workstation_channel.dart';
 
@@ -12,6 +16,180 @@ class _Account extends WorkstationAccount {
 }
 
 void main() {
+  test('握手退避独立随机，连续失败封顶一分钟', () {
+    for (final (attempt, low, high) in [
+      (0, 1, 14),
+      (1, 5, 30),
+      (2, 15, 60),
+      (999, 15, 60),
+    ]) {
+      expect(workstationRetryDelay(attempt, (_) => 0), Duration(seconds: low));
+      expect(
+        workstationRetryDelay(attempt, (bound) => bound - 1),
+        Duration(seconds: high),
+      );
+    }
+  });
+
+  for (final mobile in [false, true]) {
+    test('${mobile ? '安卓' : '桌面'}断线等待握手期间按时 HTTP 续租，退出取消重连', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final account = _Account(Uri.parse('http://127.0.0.1:${server.port}'));
+      final dropped = Completer<void>();
+      final sockets = <WebSocket>[];
+      var syncs = 0, posts = 0;
+      final channel = WorkstationChannel(
+        account,
+        '5',
+        () => syncs++,
+        (state) {
+          if (state == LinkState.polling && !dropped.isCompleted) {
+            dropped.complete();
+          }
+        },
+        uploadsOnly: mobile,
+        jitter: (bound) => bound - 1,
+      );
+      addTearDown(() async {
+        channel.dispose();
+        await server.close(force: true);
+      });
+      final leases = [
+        {'id': '7', 'grantId': '11', 'proof': 'b' * 64},
+      ];
+      final data = {
+        'renewed': ['7'],
+        'items': [],
+        'version': 'v',
+      };
+      server.listen((request) async {
+        if (request.method == 'POST') {
+          posts++;
+          expect(request.uri.path, endsWith('/scenics/5/pulse'));
+          expect(jsonDecode(await utf8.decoder.bind(request).join()), {
+            'leases': leases,
+            if (mobile) 'uploadsOnly': true,
+          });
+          request.response.write(jsonEncode({'code': 200, 'data': data}));
+          await request.response.close();
+          return;
+        }
+        final socket = await WebSocketTransformer.upgrade(
+          request,
+          protocolSelector: (offered) => offered.single,
+        );
+        sockets.add(socket);
+        socket.listen((message) {
+          final frame = jsonDecode(message as String) as Map;
+          socket.add(jsonEncode({'id': frame['id'], 'data': data}));
+        });
+      });
+      await channel.start();
+      expect((await channel.pulse(leases)).renewed, {'7'});
+      await sockets.single.close();
+      await dropped.future.timeout(const Duration(seconds: 2));
+      expect(channel.ready, isFalse);
+      expect(syncs, 1);
+      final response = await channel
+          .pulse(leases)
+          .timeout(const Duration(seconds: 2));
+      expect(response.renewed, {'7'});
+      expect(posts, 1);
+      expect(sockets, hasLength(1));
+      channel.dispose();
+      await channel.start();
+      expect(sockets, hasLength(1));
+    });
+  }
+
+  test('安卓复用连接、后台暂停后重新核权，只在退出时结束该会话', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final account = _Account(Uri.parse('http://127.0.0.1:${server.port}'));
+    final session = WorkstationSession(
+      PrintBridge(),
+      account: account,
+      uploadsOnly: true,
+    )..scenic = (id: '5', name: '入口', code: 'A');
+    final desktop = WorkstationSession(PrintBridge(), account: account)
+      ..scenic = session.scenic;
+    expect(runtimeBody(desktop, [])?['host'], {
+      'kind': 'DESKTOP',
+      'mode': 'FOREGROUND',
+    });
+    desktop.workspaceLocked = true;
+    expect(runtimeBody(desktop, []), isNull);
+    desktop.dispose();
+    final reports = StreamController<Map>();
+    final events = StreamIterator(reports.stream);
+    final sockets = <WebSocket>[];
+    addTearDown(() async {
+      session.dispose();
+      await events.cancel();
+      await reports.close();
+      for (final socket in sockets) {
+        await socket.close();
+      }
+      await server.close(force: true);
+    });
+    server.listen((request) async {
+      expect(request.method, 'GET');
+      final socket = await WebSocketTransformer.upgrade(
+        request,
+        protocolSelector: (protocols) => protocols.single,
+      );
+      sockets.add(socket);
+      socket.listen((event) {
+        final frame = jsonDecode(event as String) as Map;
+        final body = frame['body'] as Map;
+        final pulse = frame['type'] == 'pulse';
+        if (pulse) {
+          expect(body['uploadsOnly'], true);
+        } else {
+          expect(body.containsKey('print'), isFalse);
+          reports.add(body);
+        }
+        socket.add(
+          jsonEncode({
+            'id': frame['id'],
+            'data': pulse
+                ? {'renewed': [], 'items': [], 'version': 'v1'}
+                : {'accepted': 1, 'rejected': 0},
+          }),
+        );
+      });
+    });
+    session.attachRuntime(
+      (mode) => runtimeBody(session, [], mode: mode),
+      () async {
+        final connection = session.channel!;
+        await connection.pulse([]);
+        session.runtimeSynced(connection);
+      },
+    );
+    Future<Map> next() async {
+      expect(await events.moveNext().timeout(const Duration(seconds: 3)), true);
+      return events.current;
+    }
+
+    await session.runtimeActivity(foreground: true, active: true);
+    final first = await next();
+    expect(first['host'], {'kind': 'ANDROID', 'mode': 'FOREGROUND'});
+    await session.runtimeActivity(foreground: false, active: true);
+    expect((await next())['host']['mode'], 'BACKGROUND');
+    expect(sockets, hasLength(1));
+    await session.runtimeActivity(foreground: false, active: false);
+    expect((await next())['host']['mode'], 'PAUSED');
+    expect(session.channel, isNull);
+    await session.runtimeActivity(foreground: true, active: true);
+    final resumed = await next();
+    expect(sockets, hasLength(2));
+    expect(resumed['session'], first['session']);
+    expect(resumed['sequence'], 4);
+    await session.closeWorkspace();
+    expect((await next())['stopped'], true);
+    expect(session.channel, isNull);
+  });
+
   test('握手被拒绝时使用 HTTP 心跳和上报，服务不可用时明确报错', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final account = _Account(Uri.parse('http://127.0.0.1:${server.port}'));
@@ -73,6 +251,7 @@ void main() {
       () => notifications++,
       statuses.add,
       onJobs: () => jobs++,
+      jitter: (_) => 0,
       timeout: const Duration(milliseconds: 600),
     );
     addTearDown(() async {

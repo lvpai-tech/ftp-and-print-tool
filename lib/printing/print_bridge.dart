@@ -81,6 +81,9 @@ class PrintBridge extends ChangeNotifier {
       backgroundPrinting;
   bool get queryBusy =>
       working || showPrinting && !readOnly && !backgroundPrinting;
+  bool autoEnabled(String printer) =>
+      (state['autoPrinters'] as List?)?.contains(printer) == true;
+
   Iterable<Json> get printerStates =>
       (state['printerStates'] as List? ?? const []).whereType<Json>();
 
@@ -335,7 +338,7 @@ class PrintBridge extends ChangeNotifier {
     }
     final browse = readOnly && NativePrintRuntime.viewCommands.contains(method);
     final stopAuto =
-        method == 'autoPrint' && args.length == 1 && args[0] == false;
+        method == 'autoPrint' && args.firstOrNull == false;
     final recover =
         method == 'recoverPrintJob' && state['manualPrintBusy'] != true;
     if ((browse ? queryBusy : busy) && !stopAuto && (!recover || working)) {

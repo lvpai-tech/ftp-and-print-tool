@@ -31,9 +31,11 @@ class _StickerPageState extends State<StickerPage> {
   final _border = TextEditingController(text: '2');
   late StickerSheet? _sheet = StickerSheet([], registration: _registration);
   List<Placement> _cells = [];
-  int _selected = 0;
+  int? _selected;
   bool _registration = Platform.isWindows;
-  ({String id, StickerPaths paths})? _printedJob;
+  bool _printLines = false;
+  ({String id, String printer, StickerPaths paths})? _printedJob;
+  final _cutButton = GlobalKey();
   String? _device;
 
   Future<void> _detect() async {
@@ -73,33 +75,43 @@ class _StickerPageState extends State<StickerPage> {
 
   List<Placement>? _beforeFill;
   String? _layoutError;
+  bool _noSpace = false;
 
-  void _edit(List<Placement> cells, int selected) {
+  void _edit(List<Placement> cells, int? selected) {
     _printedJob = null;
     _cells = cells;
     _selected = selected;
     _fill = false;
+    _noSpace = false;
     _beforeFill = null;
     _message = null;
   }
 
-  void _copy(int index) {
+  void _copy({bool rearrange = false}) {
     final sheet = _sheet!;
-    final art = _cells[index].art;
-    for (int i = 0; i < sheet.capacity; i++) {
-      final next = sheet.slot(i, art);
-      if (!_cells.any((c) => sheet.overlaps(c, next))) {
-        _edit([..._cells, next], _cells.length);
-        return;
-      }
+    final selected = _cells[_selected ?? 0];
+    final next = sheet.findSpace(_cells, selected.art);
+    if (next != null) {
+      _edit([..._cells, next], _cells.length);
+      return;
     }
-    _error = true;
-    _message = '没有空闲格位，请移动贴纸或先点「自动排版」。';
+    // Only compact automatically if the original grid is still untouched.
+    final regular =
+        _cells.length == sheet.capacity &&
+        _cells.indexed.every((e) => e.$2 == sheet.slot(e.$1, e.$2.art));
+    if ((regular || rearrange) && _cells.length < sheet.compactCapacity) {
+      _edit(
+        sheet.rearrange([..._cells, selected], compact: true),
+        _cells.length,
+      );
+      return;
+    }
+    _noSpace = true;
   }
 
   void _remove(int index) {
     final rest = [..._cells]..removeAt(index);
-    _edit(rest, _selected.clamp(0, rest.length - 1));
+    _edit(rest, _selected?.clamp(0, rest.length - 1));
     // A deleted design must not reappear on fill or count against capacity.
     final remaining = rest.map((c) => c.art.png).toSet();
     if (remaining.length != _art.length) {
@@ -114,9 +126,7 @@ class _StickerPageState extends State<StickerPage> {
   }
 
   void _autoArrange() {
-    _edit([
-      for (final (i, c) in _cells.indexed) _sheet!.slot(i, c.art),
-    ], _selected);
+    _edit(_sheet!.rearrange(_cells), _selected);
   }
 
   bool _fill = false, _busy = false;
@@ -132,6 +142,7 @@ class _StickerPageState extends State<StickerPage> {
 
   void _reflow() {
     _printedJob = null;
+    _noSpace = false;
     _beforeFill = null;
     _message = null;
     try {
@@ -144,13 +155,16 @@ class _StickerPageState extends State<StickerPage> {
       final sheet = _sheet!;
       if (_fill || _cells.isEmpty) {
         _cells = sheet.arrange(fill: _fill);
-        _selected = 0;
+        _selected = null;
       } else {
         final resized = {for (final c in sheet.arrange()) c.art.png: c.art};
-        _cells = [
-          for (final (i, c) in _cells.indexed)
-            sheet.slot(i, resized[c.art.png]!),
+        final updated = [
+          for (final c in _cells) (art: resized[c.art.png]!, x: c.x, y: c.y),
         ];
+        // Mixed sizes can fit by hand even when the largest-item grid cannot.
+        _cells = updated.length <= sheet.compactCapacity
+            ? sheet.rearrange(updated)
+            : [for (final c in updated) sheet.move(c, 0, 0)];
       }
       _layoutError = null;
     } on FormatException catch (e) {
@@ -188,6 +202,7 @@ class _StickerPageState extends State<StickerPage> {
       _art = [];
       _cells = [];
       _fill = false;
+      _printLines = false;
       _reflow();
     });
     final images = await compute(
@@ -224,6 +239,7 @@ class _StickerPageState extends State<StickerPage> {
       grid: (columns: _sheet!.columns, rows: _sheet!.rows),
     );
     final registration = _registration;
+    final snapshot = StickerSnapshot(cells, printLines: _printLines);
     final printer = await showDialog<String>(
       context: context,
       builder: (_) => PickupPrinterDialog(
@@ -231,14 +247,16 @@ class _StickerPageState extends State<StickerPage> {
         printer: _printer,
         paper: paper,
         a4Document: '贴纸',
-        fileName:
-            '${cells.length} 枚贴纸 · 打印红色刀线${registration ? ' · 含定位标记' : ''}',
+        fileName: [
+          '${cells.length} 枚贴纸',
+          snapshot.printLines ? '打印红色刀线' : '不打印红色刀线',
+          if (registration) '含定位标记',
+        ].join(' · '),
       ),
     );
     if (printer == null || !mounted) return;
     _printer = printer;
     _printedJob = null;
-    final snapshot = StickerSnapshot(cells);
     final bytes = await compute(snapshot.printPdf, registration);
     final temp = await Directory.systemTemp.createTemp('zhenji-stickers-');
     try {
@@ -261,10 +279,25 @@ class _StickerPageState extends State<StickerPage> {
           result['jobId'] == null) {
         throw StateError('送打结果未确认，请先检查系统队列和出纸情况');
       }
+      _printLines = false;
       if (registration && identical(cells, _cells) && _registration) {
-        _printedJob = (id: result['jobId'].toString(), paths: snapshot.paths);
+        _printedJob = (
+          id: result['jobId'].toString(),
+          printer: printer,
+          paths: snapshot.paths,
+        );
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final button = _cutButton.currentContext;
+          if (button != null && _printedJob != null) {
+            Scrollable.ensureVisible(
+              button,
+              alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+            );
+          }
+        });
+      } else {
+        _message = '已提交至「$printer」 · 任务 ${result['jobId']}，请核对出纸。';
       }
-      _message = '已提交至「$printer」 · 任务 ${result['jobId']}，请核对出纸。';
     } finally {
       try {
         await temp.delete(recursive: true);
@@ -321,13 +354,156 @@ class _StickerPageState extends State<StickerPage> {
     );
   }
 
+  Widget _step(
+    int number,
+    String title, {
+    required bool active,
+    Widget? trailing,
+  }) => Row(
+    spacing: 10,
+    children: [
+      CircleAvatar(
+        radius: 13,
+        backgroundColor: active
+            ? WorkstationStyle.accentSoft
+            : WorkstationStyle.bg,
+        child: Text(
+          '$number',
+          style: WorkText.action.copyWith(
+            color: active ? WorkstationStyle.brandText : WorkstationStyle.muted,
+          ),
+        ),
+      ),
+      Expanded(child: Text(title, style: WorkText.card)),
+      ?trailing,
+    ],
+  );
+
+  Widget _output(List<Placement> cells, bool enabled) {
+    final windows = Platform.isWindows;
+    final job = _printedJob;
+    final ready = windows && _registration && job != null;
+    final printPage = enabled ? () => _run(() => _print(cells)) : null;
+    const printer = WorkGlyph(WorkIcon.printer);
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      color: WorkstationStyle.card,
+      shape: WorkstationStyle.panelShape,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 12,
+          children: [
+            if (windows)
+              _step(
+                1,
+                '打印贴纸',
+                active: !ready,
+                trailing: ready
+                    ? const StatusTag(
+                        label: '已提交',
+                        color: WorkstationStyle.ok,
+                        soft: WorkstationStyle.okSoft,
+                      )
+                    : null,
+              )
+            else
+              const Text('打印贴纸', style: WorkText.card),
+            Text(
+              '本页 ${_cells.length} 枚 · 210 × 297 mm',
+              style: WorkText.detail,
+            ),
+            if (windows)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: const Text('打印三点定位标记', style: WorkText.body),
+                value: _registration,
+                onChanged: _busy
+                    ? null
+                    : (v) => setState(() {
+                        _registration = v!;
+                        _reflow();
+                      }),
+              ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text('显示并打印红色刀线', style: WorkText.body),
+              value: _printLines,
+              onChanged: _busy ? null : (v) => setState(() => _printLines = v!),
+            ),
+            if (ready) ...[
+              OutlinedButton.icon(
+                onPressed: printPage,
+                icon: printer,
+                label: const Text('重新打印本页'),
+              ),
+              WorkstationSelectableText(
+                '任务 ${job.id} · ${job.printer}',
+                style: WorkText.detail.copyWith(color: WorkstationStyle.muted),
+              ),
+            ] else
+              FilledButton.icon(
+                onPressed: printPage,
+                icon: printer,
+                label: const Text('选择打印机并打印'),
+              ),
+            if (windows) ...[
+              const Divider(height: 12),
+              _step(
+                2,
+                '切割贴纸',
+                active: ready,
+                trailing: TextButton(
+                  onPressed: _busy ? null : () => _run(_detect),
+                  child: const Text('检测切割机'),
+                ),
+              ),
+              Text(
+                _device ?? 'Silhouette Portrait 4 · USB',
+                style: WorkText.body,
+              ),
+              Text(
+                ready
+                    ? '核对出纸后装垫，黑色方块朝左上。'
+                    : _registration
+                    ? '按 A4 原尺寸打印，改动排版后需重印。'
+                    : '切割前请勾选三点定位标记并重新打印。',
+                style: WorkText.detail,
+              ),
+              FilledButton.icon(
+                key: _cutButton,
+                onPressed: enabled && ready ? () => _run(_cut) : null,
+                icon: const Icon(Icons.content_cut_rounded, size: 20),
+                label: const Text('切割本页'),
+              ),
+            ],
+            if (_busy) const LinearProgressIndicator(),
+            if (_message != null)
+              WorkstationSelectableText(
+                _message!,
+                style: WorkText.body.copyWith(
+                  color: _error ? WorkstationStyle.bad : WorkstationStyle.ink,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, bounds) {
       final wide = bounds.maxWidth >= 800;
+      final separateOutput = bounds.maxWidth >= 1120;
       final sheet = _sheet;
-      final excess = sheet != null && _cells.length > sheet.capacity;
-      final cells = sheet == null || excess ? <Placement>[] : _cells;
+      final cells = sheet == null ? <Placement>[] : _cells;
+      final selected = cells.isEmpty ? null : _selected;
+      final compact = sheet != null && cells.length > sheet.capacity;
+      final fitsGrid = sheet != null && cells.length <= sheet.compactCapacity;
       final overlap = sheet?.hasOverlap(cells) ?? false;
       final enabled = !_busy && cells.isNotEmpty;
       final controls = Card.outlined(
@@ -357,7 +533,9 @@ class _StickerPageState extends State<StickerPage> {
                 )
               else if (sheet != null)
                 Text(
-                  '${sheet.columns} 列 × ${sheet.rows} 行 · 每页最多 ${sheet.capacity} 枚',
+                  compact
+                      ? '自由排版 · ${cells.length} 枚'
+                      : '自动排版 ${sheet.columns} 列 × ${sheet.rows} 行 · ${sheet.capacity} 枚',
                   style: WorkText.card,
                 ),
               if (_cells.isNotEmpty && sheet != null) ...[
@@ -381,8 +559,8 @@ class _StickerPageState extends State<StickerPage> {
                     ),
                     IconButton(
                       tooltip: '增加一枚',
-                      onPressed: !_busy && _cells.length < sheet.capacity
-                          ? () => setState(() => _copy(_selected))
+                      onPressed: enabled && !overlap
+                          ? () => setState(() => _copy())
                           : null,
                       icon: const Icon(Icons.add, size: 18),
                     ),
@@ -393,146 +571,102 @@ class _StickerPageState extends State<StickerPage> {
                   runSpacing: 4,
                   children: [
                     OutlinedButton(
-                      onPressed: enabled && cells.length < sheet.capacity
-                          ? () => setState(() => _copy(_selected))
+                      onPressed: enabled && !overlap
+                          ? () => setState(() => _copy())
                           : null,
                       child: const Text('复制'),
                     ),
                     OutlinedButton(
-                      onPressed: enabled && cells.length > 1
-                          ? () => setState(() => _remove(_selected))
+                      onPressed: enabled && cells.length > 1 && selected != null
+                          ? () => setState(() => _remove(selected))
                           : null,
                       child: const Text('删除'),
                     ),
                     OutlinedButton(
-                      onPressed: enabled ? () => setState(_autoArrange) : null,
+                      onPressed: enabled && fitsGrid
+                          ? () => setState(_autoArrange)
+                          : null,
                       child: const Text('自动排版'),
                     ),
                   ],
                 ),
-                if (excess || overlap)
+                if (overlap)
                   Text(
-                    excess ? '数量超出本页容量，请减少数量或缩小图案。' : '贴纸或白边有重叠，请拖开或自动排版。',
+                    fitsGrid ? '贴纸或白边有重叠，请拖开或自动排版。' : '贴纸或白边有重叠，请拖开、缩小图案或减少数量。',
                     style: WorkText.detail.copyWith(
                       color: WorkstationStyle.bad,
                     ),
                   ),
+                if (_noSpace) ...[
+                  const Text('没有足够的连续空位，请移动贴纸或缩小图案。', style: WorkText.detail),
+                  if (cells.length < sheet.compactCapacity)
+                    OutlinedButton(
+                      onPressed: enabled
+                          ? () => setState(() => _copy(rearrange: true))
+                          : null,
+                      child: const Text('紧凑排版并添加'),
+                    ),
+                ],
               ],
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                title: Text(
-                  sheet == null ? '重复排满' : '重复排满 ${sheet.capacity} 枚',
-                  style: WorkText.body,
-                ),
-                value: _fill,
-                onChanged: enabled
-                    ? (v) => setState(() {
-                        _printedJob = null;
-                        _fill = v!;
-                        if (_fill) {
-                          _beforeFill = _cells;
-                          _cells = sheet!.arrange(fill: true);
-                        } else {
-                          _cells = _beforeFill ?? sheet!.arrange();
-                          _beforeFill = null;
-                        }
-                        _selected = 0;
-                        _message = null;
-                      })
-                    : null,
-              ),
-              const Divider(height: 8),
-              Text(
-                '本页 ${_cells.length} 枚 · 210 × 297 mm',
-                style: WorkText.card,
-              ),
-              if (Platform.isWindows) ...[
+              if (sheet == null || fitsGrid)
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
                   dense: true,
-                  title: const Text('打印三点定位标记', style: WorkText.body),
-                  value: _registration,
-                  onChanged: _busy
-                      ? null
-                      : (v) => setState(() {
-                          _registration = v!;
-                          _reflow();
-                        }),
-                ),
-                if (_registration)
-                  const Text(
-                    '已预留三处黑标。请按 A4 原尺寸打印，确认出纸后再装垫切割。',
-                    style: WorkText.detail,
+                  title: Text(
+                    sheet == null
+                        ? '重复排满'
+                        : '重复排满 ${compact ? sheet.compactCapacity : sheet.capacity} 枚',
+                    style: WorkText.body,
                   ),
-              ],
-              const Text(
-                '导出包中图案 PDF 与刀线 SVG 分开保存，不含定位标记。',
-                style: WorkText.detail,
-              ),
-              FilledButton.icon(
-                onPressed: enabled && !overlap
-                    ? () => _run(() => _print(cells))
-                    : null,
-                icon: const WorkGlyph(WorkIcon.printer),
-                label: const Text('选择打印机并打印'),
-              ),
+                  value: _fill,
+                  onChanged: enabled
+                      ? (v) => setState(() {
+                          _printedJob = null;
+                          _noSpace = false;
+                          _fill = v!;
+                          if (_fill) {
+                            _beforeFill = _cells;
+                            _cells = sheet!.arrange(
+                              fill: true,
+                              compact: compact,
+                            );
+                          } else {
+                            _cells = _beforeFill ?? sheet!.arrange();
+                            _beforeFill = null;
+                          }
+                          _selected = null;
+                          _message = null;
+                        })
+                      : null,
+                ),
+              const Divider(height: 8),
               OutlinedButton(
                 onPressed: enabled && !overlap
                     ? () => _run(() => _export(cells))
                     : null,
                 child: const Text('导出 PDF 和 SVG'),
               ),
-              if (Platform.isWindows) ...[
-                const Divider(height: 8),
-                const Text('Silhouette Portrait 4 · USB', style: WorkText.card),
-                if (_device != null) Text(_device!, style: WorkText.detail),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    OutlinedButton(
-                      onPressed: _busy ? null : () => _run(_detect),
-                      child: const Text('检测切割机'),
-                    ),
-                    OutlinedButton(
-                      onPressed:
-                          enabled &&
-                              !overlap &&
-                              _registration &&
-                              _printedJob != null
-                          ? () => _run(_cut)
-                          : null,
-                      child: const Text('切割本页'),
-                    ),
-                  ],
-                ),
-                if (_printedJob == null)
-                  Text(
-                    _registration
-                        ? '打印本页后可切割。改动排版后需重新打印。'
-                        : '切割前请勾选三点定位标记并重新打印。',
-                    style: WorkText.detail,
-                  ),
-              ],
-              if (_busy) const LinearProgressIndicator(),
-              if (_message != null)
-                WorkstationSelectableText(
-                  _message!,
-                  style: WorkText.body.copyWith(
-                    color: _error ? WorkstationStyle.bad : WorkstationStyle.ink,
-                  ),
-                ),
+              const Text('图案 PDF 和刀线 SVG 分开保存，不含定位标记。', style: WorkText.detail),
             ],
           ),
         ),
       );
+      final output = _output(cells, enabled && !overlap);
       final preview = StickerPreview(
         key: ObjectKey(_art),
         cells: cells,
-        lines: true,
+        lines: _printLines,
+        selected: selected,
         registration: _registration,
-        onSelect: enabled ? (i) => _selected = i : null,
+        onSelect: enabled
+            ? (i) {
+                if (_selected == i && !_noSpace) return;
+                setState(() {
+                  _selected = i;
+                  _noSpace = false;
+                });
+              }
+            : null,
         onMove: enabled
             ? (i, dx, dy) => setState(() {
                 final moved = [..._cells]..[i] = sheet!.move(_cells[i], dx, dy);
@@ -544,17 +678,35 @@ class _StickerPageState extends State<StickerPage> {
         padding: EdgeInsets.all(wide ? 24 : 12),
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1120),
+            constraints: const BoxConstraints(maxWidth: 1360),
             child: wide
                 ? Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     spacing: 24,
                     children: [
                       SizedBox(
-                        width: 352,
-                        child: SingleChildScrollView(child: controls),
+                        width: 344,
+                        child: SingleChildScrollView(
+                          primary: false,
+                          child: separateOutput
+                              ? controls
+                              : Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  spacing: 16,
+                                  children: [controls, output],
+                                ),
+                        ),
                       ),
                       Expanded(child: preview),
+                      if (separateOutput)
+                        SizedBox(
+                          width: 336,
+                          child: SingleChildScrollView(
+                            primary: false,
+                            child: output,
+                          ),
+                        ),
                     ],
                   )
                 : SingleChildScrollView(
@@ -562,6 +714,7 @@ class _StickerPageState extends State<StickerPage> {
                       spacing: 16,
                       children: [
                         controls,
+                        output,
                         SizedBox(
                           height: bounds.maxHeight.clamp(440.0, 740.0),
                           child: preview,

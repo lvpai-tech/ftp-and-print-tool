@@ -73,6 +73,9 @@ class _WorkstationShellState extends State<WorkstationShell> {
       return ('自动打印已开启', ModuleActivity.idle);
     }
     if (bridge.busy) return ('正在处理', ModuleActivity.off);
+    if (bridge.state['autoPrintPaused'] == true) {
+      return ('自动打印已暂停', ModuleActivity.off);
+    }
     return (bridge.configured ? '自动打印已关闭' : '景区待配置', ModuleActivity.off);
   }
 

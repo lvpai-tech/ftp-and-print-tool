@@ -66,7 +66,6 @@ class _TransferPageState extends State<TransferPage>
   final _store = const ProfileStore();
   final _api = CosUploadProfile.tryParseApiBase(workstationUploadApiBase);
   final _stations = <String, StationUpload>{};
-  RuntimeReporter? _reporter;
   final _operating = <StationUpload>{};
   final _transferSlots = UploadSlots(3);
   final _preparationSlots = UploadSlots(2);
@@ -84,7 +83,7 @@ class _TransferPageState extends State<TransferPage>
       >{};
   List<AssignedResource> _choices = [];
   Timer? _heartbeat;
-  WorkstationChannel? _channel;
+  WorkstationChannel? get _channel => widget.session?.channel;
   bool _syncPending = false;
   int _assignmentEpoch = 0;
   bool _renewing = false;
@@ -99,6 +98,7 @@ class _TransferPageState extends State<TransferPage>
   bool _androidServiceConfirmed = false;
   bool _androidServiceStopping = false;
   bool _androidReady = false;
+  bool _resumeAfterPulse = false;
 
   bool get _uploadsOnly => widget.session?.uploadsOnly == true;
   bool get _android => _uploadsOnly && Platform.isAndroid;
@@ -111,30 +111,13 @@ class _TransferPageState extends State<TransferPage>
     widget.session?.updateUploads = _pauseForUpdate;
     widget.session?.releaseStations = _releaseAll;
     final session = widget.session;
-    if (session != null && !session.uploadsOnly && session.account != null) {
-      final site = session.scenic?.id;
-      if (site != null && session.account!.token != null) {
-        _channel = WorkstationChannel(
-          session.account!,
-          site,
-          () {
-            if (mounted) unawaited(_renew());
-          },
-          session.setLinkState,
-          onJobs: () {
-            if (mounted &&
-                session.scenic?.id == site &&
-                session.personnelToken != null) {
-              session.printBridge.jobsChanged();
-            }
-          },
-        );
-      }
-      _reporter = RuntimeReporter(
-        () => runtimeBody(session, _stations.values),
-        _channel?.report ?? session.account!.reportRuntime,
-      )..start();
-      session.stopReporting = _reporter!.stop;
+    if (session != null) {
+      session.attachRuntime(
+        (mode) => runtimeBody(session, _stations.values, mode: mode),
+        () {
+          if (mounted) unawaited(_renew());
+        },
+      );
     }
     if (_android) {
       _foreground =
@@ -142,11 +125,20 @@ class _TransferPageState extends State<TransferPage>
       androidUploadChannel.setMethodCallHandler(_androidServiceEvent);
     }
     unawaited(_load());
-    unawaited(_channel?.start());
+    _runtimeActivity();
     _scheduleHeartbeat(first: true);
   }
 
-  // 首次握手会立即同步。分散同批启动的后续心跳，移动端沿用原间隔。
+  void _runtimeActivity() {
+    unawaited(
+      widget.session?.runtimeActivity(
+        foreground: !_android || _foreground,
+        active: !_android || _canRun,
+      ),
+    );
+  }
+
+  // 首次握手会立即同步。分散同批启动的后续心跳。
   void _scheduleHeartbeat({bool first = false}) {
     final ms = _channel == null
         ? 15000
@@ -176,6 +168,8 @@ class _TransferPageState extends State<TransferPage>
               'uploadServiceRunning',
             ) ==
             true;
+        if (!mounted) return;
+        _runtimeActivity();
       }
       final api = _api;
       if (api == null) throw StateError('上传服务地址无效，请联系管理员');
@@ -418,14 +412,18 @@ class _TransferPageState extends State<TransferPage>
     _androidServiceConfirmed = false;
     _androidServiceStopping = false;
     _refresh();
+    _runtimeActivity();
     if (!_foreground) _syncAndroidLifecycle();
   }
 
   void _syncAndroidLifecycle() {
+    if (!_canRun) _resumeAfterPulse = true;
+    // 在后台未运行上传服务时，占用可能已过期。先校验上一批租约，再恢复待传队列。
+    if (_canRun && _resumeAfterPulse) return;
     unawaited(
       _changeStations(() async {
         if (!mounted || _pausedForUpdate) return;
-        final resume = _canRun;
+        final resume = _canRun && !_resumeAfterPulse;
         await Future.wait([
           for (final station in _stations.values)
             if (!_operating.contains(station))
@@ -446,6 +444,7 @@ class _TransferPageState extends State<TransferPage>
         _androidServiceRequested = false;
         _updateAndroidService();
       }
+      _runtimeActivity();
       if (!_androidServiceRunning) _syncAndroidLifecycle();
       return;
     }
@@ -461,14 +460,11 @@ class _TransferPageState extends State<TransferPage>
 
   @override
   void dispose() {
-    widget.session?.stopReporting = null;
-    _reporter?.dispose();
+    widget.session?.detachRuntime();
     WidgetsBinding.instance.removeObserver(this);
     widget.session?.updateUploads = null;
     widget.session?.releaseStations = null;
     _heartbeat?.cancel();
-    _channel?.dispose();
-    if (_channel != null) widget.session!.printBridge.setJobPush(false);
     if (_android) {
       androidUploadChannel.setMethodCallHandler(null);
       unawaited(_androidCommand('stopUploadService'));
@@ -587,7 +583,12 @@ class _TransferPageState extends State<TransferPage>
 
   Future<void> _renew() async {
     final session = widget.session;
-    if (!mounted || session == null || session.personnelToken == null) return;
+    if (!mounted ||
+        session == null ||
+        session.personnelToken == null ||
+        (_android && !_canRun)) {
+      return;
+    }
     if (_renewing) {
       _syncPending = true;
       return;
@@ -616,11 +617,13 @@ class _TransferPageState extends State<TransferPage>
         }
         if (!mounted ||
             session.personnelToken == null ||
+            channel != _channel ||
             session.scenic?.id != channel.site) {
           return;
         }
       }
       final renewed = snapshot?.renewed;
+      bool retryRenewal = false;
       await Future.wait(
         leases.map((lease) async {
           final r = lease.resource;
@@ -628,7 +631,7 @@ class _TransferPageState extends State<TransferPage>
           try {
             if (failure != null) throw failure;
             if (renewed == null) {
-              // 移动端和滚动升级期间的旧服务仍使用原有单个拍摄点协议。
+              // 滚动升级期间的旧服务仍使用原有单个拍摄点协议。
               await account.connection(r, 'RENEW', lease.profile.token);
             } else if (!renewed.contains(r.id)) {
               throw const WorkstationAccountError('拍摄点占用已失效');
@@ -642,6 +645,7 @@ class _TransferPageState extends State<TransferPage>
             if (lease.age.elapsed.inSeconds < 85 &&
                 (error is! WorkstationAccountError ||
                     error.temporarilyUnavailable)) {
+              retryRenewal = true;
               return;
             }
             await _changeStations(() async {
@@ -663,14 +667,24 @@ class _TransferPageState extends State<TransferPage>
       if (!mounted ||
           snapshot == null ||
           session.personnelToken == null ||
-          session.scenic?.id != channel?.site) {
+          channel == null ||
+          channel != _channel ||
+          session.scenic?.id != channel.site) {
         return;
       }
+      if (_android && _resumeAfterPulse) {
+        if (retryRenewal || !_canRun) return;
+        _resumeAfterPulse = false;
+        _syncAndroidLifecycle();
+      }
+      session.runtimeSynced(channel);
       final items = snapshot.items;
       if (items == null) return;
-      final points = items.where((r) => r.kind == 'PRINT').toList();
-      if (!_sameAssignments(session.printAssignments.value, points)) {
-        session.printAssignments.value = points;
+      if (!_uploadsOnly) {
+        final points = items.where((r) => r.kind == 'PRINT').toList();
+        if (!_sameAssignments(session.printAssignments.value, points)) {
+          session.printAssignments.value = points;
+        }
       }
       final uploads = items.where((r) => r.kind == 'UPLOAD').toList();
       if (epoch != _assignmentEpoch ||
@@ -678,7 +692,7 @@ class _TransferPageState extends State<TransferPage>
           _openingStation != null ||
           _loading) {
         // 本次列表没有应用到界面，下一次心跳仍需全量同步。
-        channel?.invalidateAssignments();
+        channel.invalidateAssignments();
       } else if (!_sameAssignments(_choices, uploads)) {
         setState(() => _choices = uploads);
       }

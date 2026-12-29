@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/anchored_dropdown.dart';
 import '../../ui/app_dialogs.dart';
 import '../../ui/design.dart';
 import '../../ui/dropdown_field.dart';
@@ -16,6 +17,7 @@ import '../../workstation_time.dart';
 import '../print_bridge.dart';
 import '../native/cups.dart' show PrintCups;
 
+part 'auto_print_control.dart';
 part 'printer_diagnostics.dart';
 part 'printer_queues.dart';
 

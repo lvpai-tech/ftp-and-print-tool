@@ -64,7 +64,7 @@ class _PrintLocationsPageState extends State<PrintLocationsPage> {
     final lockMessage = bridge.printing
         ? '当前正在打印，完成后可切换取片点。'
         : autoPrint
-        ? '请在当前取片点关闭自动打印后再切换。'
+        ? '请在当前取片点暂停自动打印后再切换。'
         : '正在处理打印操作，请稍候。';
 
     return ListView(

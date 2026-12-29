@@ -49,13 +49,18 @@ class NativePrintRuntime {
   bool _locked = false,
       _draining = false,
       _closed = false,
-      _auto = false,
+      _autoPaused = false,
       _mutating = false,
       _manual = false;
   bool _visible = false, _listing = false, _hasListResult = false;
   int _queryVersion = 0, _dispatchVersion = 0;
-  Timer? _listTimer, _autoTimer, _monitorTimer;
-  bool _jobPush = false, _jobPending = false;
+  Timer? _listTimer, _monitorTimer;
+  bool _jobPush = false;
+  final _autoTimers = <String, Timer>{};
+  final _autoWorkers = <String>{};
+  final _pendingWake = <String>{};
+  // 所有唤醒来源共用同一条领单队列，打印和结果回写不占用它。
+  Future<void> _claimGate = Future<void>.value();
 
   /// 通道切换后立即补查，所有实际领取仍经过原有派单互斥。
   void setJobPush(bool enabled) {
@@ -70,19 +75,18 @@ class NativePrintRuntime {
       if (_visible && !_listing) _refreshLater();
       return;
     }
-    if (_dispatching != null) {
-      _jobPending = true;
-      return;
+    for (final printer in _autoPrinters.toList()) {
+      _wakePrinter(printer);
     }
-    _wakeAuto();
   }
 
-  Future<void>? _dispatching;
-  void Function(String)? _retryAutoPrinter;
   Future<void>? _reconciling;
   final _reads = <Future<dynamic>>{};
   final _reservedPrinters = <String>{};
   final _autoRecovering = <String>{};
+  final _autoPrinters = <String>{};
+  bool get _auto => _autoPrinters.isNotEmpty;
+  final _pausedJobs = <String, String>{};
   final _printing = <String, PrintJson>{};
   final _runs = <String, _PrintRun>{};
   bool get _backgroundPrinting => _runs.values.any((run) => run.background);
@@ -185,8 +189,22 @@ class NativePrintRuntime {
               checked != null &&
               DateTime.now().millisecondsSinceEpoch - checked < 45000;
           return {
-            'name': name,
-            'participating': device['autoPrint'] == true,
+            // 配置以系统队列名为键。保留可关联的摘要，隐藏共享主机和路径。
+            'id': sha256
+                .convert(
+                  utf8.encode('$scenic\u0000${_profile!['id']}\u0000$name'),
+                )
+                .toString()
+                .substring(0, 32),
+            'name':
+                name
+                    .split(RegExp(r'[\\/]'))
+                    .where((s) => s.trim().isNotEmpty)
+                    .lastOrNull ??
+                '照片打印机',
+            'participating': _auto
+                ? _autoPrinters.contains(name)
+                : device['autoPrint'] == true,
             'status': issue != null
                 ? 'fault'
                 : fresh
@@ -204,13 +222,13 @@ class NativePrintRuntime {
   }
 
   bool get _pollingForJobs =>
-      (_dispatching != null || _reconciling != null) &&
+      (_autoWorkers.isNotEmpty || _reconciling != null) &&
       _printing.isEmpty &&
       !_manual;
   bool get _busy =>
       _manual ||
       _printing.isNotEmpty ||
-      _dispatching != null ||
+      _autoWorkers.isNotEmpty ||
       _reconciling != null;
   String get _token =>
       _tokens[_profile?['id']] ?? (throw StateError('请先连接已分配的取片点'));
@@ -310,14 +328,19 @@ class NativePrintRuntime {
   }
 
   void _stop() {
-    _jobPending = false;
+    for (final timer in _autoTimers.values) {
+      timer.cancel();
+    }
+    _autoTimers.clear();
+    _pendingWake.clear();
     _clearTrialImage();
-    _auto = false;
+    _autoPrinters.clear();
+    _autoPaused = false;
+    _pausedJobs.clear();
     _visible = false;
     _dispatchVersion++;
     _queryVersion++;
     _listTimer?.cancel();
-    _autoTimer?.cancel();
     _monitorTimer?.cancel();
     _cancelQuickChecks();
   }
@@ -354,6 +377,9 @@ class NativePrintRuntime {
         'manualPrintBusy': _manual,
         'backgroundPrintBusy': _backgroundPrinting,
         'autoPrint': _auto,
+        'autoPrintPaused': _autoPaused,
+        'autoPrinters': _autoPrinters.toList(),
+        'printerJobs': {..._printing},
         'listBusy': _listing,
         'quietListing': _listing && _hasListResult,
         'listError': _listError,
@@ -374,23 +400,22 @@ class NativePrintRuntime {
         ],
         'printerStates': [
           for (final device in _devices)
-            if (_printing[device['printer']]?['paperIssue']
-                case final String issue)
-              <String, dynamic>{
-                'printer': device['printer'],
-                'location': device['location'],
-                'autoPrint': device['autoPrint'],
+            <String, dynamic>{
+              ...?_printerStates[device['printer']],
+              'printer': device['printer'],
+              'location': device['location'],
+              'autoPrint': device['autoPrint'],
+              if (!_printerStates.containsKey(device['printer'])) ...{
+                'status': 'unavailable',
+                'reason': '尚未检测',
+              },
+              if (_printing[device['printer']]?['paperIssue']
+                  case final String issue) ...{
                 'status': 'fault',
                 'reasonCode': issue,
                 'reason': NativePrintDevices.faults[issue],
-              }
-            else
-              _printerStates[device['printer']] ??
-                  {
-                    'printer': device['printer'],
-                    'status': 'unavailable',
-                    'reason': '尚未检测',
-                  },
+              },
+            },
         ],
         'recoveryJobs': [
           for (final record in _store?.records.values ?? const <PrintJson>[])
@@ -577,7 +602,12 @@ class NativePrintRuntime {
         await _refresh();
         return snapshot();
       case 'autoPrint':
-        _setAuto(first == true);
+        if (first is! bool ||
+            args.length > 2 ||
+            (args.length == 2 && args[1] is! String)) {
+          throw StateError('自动打印参数无效');
+        }
+        _setAuto(first, args.elementAtOrNull(1) as String?);
         return snapshot();
       case 'setPrinterStatusVisible':
         _visible = first == true;
@@ -715,9 +745,13 @@ class NativePrintRuntime {
     _profiles = profiles;
     _profile = next;
     _config = config;
+    // 空闲时仍可保存打印设置，停用或删除的队列不能被旧计时器重新唤醒。
+    _autoPrinters.difference(_eligibleAutoPrinters).forEach(_stopAutoPrinter);
     _store = next == null ? null : store;
     _listing = false;
     if (switched) {
+      _pausedJobs.clear();
+      _autoPaused = false;
       _pointsCache = null;
       _query = {
         ..._query,
@@ -1067,7 +1101,7 @@ class NativePrintRuntime {
   }
 
   void _assertCanSwitch() {
-    if (_auto || _busy) throw StateError('请关闭自动打印并等待当前任务完成');
+    if (_auto || _busy) throw StateError('请暂停自动打印并等待当前任务完成');
   }
 
   Future<PrintJson> _activate(PrintJson args) async {
@@ -1133,7 +1167,7 @@ class NativePrintRuntime {
       values.remove('macPhotoOptions');
     }
     if (patch['useSystemPrinting'] == true) {
-      if (_auto) throw StateError('请先关闭自动打印');
+      if (_auto) throw StateError('请先暂停自动打印');
       values.remove('command');
       values.remove('statusCommand');
     }

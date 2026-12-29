@@ -11,18 +11,17 @@ typedef RuntimeBody = Map<String, Object>;
 /// 按当前景区合并拍摄点和打印档案。不持久化密钥或失败请求。
 RuntimeBody? runtimeBody(
   WorkstationSession session,
-  Iterable<StationUpload> stations,
-) {
+  Iterable<StationUpload> stations, {
+  String mode = 'FOREGROUND',
+}) {
   final scenic = session.scenic?.id;
   final origin = session.account?.origin?.origin;
-  if (scenic == null ||
-      origin == null ||
-      session.account?.token == null ||
-      session.workspaceLocked ||
-      session.uploadsOnly) {
+  if (scenic == null || origin == null || session.personnelToken == null) {
     return null;
   }
-  final print = session.printBridge.monitorReport(scenic, origin);
+  final print = session.uploadsOnly
+      ? null
+      : session.printBridge.monitorReport(scenic, origin);
   final uploads = <RuntimeBody>[];
   for (final station in stations) {
     if (station.profile.scenicId != scenic ||
@@ -30,19 +29,24 @@ RuntimeBody? runtimeBody(
       continue;
     }
     final counts = station.uploader.runtimeCounts;
+    final watch = station.androidWatch;
+    final manual = station.manualImportOnly && watch?.enabled != true;
     uploads.add({
       'id': station.profile.stationId,
       'token': station.profile.token,
       'state': {
         'enabled': station.enabled,
-        'listening': station.running && !station.manualImportOnly,
+        'listening': station.running && !manual && watch?.problem == null,
+        if (station.manualImportOnly) 'manual': manual,
         'uploading': counts.uploading,
         'pending': counts.pending,
         'failed': counts.failed,
         'lastIngestedAt': counts.latest?.toUtc().toIso8601String(),
         'health': station.uploader.authorizationPaused
             ? 'AUTH'
-            : station.folderUnavailable || station.needsFolderConfirmation
+            : watch?.problem != null ||
+                  station.folderUnavailable ||
+                  station.needsFolderConfirmation
             ? 'DIRECTORY'
             : station.uploader.fatalError != null ||
                   station.message != null ||
@@ -52,8 +56,12 @@ RuntimeBody? runtimeBody(
       },
     });
   }
-  if (print == null && uploads.isEmpty) return null;
-  return {'scenicId': scenic, 'stations': uploads, 'print': ?print};
+  return {
+    'scenicId': scenic,
+    'host': {'kind': session.uploadsOnly ? 'ANDROID' : 'DESKTOP', 'mode': mode},
+    'stations': uploads,
+    'print': ?print,
+  };
 }
 
 /// 每三秒本地采样。只传变化或心跳，飞行中的请求结束后重新采样。
@@ -72,6 +80,7 @@ class RuntimeReporter {
   late final int Function() _elapsed;
   Timer? _timer;
   bool _busy = false, _closed = false;
+  Completer<void>? _inFlight;
   int _sequence = 0, _due = 0, _retry = 0, _nextProgress = 0;
   int? _latency;
   String? _previous, _important;
@@ -90,12 +99,15 @@ class RuntimeReporter {
     final now = _elapsed();
     if (!stopped && now < _retry) return;
     _busy = true;
+    _inFlight = Completer<void>();
     try {
       var body = stopped ? _last : read();
+      // 关闭会话时采样已停止，保留最后一份完整快照供退出上报。
+      if (body == null) return;
       final previousPrint = _last?['print'];
       if (!stopped &&
           previousPrint is Map &&
-          previousPrint['token'] != (body?['print'] as Map?)?['token']) {
+          previousPrint['token'] != (body['print'] as Map?)?['token']) {
         // 切换取片点时只结束旧档案，其他仍在监听的拍摄点继续在线。
         final previous = _last!;
         _last = null;
@@ -149,11 +161,28 @@ class RuntimeReporter {
       developer.log('设备状态上报失败，稍后重试（${error.runtimeType}）', name: 'runtime');
     } finally {
       _busy = false;
+      _inFlight!.complete();
+      _inFlight = null;
     }
   }
 
-  Future<void> stop() =>
-      tick(stopped: true).timeout(const Duration(seconds: 1), onTimeout: () {});
+  // 生命周期切换不与在途请求并发，断网时最多等待一秒。
+  Future<void> flush({bool stopped = false}) async {
+    final pending = _inFlight;
+    if (pending != null) {
+      final ready = await pending.future
+          .then((_) => true)
+          .timeout(const Duration(milliseconds: 500), onTimeout: () => false);
+      if (!ready || _closed) return;
+    }
+    _due = _retry = 0;
+    await tick(stopped: stopped).timeout(
+      Duration(milliseconds: pending == null ? 1000 : 500),
+      onTimeout: () {},
+    );
+  }
+
+  Future<void> stop() => flush(stopped: true);
 
   void dispose() {
     _closed = true;

@@ -155,6 +155,10 @@ void main() {
       matching: find.byTooltip('选择收图日期'),
     );
     expect(date, findsOneWidget);
+    await tester.tap(find.textContaining('可疑归集').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('已归集').last);
+    await tester.pumpAndSettle();
     expect(find.text('取片卡 6969'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('photo-actions-209')));
     await tester.pumpAndSettle();
@@ -171,17 +175,13 @@ void main() {
     expect(calls, hasLength(2));
     expect(find.text('取片卡 6969'), findsOneWidget);
     expect(find.byTooltip('选择拍摄点'), findsNothing);
-    await tester.tap(find.text('全部状态'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('已归集').last);
-    await tester.pumpAndSettle();
     await tester.tap(find.text('本机上传'));
     await tester.pumpAndSettle();
     expect(find.text('本机暂无上传任务'), findsOneWidget);
     expect(timeline, findsNothing);
     await tester.tap(find.text('照片批次'));
     await tester.pumpAndSettle();
-    expect(find.text('已归集'), findsOneWidget);
+    expect(find.textContaining('已归集'), findsOneWidget);
     expect(calls, hasLength(2));
     tester.view.physicalSize = const Size(375, 812);
     await tester.pumpAndSettle();

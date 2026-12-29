@@ -9,6 +9,16 @@ enum LinkState { online, polling, offline }
 
 typedef PulseResult = ({Set<String>? renewed, List<AssignedResource>? items});
 
+/// 断线后按 1–14、5–30、15–60 秒独立取样。只在业务心跳成功后重置。
+Duration workstationRetryDelay(int attempt, int Function(int) jitter) {
+  final (base, width) = switch (attempt) {
+    0 => (1000, 13000),
+    1 => (5000, 25000),
+    _ => (15000, 45000),
+  };
+  return Duration(milliseconds: base + jitter(width + 1));
+}
+
 /// 每个已登录景区共用一个通道。仅业务心跳成功后才恢复长连接上报。
 class WorkstationChannel {
   WorkstationChannel(
@@ -17,8 +27,10 @@ class WorkstationChannel {
     this.sync,
     this.status, {
     this.onJobs,
+    this.uploadsOnly = false,
     this.timeout = const Duration(seconds: 5),
-  });
+    int Function(int)? jitter,
+  }) : _jitter = jitter ?? Random().nextInt;
 
   final WorkstationAccount account;
   final String site;
@@ -26,8 +38,10 @@ class WorkstationChannel {
   final void Function()? onJobs;
   final void Function(LinkState state) status;
   final Duration timeout;
+  final bool uploadsOnly;
   static const _protocol = 'lvpai.workstation.v1';
-  static const _delays = [1, 2, 5, 10, 30, 60];
+  final int Function(int) _jitter;
+  final _lastPulse = Stopwatch();
   final _pending = <int, Completer<Map<String, dynamic>>>{};
   WebSocket? _socket;
   String? _version;
@@ -93,7 +107,7 @@ class WorkstationChannel {
           try {
             final frame = jsonDecode(event as String) as Map<String, dynamic>;
             if (frame['type'] == 'jobs') {
-              if (_ready) onJobs?.call();
+              if (_ready && !uploadsOnly) onJobs?.call();
               return;
             }
             if (frame['type'] == 'changed') {
@@ -127,17 +141,19 @@ class WorkstationChannel {
 
   void _lost({bool requestSync = true}) {
     if (_closed || _retry != null) return;
-    final seconds = _delays[min(_attempt++, _delays.length - 1)];
-    _retry = Timer(
-      Duration(
-        milliseconds: seconds * 900 + Random().nextInt(seconds * 100 + 1),
-      ),
-      () {
-        _retry = null;
-        unawaited(start());
-      },
-    );
-    if (requestSync && _attempt == 1) sync();
+    final delay = workstationRetryDelay(_attempt++, _jitter);
+    _retry = Timer(delay, () {
+      _retry = null;
+      unawaited(start());
+    });
+    // 只错开握手。常规续租由工作台独立驱动，不等重连，未确认或久未续租时立即补一次。
+    if (requestSync && _attempt == 1) {
+      if (!_lastPulse.isRunning || _lastPulse.elapsed.inSeconds >= 30) {
+        sync();
+      } else {
+        status(LinkState.polling);
+      }
+    }
   }
 
   void _drop(WebSocket ws, {bool requestSync = true}) {
@@ -184,7 +200,7 @@ class WorkstationChannel {
   }
 
   Future<PulseResult> pulse(List<Map<String, String>> leases) async {
-    final body = {'leases': leases};
+    final body = {'leases': leases, if (uploadsOnly) 'uploadsOnly': true};
     final ws = _socket;
     if (ws != null) {
       try {
@@ -193,6 +209,9 @@ class WorkstationChannel {
         final result = _parse(data, sentVersion: sent);
         if (_socket == ws) {
           if (result.items != null) _version = data['version'] as String?;
+          _lastPulse
+            ..reset()
+            ..start();
           _attempt = 0;
           _ready = true;
           status(LinkState.online);
@@ -238,7 +257,8 @@ class WorkstationChannel {
         _drop(ws);
       }
     }
-    if (!_closed) await account.reportRuntime(body);
+    if (_closed) throw const SocketException('工作台已退出');
+    await account.reportRuntime(body);
   }
 
   void dispose() {

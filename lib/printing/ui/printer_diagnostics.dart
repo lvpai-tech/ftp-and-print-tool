@@ -189,7 +189,7 @@ class _PrinterDiagnosticsState extends State<_PrinterDiagnostics> {
     }
     final issue = _hasIssue(r);
     final communication = _communication(r);
-    final auto = bridge.state['autoPrint'] == true && r['autoPrint'] != false;
+    final auto = bridge.autoEnabled(widget.printer);
     final reported = _reason(r);
     final reason = _primaryReason(reported);
     final windowsHint = _windowsHint(r, reason);

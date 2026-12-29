@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:archive/archive.dart';
 // ignore: depend_on_referenced_packages
@@ -35,6 +36,7 @@ class _Account extends WorkstationAccount {
 
 class _Bridge extends PrintBridge {
   final submitted = <List<dynamic>>[];
+  final drawings = <String>[];
   @override
   Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
     if (method == 'listPrinters') {
@@ -48,11 +50,26 @@ class _Bridge extends PrintBridge {
     if (method == 'printPickupCardPdf') {
       final bytes = File(args[1] as String).readAsBytesSync();
       if (ascii.decode(bytes.sublist(0, 5)) != '%PDF-') throw StateError('PDF');
+      drawings.add(_pageDrawing(bytes));
       submitted.add(args);
       return {'submitted': true, 'jobId': '42'};
     }
     throw StateError(method);
   }
+}
+
+// Inspect the single page's drawing commands, excluding the embedded PNGs.
+String _pageDrawing(Uint8List bytes) {
+  final pdf = latin1.decode(bytes);
+  final id = RegExp(r'/Contents\s+(\d+) 0 R').firstMatch(pdf)![1]!;
+  final stream = RegExp(
+    '\n$id 0 obj'
+    r'\s*<<[^>]*?/Length\s+(\d+)\s*>>\s*stream\r?\n',
+  ).firstMatch(pdf)!;
+  final data = bytes.sublist(stream.end, stream.end + int.parse(stream[1]!));
+  return ascii.decode(
+    stream[0]!.contains('/FlateDecode') ? zlib.decode(data) : data,
+  );
 }
 
 Uint8List graphic({bool split = false}) {
@@ -72,27 +89,209 @@ Uint8List graphic({bool split = false}) {
   return img.encodePng(image);
 }
 
-void main() {
-  testWidgets('窄窗口导入 PNG，排满后须确认 A4 队列才提交一页，随后清理文件', (tester) async {
-    tester.view.physicalSize = const Size(540, 620);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    final dir = Directory.systemTemp.createTempSync('sticker-test-');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    final input = File('${dir.path}/图案.png')..writeAsBytesSync(graphic());
-    final old = FileSelectorPlatform.instance;
-    FileSelectorPlatform.instance = _Picker(input.path);
-    addTearDown(() => FileSelectorPlatform.instance = old);
-    final bridge = _Bridge()..connected = true;
-    final session = WorkstationSession(bridge, account: _Account());
-    addTearDown(bridge.dispose);
-    addTearDown(session.dispose);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(body: StickerPage(session: session)),
-      ),
+Uint8List _portraitGraphic() {
+  final image = img.Image(width: 80, height: 102, numChannels: 4);
+  img.fillRect(
+    image,
+    x1: 1,
+    y1: 1,
+    x2: 78,
+    y2: 100,
+    color: img.ColorRgba8(30, 90, 210, 255),
+  );
+  return img.encodePng(image);
+}
+
+Future<_Bridge> _openPage(WidgetTester tester, Uint8List png) async {
+  tester.view.physicalSize = const Size(540, 620);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  final dir = Directory.systemTemp.createTempSync('sticker-test-');
+  addTearDown(() => dir.deleteSync(recursive: true));
+  final input = File('${dir.path}/图案.png')..writeAsBytesSync(png);
+  final old = FileSelectorPlatform.instance;
+  FileSelectorPlatform.instance = _Picker(input.path);
+  addTearDown(() => FileSelectorPlatform.instance = old);
+  final bridge = _Bridge()..connected = true;
+  final session = WorkstationSession(bridge, account: _Account());
+  addTearDown(bridge.dispose);
+  addTearDown(session.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(body: StickerPage(session: session)),
+    ),
+  );
+  await tester.tap(find.text('导入 PNG'));
+  await tester.pump();
+  await _finish(tester);
+  return bridge;
+}
+
+Future<void> _finish(WidgetTester tester) async {
+  for (
+    int i = 0;
+    i < 100 && find.byType(LinearProgressIndicator).evaluate().isNotEmpty;
+    i++
+  ) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 30)),
     );
+    await tester.pump();
+  }
+  expect(find.byType(LinearProgressIndicator), findsNothing);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  test('手动摆放的空位不在网格中心，复制能找到且不挪动已有贴纸', () {
+    final image = Sticker.decode(_portraitGraphic());
+    final sheet = StickerSheet([image], registration: true);
+    final art = sheet.arrange().single.art;
+    expect(sheet.capacity, 6);
+    expect(sheet.compactCapacity, 12);
+    final cells = [
+      for (final y in [44.0, 118.0, 192.0])
+        for (final x in [43.0, 131.0]) (art: art, x: x, y: y),
+    ];
+    for (var i = 0; i < sheet.compactCapacity; i++) {
+      final candidate = sheet.slot(i, art, compact: true);
+      expect(cells.any((c) => sheet.overlaps(c, candidate)), isTrue);
+    }
+    final next = sheet.findSpace(cells, art)!;
+    expect(next.x, inInclusiveRange(86, 88));
+    expect(sheet.move(next, 0, 0), next);
+    expect(sheet.hasOverlap([...cells, next]), isFalse);
+    final full = sheet.arrange(fill: true, compact: true);
+    expect(sheet.findSpace(full, art), isNull);
+    expect(StickerSnapshot(full).paths, hasLength(12));
+    expect(
+      StickerSheet(List.filled(7, image), registration: true).arrange(),
+      hasLength(7),
+    );
+  });
+
+  testWidgets('自由排版超过常规格位，保留拖动位置，紧凑排满并校验送打轮廓', (tester) async {
+    final bridge = await _openPage(tester, _portraitGraphic());
+    StickerPreview preview() =>
+        tester.widget<StickerPreview>(find.byType(StickerPreview));
+    Future<void> press(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    final plus = find.byTooltip('增加一枚');
+    await press(find.text('重复排满 6 枚'));
+    await press(plus);
+    expect(preview().cells, hasLength(7));
+    await press(find.text('复制'));
+    expect(preview().cells, hasLength(8));
+    await press(find.text('重复排满 12 枚'));
+    expect(preview().cells, hasLength(12));
+    await press(find.text('重复排满 12 枚'));
+    expect(preview().cells, hasLength(8));
+    await press(find.byTooltip('减少一枚'));
+    await press(find.byTooltip('减少一枚'));
+    await press(find.text('自动排版'));
+    preview().onMove!(0, 1, 1);
+    await tester.pump();
+    final manual = preview().cells;
+    await press(plus);
+    expect(preview().cells, same(manual));
+    await press(find.text('紧凑排版并添加'));
+    expect(preview().cells, hasLength(7));
+    preview().onMove!(0, .3, .3);
+    await tester.pump();
+    final adjusted = preview().cells;
+    await press(find.text('复制'));
+    expect(preview().cells.take(7), adjusted);
+    for (int i = 8; i < 12; i++) {
+      await press(plus);
+    }
+    final full = preview().cells;
+    expect(full, hasLength(12));
+    await press(plus);
+    expect(preview().cells, same(full));
+    expect(find.textContaining('没有足够的连续空位'), findsOneWidget);
+    expect(find.text('紧凑排版并添加'), findsNothing);
+    await press(find.text('自动排版'));
+    expect(preview().cells, hasLength(12));
+    await press(find.text('显示并打印红色刀线'));
+    await press(find.text('选择打印机并打印'));
+    await press(find.text('请选择系统打印队列'));
+    await press(find.text('测试队列'));
+    await press(find.text('打印一页'));
+    await _finish(tester);
+    expect('1 0 0 RG'.allMatches(bridge.drawings.single), hasLength(12));
+    expect(preview().lines, isFalse);
+    await tester.enterText(find.byType(TextField).first, '60');
+    await tester.pump();
+    expect(preview().cells, hasLength(12));
+    expect(find.textContaining('贴纸或白边有重叠'), findsOneWidget);
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, '导出 PDF 和 SVG'),
+          )
+          .onPressed,
+      isNull,
+    );
+    await tester.enterText(find.byType(TextField).first, '50');
+    await tester.pump();
+    expect(preview().cells, hasLength(12));
+    expect(find.textContaining('贴纸或白边有重叠'), findsNothing);
+  }, skip: !Platform.isWindows);
+
+  testWidgets('点击切换选中轮廓，点空白取消，拖动和缩放保持选中，不勾选打印刀线', (tester) async {
+    await _openPage(tester, _portraitGraphic());
+    tester.view.physicalSize = const Size(1428, 870);
+    await tester.pumpAndSettle();
+    StickerPreview preview() =>
+        tester.widget<StickerPreview>(find.byType(StickerPreview));
+    expect(preview().selected, isNull);
+    await tester.tap(find.text('重复排满 6 枚'));
+    await tester.pumpAndSettle();
+    final cells = preview().cells;
+    final first = find.byKey(const ValueKey('sticker-0'));
+    bool canDelete() => tester
+        .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '删除'))
+        .enabled;
+    expect(canDelete(), isFalse);
+    await tester.tap(first);
+    await tester.pump();
+    expect(preview().selected, 0);
+    expect(canDelete(), isTrue);
+    expect(find.text('已选第 1 枚 · 红线仅预览'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('sticker-1')));
+    await tester.pump();
+    expect(preview().selected, 1);
+    expect(preview().cells, same(cells));
+    expect(preview().lines, isFalse);
+    await tester.tapAt(
+      tester.getTopLeft(find.byType(InteractiveViewer)) + const Offset(8, 8),
+    );
+    await tester.pump();
+    expect(preview().selected, isNull);
+    expect(canDelete(), isFalse);
+    expect(preview().cells, same(cells));
+    await tester.drag(
+      first,
+      const Offset(18, 10),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(preview().selected, 0);
+    expect(preview().cells.first.x, greaterThan(cells.first.x));
+    await tester.tap(find.byTooltip('放大预览'));
+    await tester.pumpAndSettle();
+    expect(preview().selected, 0);
+    expect(preview().lines, isFalse);
+  }, skip: !Platform.isWindows);
+
+  testWidgets('窄窗口导入 PNG，排满后须确认 A4 队列才提交一页，随后清理文件', (tester) async {
+    final bridge = await _openPage(tester, graphic());
     Future<void> tap(String text) async {
       final item = find.text(text);
       await tester.ensureVisible(item);
@@ -100,31 +299,39 @@ void main() {
       await tester.pump();
     }
 
-    Future<void> finish() async {
-      for (
-        int i = 0;
-        i < 100 && find.byType(LinearProgressIndicator).evaluate().isNotEmpty;
-        i++
-      ) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 30)),
-        );
-        await tester.pump();
-      }
-      expect(find.byType(LinearProgressIndicator), findsNothing);
-      await tester.pumpAndSettle();
-    }
-
-    await tap('导入 PNG');
-    await finish();
+    Future<void> finish() => _finish(tester);
     StickerPreview preview() =>
         tester.widget<StickerPreview>(find.byType(StickerPreview));
+    void checkActions({required bool canCut}) {
+      Finder button(String label) => find.ancestor(
+        of: find.text(label),
+        matching: find.bySubtype<ButtonStyleButton>(),
+      );
+      final print = button(canCut ? '重新打印本页' : '选择打印机并打印');
+      final cut = button('切割本页');
+      expect(
+        tester.widget(print),
+        canCut ? isA<OutlinedButton>() : isA<FilledButton>(),
+      );
+      expect(tester.widget(cut), isA<FilledButton>());
+      expect(tester.widget<ButtonStyleButton>(cut).onPressed != null, canCut);
+      expect(tester.getSize(cut).width, tester.getSize(print).width);
+      expect(find.byIcon(Icons.content_cut_rounded), findsOneWidget);
+      expect(find.text('已提交'), canCut ? findsOneWidget : findsNothing);
+    }
+
+    checkActions(canCut: false);
     expect(preview().registration, isTrue);
-    expect(find.text('显示并打印红色刀线'), findsNothing);
+    const lines = '显示并打印红色刀线';
+    expect(preview().lines, isFalse);
+    await tap(lines);
     expect(preview().lines, isTrue);
     await tap('打印三点定位标记');
     expect(preview().registration, isFalse);
+    checkActions(canCut: false);
     expect(preview().lines, isTrue);
+    await tap(lines);
+    expect(preview().lines, isFalse);
     final plus = find.byTooltip('增加一枚');
     await tester.ensureVisible(plus);
     await tester.tap(plus);
@@ -134,6 +341,10 @@ void main() {
     await tap('重复排满 21 枚');
     expect(find.textContaining('本页 2 枚'), findsOneWidget);
     await tap('自动排版');
+    final firstSticker = find.byKey(const ValueKey('sticker-0'));
+    await tester.ensureVisible(firstSticker);
+    await tester.tap(firstSticker);
+    await tester.pump();
     await tap('删除');
     await tap('复制');
     expect(find.textContaining('本页 2 枚'), findsOneWidget);
@@ -168,9 +379,13 @@ void main() {
       tester.widget<StickerPreview>(find.byType(StickerPreview)).registration,
       isTrue,
     );
+    await tester.ensureVisible(firstSticker);
+    await tester.tap(firstSticker);
+    await tester.pump();
+    expect(preview().selected, 0);
     await tap('选择打印机并打印');
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('枚贴纸 · 打印红色刀线 · 含定位标记'), findsOneWidget);
+    expect(find.textContaining('枚贴纸 · 不打印红色刀线 · 含定位标记'), findsOneWidget);
     await tap('请选择系统打印队列');
     await tester.pump(const Duration(milliseconds: 400));
     await tap('测试队列');
@@ -187,15 +402,25 @@ void main() {
           .join(' '),
     );
     expect(bridge.submitted.single.skip(2), [210, 297]);
+    expect(bridge.drawings.single, isNot(contains('1 0 0 RG')));
+    expect('0 0 0 rg f'.allMatches(bridge.drawings.single), hasLength(5));
     expect(File(bridge.submitted.single[1] as String).existsSync(), isFalse);
     expect(find.textContaining('任务 42'), findsOneWidget);
+    checkActions(canCut: true);
+    expect(find.text('切割本页').hitTestable(), findsOneWidget);
+    final secondSticker = find.byKey(const ValueKey('sticker-1'));
+    await tester.ensureVisible(secondSticker);
+    await tester.tap(secondSticker);
+    await tester.pump();
+    expect(preview().selected, 1);
+    checkActions(canCut: true);
     await tap('切割本页');
     await tester.pump(const Duration(milliseconds: 400));
     final confirm = find.widgetWithText(FilledButton, '确认开始切割');
     expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
     expect(find.text('普通不干胶 · 半切（保留底纸）'), findsOneWidget);
     expect(find.textContaining('8 × 12 英寸切割垫'), findsOneWidget);
-    const defaults = '确认自动刀 1 档、刀压 6、速度 3、1 遍，已装垫且手已离开机器';
+    const defaults = '确认自动刀 2 档、刀压 6、速度 3、1 遍，已装垫且手已离开机器';
     await tap(defaults);
     expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
     await tester.ensureVisible(find.byTooltip('增大刀压'));
@@ -203,18 +428,44 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
     expect(find.text('自定义参数'), findsOneWidget);
+    await tester.ensureVisible(find.byTooltip('减小刀深'));
+    await tester.tap(find.byTooltip('减小刀深'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('自动刀 1 档、刀压 7'), findsOneWidget);
     await tap('恢复普通不干胶半切');
     expect(find.text(defaults), findsOneWidget);
     expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
     await tap('取消');
     await finish();
-    await tap('自动排版');
+    checkActions(canCut: true);
+    final cells = preview().cells;
+    await tap(lines);
+    expect(preview().cells, same(cells));
+    expect(preview().registration, isTrue);
+    await tap('重新打印本页');
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('枚贴纸 · 打印红色刀线 · 含定位标记'), findsOneWidget);
+    // The remembered printer starts its A4 paper check as the dialog opens.
+    await tester.pump();
     expect(
       tester
-          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '切割本页'))
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '打印一页'))
           .onPressed,
-      isNull,
+      isNotNull,
     );
+    await tap('打印一页');
+    await finish();
+    expect(bridge.submitted, hasLength(2));
+    expect(
+      '1 0 0 RG'.allMatches(bridge.drawings.last),
+      hasLength(cells.length),
+    );
+    expect('0 0 0 rg f'.allMatches(bridge.drawings.last), hasLength(5));
+    expect(preview().lines, isFalse);
+    expect(preview().cells, same(cells));
+    checkActions(canCut: true);
+    await tap('自动排版');
+    checkActions(canCut: false);
   }, skip: !Platform.isWindows);
   test('透明边裁剪，2 mm 外扩，内部镂空不生成内刀线', () {
     final sticker = StickerSheet([Sticker.decode(graphic())])
@@ -270,6 +521,18 @@ void main() {
       expect(p.distanceTo(const Point(25.0, 25.0)), closeTo(27, .6));
     }
     expect(cells, hasLength(12));
+    final marked = StickerSheet([art], registration: true);
+    expect((marked.columns, marked.rows), (2, 3));
+    final markedCells = marked.arrange(fill: true);
+    expect(markedCells, hasLength(6));
+    final corner = marked.move(markedCells.first, -200, -300);
+    expect((corner.x, corner.y), (39.875, 39.875));
+    for (final path in StickerSnapshot(markedCells).paths) {
+      for (final p in path) {
+        expect(p.x, inInclusiveRange(37.875, 172.125));
+        expect(p.y, inInclusiveRange(37.875, 259.125));
+      }
+    }
     for (final (i, c) in cells.indexed) {
       expect(c.art.png == art.png, i.isEven);
       for (final p in c.art.outline) {
@@ -342,6 +605,14 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('图案长边'), findsOneWidget);
+      if (Platform.isWindows && width / dpi >= 1120) {
+        final cut = tester.getRect(find.text('切割本页'));
+        expect(
+          cut.left,
+          greaterThan(tester.getRect(find.byType(StickerPreview)).right),
+        );
+        expect(cut.bottom, lessThan(height / dpi));
+      }
       await tester.ensureVisible(find.text('整页'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);

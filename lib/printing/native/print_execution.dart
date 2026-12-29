@@ -144,12 +144,12 @@ extension _PrintExecution on NativePrintRuntime {
     int? stableSince;
     _showPaperWait(printer, issue);
     while (clock.elapsedMilliseconds < max) {
-      selected?.checkCancellation();
+      selected?.checkBeforeSheet();
       final delay = stableSince == null
           ? poll
           : (stableSince + _paperResumeMs - clock.elapsedMilliseconds).clamp(0, poll);
       await Future<void>.delayed(Duration(milliseconds: delay));
-      selected?.checkCancellation();
+      selected?.checkBeforeSheet();
       final status = await devices.probe(config, printer);
       final flags = NativePrintDevices.flags(status['printerStatus']);
       final state = NativePrintDevices.describe(status)['status'];
@@ -397,7 +397,7 @@ extension _PrintExecution on NativePrintRuntime {
         !const {'WAITING_PAPER', 'WAITING_JAM'}.contains(job?['printStage'])) {
       throw StateError('工单 #$id 已变化，请重新核对');
     }
-    if (!printed && _auto) throw StateError('标记未打印前请先关闭自动打印');
+    if (!printed && _auto) throw StateError('标记未打印前请先暂停自动打印');
     final done = Completer<void>();
     run.mark = (printed: printed, done: done);
     _cancelSelectedPrintJob(id);
@@ -411,7 +411,7 @@ extension _PrintExecution on NativePrintRuntime {
         record['markPending'] != true || record['result'] != null) {
       throw StateError('工单 #$id 已变化，请重新核对');
     }
-    if (!printed && _auto) throw StateError('标记未打印前请先关闭自动打印');
+    if (!printed && _auto) throw StateError('标记未打印前请先暂停自动打印');
     try {
       await _finishWaitingMark(record, printed, _token);
     } finally {
@@ -606,7 +606,6 @@ extension _PrintExecution on NativePrintRuntime {
       _manual = false;
       _emit();
       _refreshLater();
-      if (_auto) _scheduleAuto();
     }
     return snapshot();
   }
@@ -622,6 +621,11 @@ extension _PrintExecution on NativePrintRuntime {
 
   PrintJson _recoveryRow(PrintJson record) {
     final resuming = _autoRecovering.contains(record['id']);
+    final paused = _pausedJobs.containsKey(record['id']) &&
+        !_autoPrinters.contains(_pausedJobs[record['id']]) &&
+        record['result'] == null &&
+        record['resultConflict'] == null &&
+        record['operatorCancelled'] != true;
     final last = _sheets(record)
         .where((sheet) => sheet['printer'] is String)
         .lastOrNull;
@@ -636,13 +640,20 @@ extension _PrintExecution on NativePrintRuntime {
       'totalSheets': _sheets(record).length,
       'completedSheets': _completed(record),
       'printer': last?['printer'] ?? record['assignedPrinter'],
-      'contentSummary': resuming ? '正在检查原打印队列' : '本机打印中断',
+      'contentSummary': resuming
+          ? '正在检查原打印队列'
+          : paused
+          ? '自动打印已暂停'
+          : '本机打印中断',
       'errorReason': resuming
           ? '队列正常 5 秒后续打未送照片'
+          : paused
+          ? '继续自动打印后续打剩余照片'
           : record['result'] != null
           ? '结果待回写'
           : record['interruptionReason'] ?? '请核对打印队列和纸面',
       if (resuming) 'autoRecovering': true,
+      if (paused) 'autoPaused': true,
     };
   }
 
@@ -702,7 +713,6 @@ extension _PrintExecution on NativePrintRuntime {
       _manual = false;
       _emit();
       await _refresh(quiet: true);
-      _scheduleAuto();
     }
   }
 
@@ -856,6 +866,7 @@ extension _PrintExecution on NativePrintRuntime {
         config,
         token,
         previous: checked,
+        autoActive: autoActive,
       );
     } on StateError catch (error) {
       if (!automatic ||
@@ -876,7 +887,6 @@ extension _PrintExecution on NativePrintRuntime {
       _emit();
       if (!automatic) {
         _refreshLater();
-        _scheduleAuto();
       }
     }
   }
@@ -909,10 +919,6 @@ extension _PrintExecution on NativePrintRuntime {
         })().whenComplete(() {
           _reconciling = null;
           _emit();
-          // A frequent list refresh must not postpone an already queued wake.
-          if (_autoTimer?.isActive != true && _dispatching == null) {
-            _scheduleAuto();
-          }
         });
     _reconciling = reconcile;
     _track(reconcile);
@@ -1148,11 +1154,12 @@ extension _PrintExecution on NativePrintRuntime {
     String token, {
     bool ignorePaper = false,
     bool continuing = false,
+    bool Function()? autoActive,
     PrintJson? previous,
     _PrintRun? selected,
   }) async {
     final id = printId(job['id']);
-    final run = selected ?? _PrintRun();
+    final run = selected ?? _PrintRun(autoActive: autoActive);
     final printer = config['printer'] as String;
     final store = _store!;
     final manifest = _expand(job, id);
@@ -1208,6 +1215,7 @@ extension _PrintExecution on NativePrintRuntime {
       _emit();
     }
 
+    _pausedJobs.remove(id);
     _runs[id] = run;
     progress();
     selected?.accepted.complete(snapshot());
@@ -1239,7 +1247,7 @@ extension _PrintExecution on NativePrintRuntime {
         for (var index = 0; index < manifest.length; index++) {
           final sheet = _sheets(record)[index];
           if (sheet['state'] == 'DONE') continue;
-          run.checkCancellation();
+          run.checkBeforeSheet();
           if (sheet['state'] != 'READY') throw StateError('有照片待核对，请先核对纸面');
           if (prefetch != null) {
             await prefetch;
@@ -1248,7 +1256,7 @@ extension _PrintExecution on NativePrintRuntime {
             prefetchClient = null;
           }
           final file = await loadFile(sheet['fileUrl'] as String);
-          run.checkCancellation();
+          run.checkBeforeSheet();
           await _ready(
             config,
             printer,
@@ -1256,7 +1264,7 @@ extension _PrintExecution on NativePrintRuntime {
             claimed: true,
             selected: run,
           );
-          run.checkCancellation();
+          run.checkBeforeSheet();
           if (_printing[printer]?['paperIssue'] != null) progress();
           final name = 'lvpai-${sheet['kind']}-${printUuid()}';
           record = _changedSheet(record, index, {
@@ -1269,10 +1277,12 @@ extension _PrintExecution on NativePrintRuntime {
           await store.save(record);
           final int? spool;
           try {
-            run.checkCancellation();
+            // 保存送印意图期间也可能暂停，此时尚未调用系统打印接口。
+            run.checkBeforeSheet();
             spool = await devices.submit(config, sheet, file, printer, name);
           } catch (error) {
-            if (error is _SelectedPrintCancelled ||
+            if (error is _AutoPrintPaused ||
+                error is _SelectedPrintCancelled ||
                 error is PrintSubmissionError && error.beforeSubmission) {
               record = _changedSheet(record, index, {
                 'state': 'READY',
@@ -1358,6 +1368,11 @@ extension _PrintExecution on NativePrintRuntime {
           completed++;
           progress();
         }
+      } on _AutoPrintPaused {
+        // 保留领取轮次与逐张进度，恢复时走原有的队列和清单校验。
+        _pausedJobs[id] = printer;
+        _log('工单 #$id 已暂停（$completed/${manifest.length} 张）');
+        rethrow;
       } catch (error) {
         final sheets = _sheets(record);
         if (run.mark case final mark?) {
@@ -1690,7 +1705,22 @@ extension _PrintExecution on NativePrintRuntime {
     return rows;
   }
 
-  void _setAuto(bool enabled) {
+  Set<String> get _eligibleAutoPrinters => {
+    for (final device in _devices)
+      if (device['autoPrint'] == true) device['printer'] as String,
+  };
+
+  void _stopAutoPrinter(String printer) {
+    _autoPrinters.remove(printer);
+    _autoTimers.remove(printer)?.cancel();
+    _pendingWake.remove(printer);
+  }
+
+  void _setAuto(bool enabled, [String? printer]) {
+    final eligible = _eligibleAutoPrinters;
+    if (printer != null && !eligible.contains(printer)) {
+      throw StateError('该打印机未参与自动派单，请检查打印设置');
+    }
     if (enabled && _runs.values.any((run) => run.mark?.printed == false)) {
       throw StateError('请等待工单标记未打印完成');
     }
@@ -1698,192 +1728,169 @@ extension _PrintExecution on NativePrintRuntime {
       throw StateError(NativePrintDevices.legacyCommandError);
     }
     if (enabled &&
-        (_config['printerStatusAvailable'] != true ||
-            !_devices.any((row) => row['autoPrint'] == true))) {
+        (_config['printerStatusAvailable'] != true || eligible.isEmpty)) {
       throw StateError('请先启用至少一台自动派单且可检查状态的打印机');
     }
     if (enabled) _assertStorage([]);
-    _auto = enabled;
-    if (!enabled) _jobPending = false;
-    _log('自动打印已${enabled ? '开启' : '关闭'}');
-    _scheduleMonitor();
+    final targets = printer == null ? eligible : {printer};
     if (enabled) {
-      // 同一轮仍有工单在打印时，复用原派单队列，只唤醒空闲设备。
-      final retry = _retryAutoPrinter;
-      if (retry == null) {
-        _wakeAuto();
-      } else {
-        for (final device in _devices) {
-          retry(device['printer'] as String);
-        }
-      }
+      _autoPrinters.addAll(targets);
     } else {
-      _autoTimer?.cancel();
+      targets.forEach(_stopAutoPrinter);
     }
+    _autoPaused = !_auto;
+    final scope = printer == null ? '全部设备' : '打印机 $printer';
+    _log('$scope 自动打印已${enabled ? '开启' : '暂停'}');
+    _scheduleMonitor();
+    if (enabled) targets.forEach(_wakePrinter);
     _emit();
   }
 
-  void _scheduleAuto() {
-    _autoTimer?.cancel();
-    if (!_auto || _locked || _closed || !_configured) return;
-    final idle = _store?.records.isEmpty == true && _printerErrors.isEmpty;
-    final interval = _jobPush && idle
-        ? max(30000, _ms('autoPrintMs'))
-        : _ms('autoPrintMs');
-    _autoTimer = Timer(Duration(milliseconds: interval), _wakeAuto);
+  void _schedulePrinter(String printer, int milliseconds) {
+    _autoTimers[printer] = Timer(
+      Duration(milliseconds: milliseconds),
+      () => _wakePrinter(printer),
+    );
   }
 
-  void _wakeAuto() {
-    if (!_auto || _locked || _closed || _dispatching != null) return;
-    if (_mutating || _manual || _reconciling != null) {
-      _autoTimer?.cancel();
-      _autoTimer = Timer(const Duration(milliseconds: 250), _wakeAuto);
+  void _wakePrinter(String printer) {
+    _autoTimers.remove(printer)?.cancel();
+    if (!_autoPrinters.contains(printer) ||
+        !_configured ||
+        _closed ||
+        _locked ||
+        _draining) {
       return;
     }
-    _autoTimer?.cancel();
+    if (_autoWorkers.contains(printer)) {
+      // 通知可能晚于服务端的空查、早于响应到达。合并到下一次检查。
+      _pendingWake.add(printer);
+      return;
+    }
+    if (_mutating || _manual || _reconciling != null) {
+      _schedulePrinter(printer, 250);
+      return;
+    }
+    _autoWorkers.add(printer);
+    _track(_dispatchPrinter(printer));
+    _emit();
+  }
+
+  Future<void> _dispatchPrinter(String printer) async {
     final generation = _dispatchVersion;
     final baseConfig = _config;
-    final token = _token;
-    final eligible = _devices.where((row) => row['autoPrint'] == true).toList();
-    var claimGate = Future<void>.value();
-    var refreshAfterDispatch = false;
     bool active() =>
-        _auto &&
+        _autoPrinters.contains(printer) &&
         !_locked &&
         !_closed &&
         _dispatchVersion == generation &&
         _config == baseConfig;
-    final workers = <String, Future<void>>{};
-    void launch(PrintJson device) {
-      final printer = device['printer'] as String;
-      if (!active() || workers.containsKey(printer)) return;
-      final work =
-          Future<void>(() async {
-            final config = {...baseConfig, ...device};
-            try {
-              _assertStorage([]);
-              for (final id in _store!.records.keys.toList()) {
-                if (!active() || _manual || _reservedPrinters.contains(printer)) {
-                  return;
-                }
-                final record = _store!.records[id];
-                if (record == null) continue;
-                final indexes = _unsentIndexes(record, printer);
-                if (indexes.isEmpty) continue;
-                refreshAfterDispatch = true;
-                await _recover(
-                  id,
-                  indexes,
-                  printer,
-                  null,
-                  autoActive: active,
-                );
-              }
-              while (active() && !_reservedPrinters.contains(printer)) {
-                _assertStorage([]);
-                await _ready(config, printer, idle: true);
-                final previous = claimGate;
-                final gate = Completer<void>();
-                claimGate = gate.future;
-                final PrintJson job;
-                var reserved = false;
-                await previous;
-                try {
-                  if (!active() || _reservedPrinters.contains(printer)) {
-                    break;
-                  }
-                  _reservedPrinters.add(printer);
-                  reserved = true;
-                  final response = await _json(
-                    '/jobs/claim',
-                    post: true,
-                    token: token,
-                    body: {'scenicIds': _profile!['scenicIds']},
-                  );
-                  if (response == null) {
-                    _printerErrors.remove(printer);
-                    break;
-                  }
-                  refreshAfterDispatch = true;
-                  job = printObject(response, '自动领单响应不完整');
-                  _validateClaim(job, printId(job['id']));
-                  _assertStorage([printId(job['id'])]);
-                  gate.complete();
-                  await _execute(
-                    job,
-                    _rows
-                        .where((row) => '${row['id']}' == '${job['id']}')
-                        .firstOrNull,
-                    config,
-                    token,
-                  );
-                  _printerErrors.remove(printer);
-                } finally {
-                  if (!gate.isCompleted) gate.complete();
-                  if (reserved) _reservedPrinters.remove(printer);
-                }
-              }
-            } catch (error) {
-              refreshAfterDispatch = true;
-              _printerErrors[printer] = (
-                message: error is _PrintNotReady
-                    ? error.faults.join('、')
-                    : error is StateError
-                    ? error.message
-                    : '$error',
-                device: error is _PrintNotReady,
-              );
-              _log('自动派单 $printer：$error', 'warn');
-              if (error is WorkstationResultError &&
-                  const {401, 40101, 40102}.contains(error.resultCode)) {
-                _setAuto(false);
-              }
-              if (error is _PrintNotReady && active()) {
-                _track(_probe(printer));
-              }
-            }
-          }).whenComplete(() {
-            workers.remove(printer);
-          });
-      workers[printer] = work;
+    var refresh = false;
+    try {
+      final token = _token;
+      final config = {...baseConfig, ..._device(printer)};
+      _assertStorage([]);
+      for (final id in _store!.records.keys.toList()) {
+        if (!active() || _manual || _reservedPrinters.contains(printer)) return;
+        final record = _store!.records[id];
+        if (record == null) continue;
+        final indexes = _unsentIndexes(record, printer);
+        if (indexes.isEmpty) continue;
+        refresh = true;
+        await _recover(id, indexes, printer, null, autoActive: active);
+      }
+      while (active() && !_reservedPrinters.contains(printer)) {
+        _assertStorage([]);
+        await _ready(config, printer, idle: true);
+        final previous = _claimGate;
+        final gate = Completer<void>();
+        _claimGate = gate.future;
+        await previous;
+        var reserved = false;
+        try {
+          if (!active() || _reservedPrinters.contains(printer)) break;
+          _reservedPrinters.add(printer);
+          reserved = true;
+          // 这次请求会覆盖排队期间收到的所有通知。
+          _pendingWake.remove(printer);
+          final response = await _json(
+            '/jobs/claim',
+            post: true,
+            token: token,
+            body: {'scenicIds': _profile!['scenicIds']},
+          );
+          if (response == null) {
+            _printerErrors.remove(printer);
+            break;
+          }
+          refresh = true;
+          final job = printObject(response, '自动领单响应不完整');
+          _validateClaim(job, printId(job['id']));
+          _assertStorage([printId(job['id'])]);
+          gate.complete();
+          await _execute(
+            job,
+            _rows.where((row) => '${row['id']}' == '${job['id']}').firstOrNull,
+            config,
+            token,
+            autoActive: active,
+          );
+          _printerErrors.remove(printer);
+        } finally {
+          if (!gate.isCompleted) gate.complete();
+          if (reserved) _reservedPrinters.remove(printer);
+        }
+      }
+    } on _AutoPrintPaused {
+      refresh = true;
+    } catch (error) {
+      refresh = true;
+      _printerErrors[printer] = (
+        message: error is _PrintNotReady
+            ? error.faults.join('、')
+            : error is StateError
+            ? error.message
+            : '$error',
+        device: error is _PrintNotReady,
+      );
+      _log('自动派单 $printer：$error', 'warn');
+      if (error is WorkstationResultError &&
+          const {401, 40101, 40102}.contains(error.resultCode)) {
+        _setAuto(false);
+      }
+      if (error is _PrintNotReady && active()) {
+        _track(_probe(printer));
+      }
+    } finally {
+      _autoWorkers.remove(printer);
+      if (_pendingWake.remove(printer)) {
+        _wakePrinter(printer);
+      } else if (active()) {
+        final interval = _ms('autoPrintMs');
+        _schedulePrinter(printer, _jobPush ? max(5000, interval) : interval);
+      }
+      _emit();
+      if (refresh ||
+          (_autoWorkers.isEmpty && _store?.records.isNotEmpty == true)) {
+        _refreshLater();
+      }
     }
-
-    _retryAutoPrinter = (printer) {
-      final device = eligible
-          .where((device) => device['printer'] == printer)
-          .firstOrNull;
-      if (device != null) launch(device);
-    };
-    final next =
-        Future<void>(() async {
-          for (final device in eligible) {
-            launch(device);
-          }
-          while (workers.isNotEmpty) {
-            await Future.any(workers.values);
-          }
-        }).whenComplete(() {
-          _retryAutoPrinter = null;
-          _dispatching = null;
-          _emit();
-          if (refreshAfterDispatch || _store?.records.isNotEmpty == true) {
-            _refreshLater();
-          }
-          if (_jobPending) {
-            _jobPending = false;
-            _wakeAuto();
-          } else {
-            _scheduleAuto();
-          }
-        });
-    _dispatching = next;
-    _emit();
-    _track(next);
   }
 }
 
+class _AutoPrintPaused implements Exception {
+  const _AutoPrintPaused();
+}
+
 class _PrintRun {
-  _PrintRun({this.background = false});
+  _PrintRun({this.background = false, this.autoActive});
+  final bool Function()? autoActive;
+
+  void checkBeforeSheet() {
+    checkCancellation();
+    if (autoActive?.call() == false) throw const _AutoPrintPaused();
+  }
+
   final bool background;
   ({bool printed, Completer<void> done})? mark;
   final accepted = Completer<PrintJson>();

@@ -8,14 +8,14 @@ abstract interface class CutterPort {
 }
 
 typedef BladeSettings = ({int depth, int force, int speed, int passes});
-const BladeSettings stickerKissCut = (depth: 1, force: 6, speed: 3, passes: 1);
+const BladeSettings stickerKissCut = (depth: 2, force: 6, speed: 3, passes: 1);
 typedef CutJob = ({StickerPaths paths, BladeSettings settings});
 
 const _status = '\x1b\x05';
 const _end = '\x03';
 int _units(double mm) => (mm * 20).round();
 
-// Portrait 4 uses 0.05 mm units in Y,X order relative to the scanned square.
+// Portrait 4 uses 0.05 mm units in Y,X order relative to the registration origin.
 List<String> _paths(CutJob job) {
   final s = job.settings;
   if (job.paths.isEmpty ||
@@ -109,9 +109,18 @@ String runPortrait(CutterPort port, CutJob? job) {
     'TF${s.depth},1',
   ]);
   _waitReady(port);
-  batch(['TB50,0', 'TB99', 'TB52,2', 'TB51,400', 'TB53,10', 'TB55,1']);
+  batch([
+    'TB50,0',
+    'TB99',
+    'TB52,2',
+    'TB51,${_units(markLength)}',
+    'TB53,${_units(markThickness)}',
+    'TB55,1',
+  ]);
+  // Start looking 10 mm before the mark. This only positions the scan window.
+  final searchStart = _units(markInset - 10);
   final scan = port.query(
-    'TB123,${_units(markHeight)},${_units(markWidth)},0,0\x03',
+    'TB123,${_units(markHeight)},${_units(markWidth)},$searchStart,$searchStart\x03',
     timeout: 45000,
   );
   // A normal status "0" is not a successful registration response.

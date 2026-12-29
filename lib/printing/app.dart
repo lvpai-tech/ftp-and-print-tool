@@ -433,14 +433,16 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               extended: MediaQuery.sizeOf(context).width >= 1080,
               backgroundColor: Colors.white,
               selectedIndex: page.clamp(0, 2),
-              leading: const Padding(
-                padding: EdgeInsets.fromLTRB(12, 24, 12, 32),
+              leading: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 24, 12, 32),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.camera_outlined, color: accent, size: 28),
-                    SizedBox(width: 10),
-                    Text(appBrandName, style: WorkText.section),
+                    const Icon(Icons.camera_outlined, color: accent, size: 28),
+                    if (MediaQuery.sizeOf(context).width >= 600) ...[
+                      const SizedBox(width: 10),
+                      const Text(appBrandName, style: WorkText.section),
+                    ],
                   ],
                 ),
               ),
@@ -753,73 +755,26 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     );
   }
 
-  Widget _printSettingsButton() => TextButton.icon(
-    key: const ValueKey('print-settings-button'),
-    onPressed: openConfig,
-    style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-    icon: const WorkGlyph(WorkIcon.sliders),
-    label: const Text('打印设置'),
-  );
+  Widget _printSettingsButton() => MediaQuery.sizeOf(context).width < 480
+      ? IconButton(
+          key: const ValueKey('print-settings-button'),
+          tooltip: '打印设置',
+          onPressed: openConfig,
+          icon: const WorkGlyph(WorkIcon.sliders),
+        )
+      : TextButton.icon(
+          key: const ValueKey('print-settings-button'),
+          onPressed: openConfig,
+          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+          icon: const WorkGlyph(WorkIcon.sliders),
+          label: const Text('打印设置'),
+        );
 
-  Widget _autoPrintControl() {
-    final enabled = bridge.state['autoPrint'] == true;
-    final canToggle = bridge.configured && (enabled || bridge.canStartAutoPrint);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const SizedBox(width: 8),
-        Text(
-          '自动打印',
-          style: WorkText.action.copyWith(
-            color: !canToggle
-                ? WorkstationStyle.muted
-                : enabled
-                ? WorkstationStyle.accent
-                : WorkstationStyle.ink,
-          ),
-        ),
-        Tooltip(
-          message: enabled ? '自动打印已开启' : '自动打印已关闭',
-          child: Semantics(
-            label: '自动打印',
-            child: Transform.scale(
-              scale: 0.76,
-              transformHitTests: false,
-              child: Switch(
-                value: enabled,
-                activeTrackColor: WorkstationStyle.accent,
-                inactiveTrackColor: const Color(0xff94a3b8),
-                activeThumbColor: Colors.white,
-                inactiveThumbColor: Colors.white,
-                trackOutlineWidth: const WidgetStatePropertyAll(0),
-                thumbIcon: WidgetStatePropertyAll(
-                  Icon(
-                    enabled ? Icons.check : Icons.remove,
-                    size: 17,
-                    color: enabled
-                        ? WorkstationStyle.accent
-                        : WorkstationStyle.muted,
-                  ),
-                ),
-                onChanged: canToggle
-                    ? (value) async {
-                        if (!value ||
-                            await confirm(
-                              '开启自动打印',
-                              '将优先续打本机中断工单中尚未送打的照片，再自动打印新任务。已送过的照片不会重打。',
-                              '开启自动打印',
-                            )) {
-                          if (mounted) await perform('autoPrint', [value]);
-                        }
-                      }
-                    : null,
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
+  Widget _autoPrintControl() => AutoPrintControl(
+    bridge: bridge,
+    onChange: (enabled, printer) =>
+        perform('autoPrint', [enabled, ?printer]),
+  );
 
   String? get _paperWarning {
     final codes = bridge.printerStates.map((reading) => reading['reasonCode']);
@@ -830,7 +785,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
 
   Widget header() => Container(
     color: Colors.white,
-    padding: const EdgeInsets.all(24),
+    padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 600 ? 10 : 24),
     child: Wrap(
       alignment: WrapAlignment.spaceBetween,
       crossAxisAlignment: WrapCrossAlignment.center,
@@ -854,8 +809,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           ],
         ),
         if (page == 0 && bridge.canSend) PrinterQueueButton(bridge: bridge),
-        Row(
-          mainAxisSize: MainAxisSize.min,
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          runSpacing: 8,
           children: [
             Icon(
               bridge.connected ? Icons.check_circle_outline : Icons.sync,
@@ -1540,7 +1496,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             onPressed: auto || busy ? null : () => _markWaiting(job, false),
             child: const Text('标记未打印'),
           ),
-          if (auto) const Text('标记未打印前请先关闭自动打印'),
+          if (auto) const Text('标记未打印前请先暂停自动打印'),
           TextButton(
             onPressed: () => setState(selected.clear),
             child: const Text('取消选择'),
@@ -2046,7 +2002,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final state = '${job['status']}';
     final printStage = job['printStage'] as String?;
     final showProgress =
-        (state == 'PRINTING' || printStage != null) &&
+        (state == 'PRINTING' || printStage != null || job['autoPaused'] == true) &&
         total != null &&
         total > 0;
     final summary = '${job['contentSummary'] ?? '内容未知'}';
@@ -2184,6 +2140,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           switch (state) {
             'RECOVERY_REQUIRED' when job['autoRecovering'] == true =>
               'AUTO_RECOVERING',
+            'RECOVERY_REQUIRED' when job['autoPaused'] == true => 'AUTO_PAUSED',
             'FAILED' when reason.startsWith('操作员取消本单') => 'CANCELLED',
             'FAILED' when reason.contains('缺纸') => 'PAPER_OUT',
             _ => state,
@@ -2497,6 +2454,7 @@ class StatusBadge extends StatelessWidget {
       'FAILED' => ('需处理', WorkstationStyle.warn, WorkstationStyle.warnSoft),
       'PAPER_OUT' => ('缺纸中断', WorkstationStyle.warn, WorkstationStyle.warnSoft),
       'WAITING_JAM' => ('等待清除卡纸', WorkstationStyle.warn, WorkstationStyle.warnSoft),
+      'AUTO_PAUSED' => ('已暂停', WorkstationStyle.warn, WorkstationStyle.warnSoft),
       'AUTO_RECOVERING' => (
         '准备续打',
         WorkstationStyle.brandText,
