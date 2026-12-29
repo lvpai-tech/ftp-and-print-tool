@@ -21,6 +21,7 @@
 /* End PBXAggregateTarget section */
 
 /* Begin PBXBuildFile section */
+		C140A4E427B2406300000016 /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C140A4E427B2406300000017 /* IOKit.framework */; };
 		11BABB7534FFEA842330B5E6 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2B67C6BCDC91848891158F78 /* Pods_Runner.framework */; };
 		331C80D8294CF71000263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C80D7294CF71000263BE5 /* RunnerTests.swift */; };
 		335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */ = {isa = PBXBuildFile; fileRef = 335BBD1A22A9A15E00E9071D /* GeneratedPluginRegistrant.swift */; };
@@ -33,6 +34,7 @@
 		99E889C27C7340C606F36727 /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = ACDDEA75D3143668C83F181D /* Pods_RunnerTests.framework */; };
 		C140A4E427B2406300000001 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = C140A4E427B2406300000002 /* Sparkle */; };
 		C140A4E427B2406300000004 /* WorkstationUpdateDriver.m in Sources */ = {isa = PBXBuildFile; fileRef = C140A4E427B2406300000005 /* WorkstationUpdateDriver.m */; };
+		C140A4E427B2406300000014 /* PortraitUSB.m in Sources */ = {isa = PBXBuildFile; fileRef = C140A4E427B2406300000015 /* PortraitUSB.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -66,6 +68,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		C140A4E427B2406300000017 /* IOKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = IOKit.framework; path = System/Library/Frameworks/IOKit.framework; sourceTree = SDKROOT; };
 		09403E9F0BBE54CDF40254B2 /* Pods-RunnerTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.debug.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.debug.xcconfig"; sourceTree = "<group>"; };
 		2B67C6BCDC91848891158F78 /* Pods_Runner.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Runner.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		331C80D5294CF71000263BE5 /* RunnerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RunnerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -93,6 +96,7 @@
 		ACDDEA75D3143668C83F181D /* Pods_RunnerTests.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_RunnerTests.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		BEC21C76072F679658F3B390 /* Pods-Runner.profile.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.profile.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.profile.xcconfig"; sourceTree = "<group>"; };
 		C140A4E427B2406300000005 /* WorkstationUpdateDriver.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = WorkstationUpdateDriver.m; sourceTree = "<group>"; };
+		C140A4E427B2406300000015 /* PortraitUSB.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = PortraitUSB.m; sourceTree = "<group>"; };
 		C140A4E427B2406300000006 /* WorkstationUpdateDriver.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WorkstationUpdateDriver.h; sourceTree = "<group>"; };
 		C6FBBB6DFCC482AABF81E633 /* Pods-Runner.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.release.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"; sourceTree = "<group>"; };
 		ECEF1D66C5FFBB2F7E25A149 /* Pods-Runner.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.debug.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"; sourceTree = "<group>"; };
@@ -112,6 +116,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */,
+				C140A4E427B2406300000016 /* IOKit.framework in Frameworks */,
 				C140A4E427B2406300000001 /* Sparkle in Frameworks */,
 				11BABB7534FFEA842330B5E6 /* Pods_Runner.framework in Frameworks */,
 			);
@@ -190,6 +195,7 @@
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
 				A77501022044BFA00003C045 /* WatchFolder.swift */,
 				C140A4E427B2406300000005 /* WorkstationUpdateDriver.m */,
+				C140A4E427B2406300000015 /* PortraitUSB.m */,
 				C140A4E427B2406300000006 /* WorkstationUpdateDriver.h */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
@@ -216,6 +222,7 @@
 		D73912EC22F37F3D000D13A0 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
+				C140A4E427B2406300000017 /* IOKit.framework */,
 				2B67C6BCDC91848891158F78 /* Pods_Runner.framework */,
 				ACDDEA75D3143668C83F181D /* Pods_RunnerTests.framework */,
 			);
@@ -462,6 +469,7 @@
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
 				A77501032044BFA00003C045 /* WatchFolder.swift in Sources */,
 				C140A4E427B2406300000004 /* WorkstationUpdateDriver.m in Sources */,
+				C140A4E427B2406300000014 /* PortraitUSB.m in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 			);

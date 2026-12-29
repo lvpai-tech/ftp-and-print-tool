@@ -472,7 +472,23 @@ class NativePrintDevices {
     } catch (_) {
       throw StateError(unknown);
     }
-    return {'submitted': true, 'jobId': '$printer-$jobId'};
+    return {'submitted': true, 'jobId': '$printer-$jobId', 'cupsId': jobId};
+  }
+
+  Future<String> cupsJobStatus(String printer, int id) async {
+    final status = await cups.probe(printer, id);
+    final job = jobs(status).where((j) => j['id'] == id).firstOrNull;
+    if (job == null) return '队列中已查不到该任务，请核对出纸';
+    final states = flags(job['status']);
+    final issues = {
+      for (final state in states) ?jobFaults[state],
+      ...deviceFaults(status),
+    };
+    if (issues.isNotEmpty) return issues.join('、');
+    if (states.contains('Complete')) return '系统队列已完成，请核对出纸';
+    if (states.contains('Pending')) return '等待打印';
+    if (states.contains('Processing')) return '正在打印';
+    return '状态未确认，请核对系统队列';
   }
 }
 

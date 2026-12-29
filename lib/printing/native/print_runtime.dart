@@ -540,6 +540,10 @@ class NativePrintRuntime {
         if (!Platform.isMacOS) throw StateError('当前平台不支持打开 macOS 打印机设置');
         await openMacPrinterSettings();
         return null;
+      case 'cupsJobStatus':
+        if (_personnel == null) throw StateError('请先登录工作台');
+        if (!Platform.isMacOS) throw StateError('当前平台不支持 CUPS');
+        return devices.cupsJobStatus(first as String, args[1] as int);
       case 'printPickupCardPdf':
         if (_personnel == null) throw StateError('请先登录工作台');
         final paper = args.length == 2

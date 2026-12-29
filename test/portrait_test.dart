@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lvpai_ftp_client/stickers/layout.dart';
 import 'package:lvpai_ftp_client/stickers/portrait.dart';
+import 'package:lvpai_ftp_client/stickers/portrait_macos.dart';
 
 class _Port implements CutterPort {
   final writes = <String>[];
@@ -28,6 +29,36 @@ class _Port implements CutterPort {
 }
 
 void main() {
+  test('macOS USB 分片保留定位应答前导空格，限时读取同一帧', () {
+    final chunks = ['  ', '  0', '\x03'];
+    var budget = 45000;
+    final scan = readPortraitReply(budget, (remaining) {
+      expect(remaining, inInclusiveRange(1, budget));
+      budget = remaining;
+      return chunks.removeAt(0).codeUnits;
+    });
+    expect(scan, '    0');
+    expect(chunks, isEmpty);
+    expect(readPortraitReply(3000, (_) => '0\x03'.codeUnits), '0');
+  });
+
+  test('macOS USB 空回复、混帧、截断或超时不视为定位成功', () {
+    for (final data in ['', '0\x03    0\x03', '    0\x03x', 'x' * 512]) {
+      expect(
+        () => readPortraitReply(3000, (_) => data.codeUnits),
+        throwsStateError,
+      );
+    }
+    expect(
+      () => readPortraitReply(0, (_) => fail('不可零超时读取')),
+      throwsStateError,
+    );
+    expect(
+      () => readPortraitReply(3000, (_) => [255, 3]),
+      throwsFormatException,
+    );
+  });
+
   final art = (
     png: Uint8List(0),
     width: 10.0,

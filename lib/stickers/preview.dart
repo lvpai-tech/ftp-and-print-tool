@@ -1,4 +1,5 @@
-import 'package:flutter/gestures.dart' show DragStartBehavior;
+import 'package:flutter/gestures.dart'
+    show DragStartBehavior, PointerDeviceKind;
 import 'package:material_ui/material_ui.dart';
 
 import '../ui/design.dart';
@@ -169,6 +170,13 @@ class _StickerPreviewState extends State<StickerPreview> {
                                       : SystemMouseCursors.move,
                                   child: GestureDetector(
                                     key: ValueKey('sticker-$i'),
+                                    // Two-finger gestures belong to the viewer even over artwork.
+                                    supportedDevices: const {
+                                      PointerDeviceKind.mouse,
+                                      PointerDeviceKind.touch,
+                                      PointerDeviceKind.stylus,
+                                      PointerDeviceKind.invertedStylus,
+                                    },
                                     behavior: HitTestBehavior.opaque,
                                     dragStartBehavior: DragStartBehavior.down,
                                     onTap: () => widget.onSelect?.call(i),

@@ -9,6 +9,13 @@ import 'package:lvpai_ftp_client/printing/native/macos_pdf.dart';
 import 'package:lvpai_ftp_client/printing/native/macos_zenpert.dart';
 import 'package:lvpai_ftp_client/printing/pickup_cards/layout.dart';
 
+class _QueueDevices extends NativePrintDevices {
+  _QueueDevices(this._queue);
+  final PrintCups _queue;
+  @override
+  PrintCups get cups => _queue;
+}
+
 void main() {
   test('仅 L8050 独立通信异常可凭同队列近期成功及连接复查恢复', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -196,6 +203,8 @@ void main() {
     final file = await File('${scratch.path}/page.pdf')
         .writeAsString('%PDF-fixture');
     final requests = <(String, Uint8List)>[];
+    var printStatus = 0;
+    var paperName = 'om_card_54x90mm';
     int? rejected;
     var jobState = 9;
     var jobReason = 'none';
@@ -244,20 +253,14 @@ void main() {
             (0x44, 'printer-state-reasons', utf8.encode(reasons)),
             (0x22, 'printer-is-accepting-jobs', [accepting ? 1 : 0]),
           ]),
-        0x000b => _reply(
-          0,
-          4,
-          0x44,
-          'media-supported',
-          utf8.encode('om_card_54x90mm'),
-        ),
+        0x000b => _reply(0, 4, 0x44, 'media-supported', utf8.encode(paperName)),
         2 when rejected != null => _reply(rejected, 2, 0x21, 'job-id', [
           0,
           0,
           0,
           0,
         ]),
-        2 => _reply(0, 2, 0x21, 'job-id', [0, 0, 0, 47]),
+        2 => _reply(printStatus, 2, 0x21, 'job-id', [0, 0, 0, 47]),
         10 => _replyAttributes(0, 1, []),
         9 => _replyAttributes(jobCode, 2, [
           (0x21, 'job-id', [0, 0, 0, 47]),
@@ -312,6 +315,43 @@ void main() {
     rejected = 0x040b;
     await expectLater(send(), throwsA(isA<CupsPrintRejected>()));
     expect(requests, hasLength(5));
+    rejected = null;
+    for (final name in ['A4', 'iso_a4_210x297mm']) {
+      paperName = name;
+      final a4 = await cups.pickupMedia('cards', 210, 297);
+      expect(a4, name);
+      expect(
+        await cups.submit(
+          'cards',
+          file,
+          '贴纸',
+          media: a4!,
+          format: 'application/pdf',
+        ),
+        47,
+      );
+      final job = utf8.decode(requests.last.$2, allowMalformed: true);
+      expect(job, contains(name));
+      expect(job, contains('print-scaling\u0000\u0004none'));
+      expect(job, contains('ipp-attribute-fidelity'));
+    }
+    printStatus = 1; // successful-ok-ignored-or-substituted-attributes
+    await expectLater(
+      cups.submit(
+        'cards',
+        file,
+        '贴纸',
+        media: paperName,
+        format: 'application/pdf',
+      ),
+      throwsStateError,
+    );
+    printStatus = 0;
+    paperName = 'iso_a4_borderless_210x297mm';
+    expect(await cups.pickupMedia('cards', 210, 297), isNull);
+    paperName = 'A4.NMgn';
+    expect(await cups.pickupMedia('cards', 210, 297), isNull);
+    paperName = 'om_card_54x90mm';
     expect(await cups.pickupMedia('cards', 300, 300), isNull);
     expect(await cups.photoCapabilities('cards'), {
       'defaultResolution': '360 x 360',
@@ -398,6 +438,7 @@ void main() {
     ]) {
       expect(photoJob, contains(option));
     }
+    final devices = _QueueDevices(cups);
     for (final (state, reason, expected) in [
       (3, 'none', 'Pending'),
       (4, 'job-hold-until-specified', 'Paused'),
@@ -413,10 +454,19 @@ void main() {
       jobReason = reason;
       final jobs = (await cups.probe('cards', 47))['jobs'] as List;
       expect(jobs.single['status'], expected);
+      final feedback = await devices.cupsJobStatus('cards', 47);
+      expect(feedback, switch (expected) {
+        'Pending' => '等待打印',
+        'Processing' => '正在打印',
+        'Complete' => '系统队列已完成，请核对出纸',
+        'Aborted, Error' => '异常终止、故障',
+        _ => NativePrintDevices.jobFaults[expected],
+      });
     }
     await expectLater(cups.probe('cards', 48), throwsStateError);
     for (jobCode in [0x406, 0x407]) {
       expect((await cups.probe('cards', 47))['jobs'], isEmpty);
+      expect(await devices.cupsJobStatus('cards', 47), contains('查不到该任务'));
     }
     for (final (state, reason, accepts, flags) in [
       (5, 'media-jam-error', true, 'PaperJam'),

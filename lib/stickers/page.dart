@@ -32,7 +32,7 @@ class _StickerPageState extends State<StickerPage> {
   late StickerSheet? _sheet = StickerSheet([], registration: _registration);
   List<Placement> _cells = [];
   int? _selected;
-  bool _registration = Platform.isWindows;
+  bool _registration = true;
   bool _printLines = false;
   ({String id, String printer, StickerPaths paths})? _printedJob;
   final _cutButton = GlobalKey();
@@ -130,8 +130,18 @@ class _StickerPageState extends State<StickerPage> {
   }
 
   bool _fill = false, _busy = false;
-  String? _message, _printer;
   bool _error = false;
+  String? _message, _printer;
+  (String, int)? _lastJob;
+
+  Future<void> _refreshJob(String printer, int id) async {
+    final state = await widget.session.printBridge.call('cupsJobStatus', [
+      printer,
+      id,
+    ]);
+    if (state is! String || state.isEmpty) throw StateError('未返回任务状态，请核对系统队列');
+    _message = '任务 $printer-$id · $state';
+  }
 
   @override
   void dispose() {
@@ -268,6 +278,7 @@ class _StickerPageState extends State<StickerPage> {
           session.closingWorkspace) {
         throw StateError('工作台状态已变更，请重新确认打印');
       }
+      _lastJob = null;
       final result = await bridge.run('printPickupCardPdf', [
         printer,
         file.path,
@@ -276,13 +287,19 @@ class _StickerPageState extends State<StickerPage> {
       ]);
       if (result is! Map ||
           result['submitted'] != true ||
-          result['jobId'] == null) {
+          result['jobId'] is! String ||
+          (result['jobId'] as String).trim().isEmpty ||
+          (Platform.isMacOS && result['cupsId'] is! int)) {
         throw StateError('送打结果未确认，请先检查系统队列和出纸情况');
+      }
+      if (result['cupsId'] case final int id) {
+        if (id < 1) throw StateError('CUPS 未返回有效任务号，请核对系统队列');
+        _lastJob = (printer, id);
       }
       _printLines = false;
       if (registration && identical(cells, _cells) && _registration) {
         _printedJob = (
-          id: result['jobId'].toString(),
+          id: (_lastJob?.$2 ?? result['jobId']).toString(),
           printer: printer,
           paths: snapshot.paths,
         );
@@ -380,9 +397,8 @@ class _StickerPageState extends State<StickerPage> {
   );
 
   Widget _output(List<Placement> cells, bool enabled) {
-    final windows = Platform.isWindows;
     final job = _printedJob;
-    final ready = windows && _registration && job != null;
+    final ready = _registration && job != null;
     final printPage = enabled ? () => _run(() => _print(cells)) : null;
     const printer = WorkGlyph(WorkIcon.printer);
     return Card.outlined(
@@ -395,38 +411,34 @@ class _StickerPageState extends State<StickerPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 12,
           children: [
-            if (windows)
-              _step(
-                1,
-                '打印贴纸',
-                active: !ready,
-                trailing: ready
-                    ? const StatusTag(
-                        label: '已提交',
-                        color: WorkstationStyle.ok,
-                        soft: WorkstationStyle.okSoft,
-                      )
-                    : null,
-              )
-            else
-              const Text('打印贴纸', style: WorkText.card),
+            _step(
+              1,
+              '打印贴纸',
+              active: !ready,
+              trailing: ready
+                  ? const StatusTag(
+                      label: '已提交',
+                      color: WorkstationStyle.ok,
+                      soft: WorkstationStyle.okSoft,
+                    )
+                  : null,
+            ),
             Text(
               '本页 ${_cells.length} 枚 · 210 × 297 mm',
               style: WorkText.detail,
             ),
-            if (windows)
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                title: const Text('打印三点定位标记', style: WorkText.body),
-                value: _registration,
-                onChanged: _busy
-                    ? null
-                    : (v) => setState(() {
-                        _registration = v!;
-                        _reflow();
-                      }),
-              ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text('打印三点定位标记', style: WorkText.body),
+              value: _registration,
+              onChanged: _busy
+                  ? null
+                  : (v) => setState(() {
+                      _registration = v!;
+                      _reflow();
+                    }),
+            ),
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               dense: true,
@@ -450,36 +462,41 @@ class _StickerPageState extends State<StickerPage> {
                 icon: printer,
                 label: const Text('选择打印机并打印'),
               ),
-            if (windows) ...[
-              const Divider(height: 12),
-              _step(
-                2,
-                '切割贴纸',
-                active: ready,
-                trailing: TextButton(
-                  onPressed: _busy ? null : () => _run(_detect),
-                  child: const Text('检测切割机'),
-                ),
+            if (_lastJob case (final printer, final id))
+              TextButton(
+                onPressed: _busy
+                    ? null
+                    : () => _run(() => _refreshJob(printer, id)),
+                child: Text(ready ? '查询打印状态' : '查询上次打印状态 · $printer-$id'),
               ),
-              Text(
-                _device ?? 'Silhouette Portrait 4 · USB',
-                style: WorkText.body,
+            const Divider(height: 12),
+            _step(
+              2,
+              '切割贴纸',
+              active: ready,
+              trailing: TextButton(
+                onPressed: _busy ? null : () => _run(_detect),
+                child: const Text('检测切割机'),
               ),
-              Text(
-                ready
-                    ? '核对出纸后装垫，黑色方块朝左上。'
-                    : _registration
-                    ? '按 A4 原尺寸打印，改动排版后需重印。'
-                    : '切割前请勾选三点定位标记并重新打印。',
-                style: WorkText.detail,
-              ),
-              FilledButton.icon(
-                key: _cutButton,
-                onPressed: enabled && ready ? () => _run(_cut) : null,
-                icon: const Icon(Icons.content_cut_rounded, size: 20),
-                label: const Text('切割本页'),
-              ),
-            ],
+            ),
+            Text(
+              _device ?? 'Silhouette Portrait 4 · USB',
+              style: WorkText.body,
+            ),
+            Text(
+              ready
+                  ? '核对出纸后装垫，黑色方块朝左上。'
+                  : _registration
+                  ? '按 A4 原尺寸打印，改动排版后需重印。'
+                  : '切割前请勾选三点定位标记并重新打印。',
+              style: WorkText.detail,
+            ),
+            FilledButton.icon(
+              key: _cutButton,
+              onPressed: enabled && ready ? () => _run(_cut) : null,
+              icon: const Icon(Icons.content_cut_rounded, size: 20),
+              label: const Text('切割本页'),
+            ),
             if (_busy) const LinearProgressIndicator(),
             if (_message != null)
               WorkstationSelectableText(

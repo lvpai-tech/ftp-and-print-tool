@@ -2,17 +2,20 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
-import 'dart:ui' show PointerDeviceKind;
 
 import 'package:archive/archive.dart';
 // ignore: depend_on_referenced_packages
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:lvpai_ftp_client/printing/native/macos_pdf.dart';
+import 'package:lvpai_ftp_client/printing/pickup_cards/layout.dart';
+import 'package:lvpai_ftp_client/printing/print_bridge.dart';
 import 'package:lvpai_ftp_client/stickers/layout.dart';
 import 'package:lvpai_ftp_client/stickers/page.dart';
 import 'package:lvpai_ftp_client/stickers/preview.dart';
-import 'package:lvpai_ftp_client/printing/print_bridge.dart';
 import 'package:lvpai_ftp_client/workstation_account.dart';
 import 'package:lvpai_ftp_client/workstation_session.dart';
 import 'package:material_ui/material_ui.dart';
@@ -20,6 +23,12 @@ import 'package:material_ui/material_ui.dart';
 class _Picker extends FileSelectorPlatform {
   _Picker(this.path);
   final String path;
+  @override
+  Future<FileSaveLocation?> getSaveLocation({
+    List<XTypeGroup>? acceptedTypeGroups,
+    SaveDialogOptions options = const SaveDialogOptions(),
+  }) async => FileSaveLocation('$path.zip');
+
   @override
   Future<List<XFile>> openFiles({
     List<XTypeGroup>? acceptedTypeGroups,
@@ -37,6 +46,7 @@ class _Account extends WorkstationAccount {
 class _Bridge extends PrintBridge {
   final submitted = <List<dynamic>>[];
   final drawings = <String>[];
+  String jobId = '42';
   @override
   Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
     if (method == 'listPrinters') {
@@ -47,12 +57,27 @@ class _Bridge extends PrintBridge {
     if (method == 'checkPickupCardPaper') {
       return args[1] == 210 && args[2] == 297;
     }
+    if (method == 'cupsJobStatus') {
+      expect(args, ['测试队列', 42]);
+      return '等待打印';
+    }
     if (method == 'printPickupCardPdf') {
       final bytes = File(args[1] as String).readAsBytesSync();
       if (ascii.decode(bytes.sublist(0, 5)) != '%PDF-') throw StateError('PDF');
       drawings.add(_pageDrawing(bytes));
+      if (Platform.isMacOS &&
+          !macPickupPdfMatches(
+            args[1] as String,
+            const PickupPaper(210, 297),
+          )) {
+        throw StateError('A4');
+      }
       submitted.add(args);
-      return {'submitted': true, 'jobId': '42'};
+      return {
+        'submitted': true,
+        'jobId': Platform.isMacOS && jobId.isNotEmpty ? '测试队列-$jobId' : jobId,
+        if (Platform.isMacOS) 'cupsId': 42,
+      };
     }
     throw StateError(method);
   }
@@ -242,7 +267,7 @@ void main() {
     await tester.pump();
     expect(preview().cells, hasLength(12));
     expect(find.textContaining('贴纸或白边有重叠'), findsNothing);
-  }, skip: !Platform.isWindows);
+  }, skip: !Platform.isWindows && !Platform.isMacOS);
 
   testWidgets('点击切换选中轮廓，点空白取消，拖动和缩放保持选中，不勾选打印刀线', (tester) async {
     await _openPage(tester, _portraitGraphic());
@@ -288,7 +313,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(preview().selected, 0);
     expect(preview().lines, isFalse);
-  }, skip: !Platform.isWindows);
+  }, skip: !Platform.isWindows && !Platform.isMacOS);
 
   testWidgets('窄窗口导入 PNG，排满后须确认 A4 队列才提交一页，随后清理文件', (tester) async {
     final bridge = await _openPage(tester, graphic());
@@ -374,11 +399,19 @@ void main() {
     expect(find.textContaining('本页 10 枚'), findsOneWidget);
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
-    await tap('打印三点定位标记');
-    expect(
-      tester.widget<StickerPreview>(find.byType(StickerPreview)).registration,
-      isTrue,
+    await tap('导出 PDF 和 SVG');
+    await finish();
+    final picker = FileSelectorPlatform.instance as _Picker;
+    final zip = ZipDecoder().decodeBytes(
+      File('${picker.path}.zip').readAsBytesSync(),
     );
+    expect(
+      utf8.decode(zip.findFile('cut.svg')!.content),
+      stickerSvg(preview().cells),
+    );
+    expect(zip.findFile('print.pdf'), isNotNull);
+    await tap('打印三点定位标记');
+    expect(preview().registration, isTrue);
     await tester.ensureVisible(firstSticker);
     await tester.tap(firstSticker);
     await tester.pump();
@@ -414,10 +447,21 @@ void main() {
     await tester.pump();
     expect(preview().selected, 1);
     checkActions(canCut: true);
+    if (Platform.isMacOS) {
+      await tap('查询打印状态');
+      await finish();
+      expect(find.textContaining('等待打印'), findsOneWidget);
+      expect(bridge.submitted, hasLength(1));
+    }
     await tap('切割本页');
     await tester.pump(const Duration(milliseconds: 400));
     final confirm = find.widgetWithText(FilledButton, '确认开始切割');
     expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    expect(
+      find.text('Portrait 4 · 切割 ${preview().cells.length} 枚'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('切割本页全部贴纸'), findsOneWidget);
     expect(find.text('普通不干胶 · 半切（保留底纸）'), findsOneWidget);
     expect(find.textContaining('8 × 12 英寸切割垫'), findsOneWidget);
     const defaults = '确认自动刀 2 档、刀压 6、速度 3、1 遍，已装垫且手已离开机器';
@@ -466,7 +510,25 @@ void main() {
     checkActions(canCut: true);
     await tap('自动排版');
     checkActions(canCut: false);
-  }, skip: !Platform.isWindows);
+    Future<void> submitAgain() async {
+      await tap('选择打印机并打印');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+      await tap('打印一页');
+      await finish();
+    }
+
+    bridge.jobId = '';
+    await submitAgain();
+    expect(find.textContaining('送打结果未确认'), findsOneWidget);
+    checkActions(canCut: false);
+    bridge.jobId = '42';
+    await tap('打印三点定位标记');
+    await submitAgain();
+    expect(bridge.submitted, hasLength(4));
+    expect(bridge.drawings.last, isNot(contains('0 0 0 rg f')));
+    checkActions(canCut: false);
+  }, skip: !Platform.isWindows && !Platform.isMacOS);
   test('透明边裁剪，2 mm 外扩，内部镂空不生成内刀线', () {
     final sticker = StickerSheet([Sticker.decode(graphic())])
         .arrange()
@@ -605,7 +667,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('图案长边'), findsOneWidget);
-      if (Platform.isWindows && width / dpi >= 1120) {
+      if ((Platform.isWindows || Platform.isMacOS) && width / dpi >= 1120) {
         final cut = tester.getRect(find.text('切割本页'));
         expect(
           cut.left,
@@ -679,6 +741,58 @@ void main() {
     expect(edge.y + edge.art.height, closeTo(280, 0.001));
     expect(sheet.hasOverlap([first, first]), isTrue);
     expect(sheet.hasOverlap(sheet.arrange(fill: true)), isFalse);
+  });
+
+  testWidgets('贴纸上滚轮缩放和触控板双指缩放平移不移动单枚', (tester) async {
+    final sheet = StickerSheet(
+      [Sticker.decode(graphic())],
+      length: 55,
+      border: 2,
+    );
+    final first = sheet.arrange().single;
+    final cells = [first, sheet.slot(1, first.art)];
+    final before = stickerSvg(cells);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StickerPreview(
+            cells: cells,
+            lines: true,
+            onMove: (i, x, y) => cells[i] = sheet.move(cells[i], x, y),
+          ),
+        ),
+      ),
+    );
+    final item = find.byKey(const ValueKey('sticker-0'));
+    final transform = tester
+        .widget<InteractiveViewer>(find.byType(InteractiveViewer))
+        .transformationController!;
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        position: tester.getCenter(item),
+        scrollDelta: const Offset(0, -80),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final zoom = transform.value.getMaxScaleOnAxis();
+    expect(zoom, greaterThan(1));
+    final pad = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+    final focus = tester.getCenter(item);
+    await pad.panZoomStart(focus);
+    await pad.panZoomUpdate(focus, scale: 1.1);
+    await pad.panZoomUpdate(focus, scale: 1.5);
+    await pad.panZoomEnd();
+    await tester.pumpAndSettle();
+    expect(transform.value.getMaxScaleOnAxis(), greaterThan(zoom));
+    final old = transform.value.clone();
+    final center = tester.getCenter(item);
+    await pad.panZoomStart(center);
+    await pad.panZoomUpdate(center, pan: const Offset(-12, -12));
+    await pad.panZoomUpdate(center, pan: const Offset(-36, -36));
+    await pad.panZoomEnd();
+    await tester.pumpAndSettle();
+    expect(transform.value, isNot(old));
+    expect(stickerSvg(cells), before);
   });
 
   test('ZIP 包含一份 A4 PDF 及同一布局的闭合 SVG', () async {

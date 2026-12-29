@@ -438,8 +438,7 @@ class _WorkstationShellState extends State<WorkstationShell> {
                             )
                           else
                             const SizedBox.shrink(),
-                          if (Platform.isWindows &&
-                              module == WorkModule.stickers)
+                          if (module == WorkModule.stickers)
                             StickerPage(
                               key: ValueKey((
                                 session.identity?.id,

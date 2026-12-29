@@ -6,6 +6,7 @@ import 'package:ffi/ffi.dart';
 import 'package:win32/win32.dart' as win;
 
 import 'portrait.dart';
+import 'portrait_macos.dart';
 
 // Enumerate active USBPRINT interfaces only. Never open a generic print queue.
 String _portraitPath() => using((arena) {
@@ -108,7 +109,8 @@ class _Usb implements CutterPort {
 
 // Called in a worker isolate. Keep exclusive access through the entire job.
 String portraitUsb(CutJob? job) => using((arena) {
-  if (!Platform.isWindows) throw UnsupportedError('仅支持 Windows USB');
+  if (Platform.isMacOS) return portraitMacUsb(job);
+  if (!Platform.isWindows) throw UnsupportedError('当前平台不支持 Portrait 4 USB');
   final file = win.CreateFile(
     win.PCWSTR(_portraitPath().toNativeUtf16(allocator: arena)),
     0xc0000000,

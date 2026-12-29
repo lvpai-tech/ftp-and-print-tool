@@ -84,7 +84,7 @@ class WorkstationHome extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (Platform.isWindows)
+                    if (Platform.isWindows || Platform.isMacOS)
                       OutlinedButton.icon(
                         key: const ValueKey('open-stickers'),
                         onPressed: () => onOpen(WorkModule.stickers),

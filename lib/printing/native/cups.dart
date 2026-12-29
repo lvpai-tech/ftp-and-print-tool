@@ -629,6 +629,10 @@ class PrintCups {
         .firstOrNull
         ?.$2['job-id']
         ?.firstOrNull;
+    // Do not arm a cut if CUPS substituted an original-size PDF attribute.
+    if (orientation == null && status != 0) {
+      throw StateError('无法确认 CUPS 已按原尺寸送打，请核对系统队列和出纸');
+    }
     if (status >= 0x100 || id is! int || id < 1) {
       throw StateError('CUPS 未返回可核对的作业编号，请核对系统队列');
     }
@@ -682,6 +686,15 @@ class PrintCups {
     double height,
   ) async {
     final supported = await _mediaSupported(printer);
+    // Prefer ordinary A4 over borderless variants that may enlarge the image.
+    if (width == 210 && height == 297) {
+      for (final standard in ['iso_a4_210x297mm', 'A4', 'iso_a4']) {
+        final match = supported
+            .where((name) => name.toLowerCase() == standard.toLowerCase())
+            .firstOrNull;
+        if (match != null) return match;
+      }
+    }
     final pattern = RegExp(
       r'(?:^|_)(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)(mm|in)?$',
       caseSensitive: false,
@@ -698,6 +711,14 @@ class PrintCups {
 
     (double, double)? minimum, maximum;
     for (final name in supported) {
+      if (width == 210 &&
+          height == 297 &&
+          RegExp(
+            r'borderless|fullbleed|nmgn',
+            caseSensitive: false,
+          ).hasMatch(name)) {
+        continue;
+      }
       final size = dimensions(name);
       if (size == null) continue;
       if (name.startsWith('custom_min_')) {
