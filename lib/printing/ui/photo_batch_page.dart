@@ -2398,7 +2398,7 @@ class _MovePhotoOptions extends StatelessWidget {
             unavailableReason ??
                 (alreadyAssigned
                     ? '这张照片已归入$card。确认后移入目标批次，保留这张卡的归属。'
-                    : '归集完成后，游客在柜机扫这张卡就能看到这张照片。'),
+                    : '归集完成后，游客在自助机扫这张卡就能看到这张照片。'),
           ),
         ],
       ),

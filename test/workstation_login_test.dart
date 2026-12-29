@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -13,6 +14,19 @@ class ControlledAccount extends WorkstationAccount {
 
   final sent = <String>[];
   final attempts = <(String, String)>[];
+  final passwords = <(String, String)>[];
+
+  @override
+  Future<WorkstationIdentity> loginWithPassword(
+    String phone,
+    String password,
+  ) async {
+    passwords.add((phone, password));
+    if (passwords.length == 1) {
+      throw const WorkstationAccountError('手机号或密码不正确，请重试或使用短信登录');
+    }
+    return const WorkstationIdentity('1', '测试员工', 'operator', []);
+  }
 
   @override
   Future<int> sendCode(String phone) async {
@@ -126,6 +140,153 @@ void main() {
     expect(signedIn?.name, '测试员工');
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('切换保留手机号和冷却，密码遮挡、原样提交，错误可重试', (tester) async {
+    final account = ControlledAccount();
+    WorkstationIdentity? signedIn;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: WorkstationLogin(
+          account: account,
+          onLogin: (user) async => signedIn = user,
+        ),
+      ),
+    );
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.first, '13800138000');
+    await tester.tap(find.text('获取验证码'));
+    await tester.pump();
+    await tester.enterText(fields.last, '123456');
+    await tester.tap(find.text('密码登录'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(fields.first).controller!.text,
+      '13800138000',
+    );
+    expect(tester.widget<TextField>(fields.last).obscureText, isTrue);
+    expect(tester.widget<TextField>(fields.last).controller!.text, isEmpty);
+    expect(find.text('获取验证码'), findsNothing);
+    await tester.tap(find.text('登录'));
+    await tester.pump();
+    expect(account.passwords, isEmpty);
+    const secret = '  我 的 Desk 1234!  ';
+    await tester.enterText(fields.last, secret);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(find.textContaining('手机号或密码不正确'), findsOneWidget);
+    expect(signedIn, isNull);
+    await tester.tap(find.text('登录'));
+    await tester.pump();
+    expect(account.passwords, List.filled(2, ('13800138000', secret)));
+    expect(signedIn?.name, '测试员工');
+    expect(account.attempts, isEmpty);
+    await tester.tap(find.text('短信登录'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(fields.last).controller!.text, isEmpty);
+    expect(find.textContaining('秒后重发'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('密码登录在桌面、窄屏和放大字号下均可操作', (tester) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final size in [
+      const Size(1280, 720),
+      const Size(1440, 900),
+      const Size(1920, 1080),
+      const Size(320, 440),
+    ]) {
+      for (final ratio in [1.0, 1.25, 1.5, 1.75]) {
+        tester.view.devicePixelRatio = ratio;
+        tester.view.physicalSize = size.width == 320 ? size * ratio : size;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(
+                textScaler: TextScaler.linear(size.width == 320 ? 1.5 : 1),
+              ),
+              child: WorkstationLogin(
+                key: UniqueKey(),
+                account: ControlledAccount(),
+                onLogin: (_) async {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('密码登录'));
+        await tester.tap(find.text('密码登录'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(find.byType(TextField).last).obscureText,
+          isTrue,
+        );
+        await tester.ensureVisible(find.text('登录'));
+        expect(find.text('登录').hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+    }
+  });
+
+  test('密码仅提交工作台接口，核验身份后只保存工作台令牌', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final origin = Uri.http('${server.address.address}:${server.port}');
+    FlutterSecureStorage.setMockInitialValues({});
+    const storage = FlutterSecureStorage();
+    final account = WorkstationAccount(origin, storage: storage);
+    final paths = <String>[];
+    const password = ' test 口令 for workstation ';
+    server.listen((request) async {
+      paths.add(request.uri.path);
+      expect(request.uri.query, isEmpty);
+      Object? data;
+      if (request.uri.path == '/api/auth/workstation/login/password') {
+        expect(request.method, 'POST');
+        expect(jsonDecode(await utf8.decoder.bind(request).join()), {
+          'phone': '13800138000',
+          'password': password,
+        });
+        data = {
+          'accessToken': 'desk-only',
+          'expiresIn': 2147483647,
+          'tokenType': 'bearer',
+        };
+      } else {
+        expect(request.headers.value('authorization'), 'Bearer desk-only');
+        if (request.method == 'GET') {
+          data = {
+            'opUserId': '1',
+            'name': '测试员工',
+            'role': 'operator',
+            'scenics': [
+              {'id': '7', 'code': 'A', 'name': '测试景区'},
+            ],
+          };
+        }
+      }
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode({'code': 200, 'data': data}));
+      await request.response.close();
+    });
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final user = await account.loginWithPassword('13800138000', password);
+      expect(user.permits('7'), isTrue);
+      expect(await storage.readAll(), {
+        'workstation-personnel-v1:${origin.origin}': 'desk-only',
+      });
+      final restored = WorkstationAccount(origin, storage: storage);
+      expect((await restored.restore())?.id, '1');
+      await restored.logout();
+      expect(await storage.readAll(), isEmpty);
+    }, _LoopbackHttpOverrides());
+    expect(paths, [
+      '/api/auth/workstation/login/password',
+      '/api/operation/workstation-session/me',
+      '/api/operation/workstation-session/me',
+      '/api/auth/workstation/logout',
+    ]);
   });
 
   test('退出拦截包含空闲监听和已开启的自动打印', () {

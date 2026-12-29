@@ -100,12 +100,22 @@ class WorkstationAccount {
     return retry;
   }
 
-  Future<WorkstationIdentity> login(String phone, String code) async {
-    final data = await _request(
-      'POST',
-      '/api/auth/workstation/login',
-      body: {'phone': phone, 'code': code},
-    );
+  Future<WorkstationIdentity> login(String phone, String code) =>
+      _login('/api/auth/workstation/login', {'phone': phone, 'code': code});
+
+  Future<WorkstationIdentity> loginWithPassword(
+    String phone,
+    String password,
+  ) => _login('/api/auth/workstation/login/password', {
+    'phone': phone,
+    'password': password,
+  });
+
+  Future<WorkstationIdentity> _login(
+    String path,
+    Map<String, String> body,
+  ) async {
+    final data = await _request('POST', path, body: body);
     final next = data?['accessToken'];
     final expires = data?['expiresIn'];
     if (next is! String || next.isEmpty || expires is! int || expires <= 0) {

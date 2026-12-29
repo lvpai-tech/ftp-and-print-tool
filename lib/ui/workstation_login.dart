@@ -27,14 +27,15 @@ class WorkstationLogin extends StatefulWidget {
 
 class _WorkstationLoginState extends State<WorkstationLogin> {
   final _phone = TextEditingController();
-  final _code = TextEditingController();
+  final _credential = TextEditingController();
   final _phoneFocus = FocusNode();
-  final _codeFocus = FocusNode();
+  final _credentialFocus = FocusNode();
   Timer? _clock;
   DateTime? _resendAt;
+  var _passwordMode = false;
   var _busy = false;
   var _sending = false;
-  String? _phoneError, _codeError, _feedback;
+  String? _phoneError, _credentialError, _feedback;
 
   int get _remaining {
     final until = _resendAt;
@@ -55,7 +56,7 @@ class _WorkstationLoginState extends State<WorkstationLogin> {
     if (_busy || _sending || _remaining > 0 || !_validPhone()) return;
     setState(() {
       _sending = true;
-      _feedback = _phoneError = _codeError = null;
+      _feedback = _phoneError = _credentialError = null;
     });
     try {
       final retry = await widget.account.sendCode(_phone.text);
@@ -67,7 +68,7 @@ class _WorkstationLoginState extends State<WorkstationLogin> {
         if (mounted) setState(() {});
       });
       _feedback = '验证码请求已受理，请查看短信。';
-      _codeFocus.requestFocus();
+      _credentialFocus.requestFocus();
     } on WorkstationAccountError catch (error) {
       if (mounted) _phoneError = error.message;
     } finally {
@@ -77,22 +78,32 @@ class _WorkstationLoginState extends State<WorkstationLogin> {
 
   Future<void> _login() async {
     if (_busy || _sending || !_validPhone()) return;
-    if (!RegExp(r'^[0-9]{6}$').hasMatch(_code.text)) {
-      setState(() => _codeError = '请输入 6 位短信验证码');
-      _codeFocus.requestFocus();
+    final valid = _passwordMode
+        ? _credential.text.trim().isNotEmpty
+        : RegExp(r'^[0-9]{6}$').hasMatch(_credential.text);
+    if (!valid) {
+      setState(
+        () => _credentialError = _passwordMode ? '请输入商户后台密码' : '请输入 6 位短信验证码',
+      );
+      _credentialFocus.requestFocus();
       return;
     }
     setState(() {
       _busy = true;
-      _feedback = _codeError = null;
+      _feedback = _credentialError = null;
     });
     try {
-      final identity = await widget.account.login(_phone.text, _code.text);
+      final identity = _passwordMode
+          ? await widget.account.loginWithPassword(
+              _phone.text,
+              _credential.text,
+            )
+          : await widget.account.login(_phone.text, _credential.text);
       await widget.onLogin(identity);
     } on WorkstationAccountError catch (error) {
-      if (mounted) _codeError = error.message;
+      if (mounted) _credentialError = error.message;
     } catch (_) {
-      if (mounted) _codeError = '无法保存工作台会话，请检查系统安全存储权限';
+      if (mounted) _credentialError = '无法保存工作台会话，请检查系统安全存储权限';
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -102,9 +113,9 @@ class _WorkstationLoginState extends State<WorkstationLogin> {
   void dispose() {
     _clock?.cancel();
     _phone.dispose();
-    _code.dispose();
+    _credential.dispose();
     _phoneFocus.dispose();
-    _codeFocus.dispose();
+    _credentialFocus.dispose();
     super.dispose();
   }
 
@@ -126,24 +137,32 @@ class _WorkstationLoginState extends State<WorkstationLogin> {
         style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
       ),
     );
-    final codeField = TextField(
-      controller: _code,
-      focusNode: _codeFocus,
+    final credentialField = TextField(
+      key: ValueKey(_passwordMode),
+      controller: _credential,
+      focusNode: _credentialFocus,
       readOnly: _busy || _sending,
-      keyboardType: TextInputType.number,
-      autofillHints: const [AutofillHints.oneTimeCode],
-      inputFormatters: [
-        FilteringTextInputFormatter.digitsOnly,
-        LengthLimitingTextInputFormatter(6),
-      ],
+      obscureText: _passwordMode,
+      autocorrect: false,
+      enableSuggestions: false,
+      keyboardType: _passwordMode
+          ? TextInputType.visiblePassword
+          : TextInputType.number,
+      autofillHints: _passwordMode ? null : const [AutofillHints.oneTimeCode],
+      inputFormatters: _passwordMode
+          ? null
+          : [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(6),
+            ],
       onSubmitted: (_) => _login(),
       onChanged: (_) {
-        if (_codeError != null) setState(() => _codeError = null);
+        if (_credentialError != null) setState(() => _credentialError = null);
       },
       decoration: InputDecoration(
-        labelText: '短信验证码',
-        hintText: '6 位验证码',
-        errorText: _codeError,
+        labelText: _passwordMode ? '密码' : '短信验证码',
+        hintText: _passwordMode ? '请输入商户后台密码' : '6 位验证码',
+        errorText: _credentialError,
       ),
     );
     return WorkstationLoginFrame(
@@ -164,7 +183,36 @@ class _WorkstationLoginState extends State<WorkstationLogin> {
           style: Theme.of(context).textTheme.headlineSmall
               ?.copyWith(fontWeight: FontWeight.w700),
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 16),
+        SegmentedButton<bool>(
+          showSelectedIcon: false,
+          segments: const [
+            ButtonSegment(value: false, label: Text('短信登录')),
+            ButtonSegment(value: true, label: Text('密码登录')),
+          ],
+          selected: {_passwordMode},
+          style: SegmentedButton.styleFrom(
+            shape: WorkstationStyle.controlShape,
+            selectedBackgroundColor: WorkstationStyle.accentSoft,
+            selectedForegroundColor: WorkstationStyle.brandText,
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+          ),
+          onSelectionChanged: _busy || _sending
+              ? null
+              : (selection) {
+                  setState(() {
+                    _passwordMode = selection.single;
+                    _credential.clear();
+                    _feedback = _credentialError = null;
+                  });
+                  if (_phone.text.isEmpty) {
+                    _phoneFocus.requestFocus();
+                  } else {
+                    _credentialFocus.requestFocus();
+                  }
+                },
+        ),
+        const SizedBox(height: 20),
         if (widget.notice case final notice?) ...[
           WorkstationNotice(notice, tone: NoticeTone.warning),
           const SizedBox(height: 16),
@@ -181,7 +229,7 @@ class _WorkstationLoginState extends State<WorkstationLogin> {
             FilteringTextInputFormatter.digitsOnly,
             LengthLimitingTextInputFormatter(11),
           ],
-          onSubmitted: (_) => _codeFocus.requestFocus(),
+          onSubmitted: (_) => _credentialFocus.requestFocus(),
           onChanged: (_) {
             if (_phoneError != null || _feedback != null) {
               setState(() => _phoneError = _feedback = null);
@@ -189,28 +237,40 @@ class _WorkstationLoginState extends State<WorkstationLogin> {
           },
           decoration: InputDecoration(
             labelText: '手机号',
-            hintText: '运营账号手机号',
+            hintText: '商户成员手机号',
             errorText: _phoneError,
           ),
         ),
         const SizedBox(height: 16),
-        LayoutBuilder(
-          builder: (_, constraints) =>
-              constraints.maxWidth < 310 ||
-                  MediaQuery.textScalerOf(context).scale(14) > 17
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [codeField, const SizedBox(height: 8), sending],
-                )
-              : Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: codeField),
-                    const SizedBox(width: 12),
-                    sending,
-                  ],
-                ),
-        ),
+        if (_passwordMode) ...[
+          credentialField,
+          const SizedBox(height: 8),
+          Text(
+            '使用商户后台密码。未设置或忘记密码，可用短信登录。',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ] else
+          LayoutBuilder(
+            builder: (_, constraints) =>
+                constraints.maxWidth < 310 ||
+                    MediaQuery.textScalerOf(context).scale(14) > 17
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      credentialField,
+                      const SizedBox(height: 8),
+                      sending,
+                    ],
+                  )
+                : Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: credentialField),
+                      const SizedBox(width: 12),
+                      sending,
+                    ],
+                  ),
+          ),
         if (_feedback case final message?) ...[
           const SizedBox(height: 12),
           WorkstationNotice(message, tone: NoticeTone.success),
