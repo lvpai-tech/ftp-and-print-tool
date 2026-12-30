@@ -95,6 +95,7 @@ class WorkstationSession extends ChangeNotifier {
       if (_active || _channel != current) return;
       _synced = false;
       _channel = null;
+      if (!uploadsOnly) printBridge.setProgressSender(null);
       current.dispose();
       return;
     }
@@ -129,6 +130,7 @@ class WorkstationSession extends ChangeNotifier {
             },
     );
     _channel = connection;
+    if (!uploadsOnly) printBridge.setProgressSender(connection.printProgress);
     await connection.start();
   }
 
@@ -143,7 +145,10 @@ class WorkstationSession extends ChangeNotifier {
     _reporter = null;
     _sync = null;
     _active = _synced = false;
-    if (_channel != null && !uploadsOnly) printBridge.setJobPush(false);
+    if (_channel != null && !uploadsOnly) {
+      printBridge.setProgressSender(null);
+      printBridge.setJobPush(false);
+    }
     _channel?.dispose();
     _channel = null;
     linkState = null;

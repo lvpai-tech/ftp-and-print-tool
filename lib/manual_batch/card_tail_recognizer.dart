@@ -234,22 +234,29 @@ class CardTailRecognizer {
     }
   }
 
-  /// 相邻选区可能截掉前缀左端。只保留实际读到的最长印刷号，
+  /// 相邻选区可能漏掉前缀中的字母。只保留实际读到的最长印刷号，
   /// 由服务端核验制卡前缀和景区内尾号唯一性。
   static String? resolvePrintedMark(Iterable<String?> readings) {
-    String? longest;
-    var matches = 0;
+    final marks = <String>[];
     for (final reading in readings) {
       final mark = reading?.toUpperCase();
       if (mark == null || !_printedMark.hasMatch(mark)) continue;
-      if (longest == null || mark.endsWith(longest)) {
-        longest = mark;
-      } else if (!longest.endsWith(mark)) {
-        return ambiguousPrintedMark;
-      }
-      matches++;
+      marks.add(mark);
     }
-    return matches >= 2 ? longest : null;
+    if (marks.length < 2) return null;
+    final longest = marks.reduce((a, b) => a.length >= b.length ? a : b);
+    final prefix = longest.split('-').first;
+    final suffix = longest.substring(prefix.length);
+    for (final mark in marks) {
+      if (!mark.endsWith(suffix)) return ambiguousPrintedMark;
+      var next = 0;
+      for (final letter in mark.split('-').first.split('')) {
+        final index = prefix.indexOf(letter, next);
+        if (index < 0) return ambiguousPrintedMark;
+        next = index + 1;
+      }
+    }
+    return longest;
   }
 
   static Future<String?> resolveWithRetry(

@@ -135,9 +135,7 @@ PrintJson windowsQueueFields(int status, int attributes, String port) {
     'portType': switch (name) {
       _ when name.startsWith('WSD-') => 'WSD',
       _ when name.startsWith('USB') => 'USB',
-      _
-          when name.startsWith('EPEF') &&
-              RegExp(r'^EPEF[0-9]+:').hasMatch(name) =>
+      _ when RegExp(r'^EP(?:[0-9A-F]{6}|EF[0-9]+):').hasMatch(name) =>
         'EpsonNet',
       _ when name.startsWith('IP_') || InternetAddress.tryParse(port) != null =>
         'TCP/IP',
@@ -149,24 +147,62 @@ PrintJson windowsQueueFields(int status, int attributes, String port) {
   };
 }
 
+T _queueInfo<T>(
+  win.PRINTER_HANDLE handle,
+  T Function(win.PRINTER_INFO_2) read,
+) => _readSpooler(
+  'GetPrinterW',
+  (buffer, size, needed) => win.GetPrinter(handle, 2, buffer, size, needed),
+  (buffer, size) {
+    _checkSize(size, 1, sizeOf<win.PRINTER_INFO_2>());
+    return read(buffer.cast<win.PRINTER_INFO_2>().ref);
+  },
+);
+
+// Only resolve the local port when the operator requests a resume. Never
+// include its address or MAC in queue snapshots, diagnostics or receipts.
+({String ip, String mac}) epsonNetTarget(String printer) => _withQueue(
+  printer,
+  (handle) => _queueInfo(handle, (info) {
+    final port = _text(info.pPortName);
+    if (_text(info.pDriverName).toUpperCase() != 'EPSON L8050 SERIES' ||
+        port.contains(RegExp(r'[\\/,]')) ||
+        !port.toUpperCase().startsWith('EP')) {
+      throw StateError('打印端口已变更');
+    }
+    const root =
+        r'SYSTEM\CurrentControlSet\Control\Print\Monitors\EpsonNet Print Port\Ports';
+    String read(String key) => using((arena) {
+      final data = arena<Uint16>(64);
+      final size = arena<Uint32>()..value = 128;
+      final result = win.RegGetValue(
+        win.HKEY_LOCAL_MACHINE,
+        win.PCWSTR('$root\\$port'.toNativeUtf16(allocator: arena)),
+        win.PCWSTR(key.toNativeUtf16(allocator: arena)),
+        win.RRF_RT_REG_SZ,
+        null,
+        data.cast(),
+        size,
+      );
+      if (result != win.ERROR_SUCCESS) throw StateError('无法读取打印端口');
+      return _text(data.cast<Utf16>());
+    });
+    return (ip: read('IpAddress'), mac: read('MacAddress'));
+  }),
+);
+
 PrintJson readWindowsQueue(String printer) => _withQueue(printer, (handle) {
-  final status = _readSpooler(
-    'GetPrinterW',
-    (buffer, size, needed) => win.GetPrinter(handle, 2, buffer, size, needed),
-    (buffer, size) {
-      _checkSize(size, 1, sizeOf<win.PRINTER_INFO_2>());
-      final info = buffer.cast<win.PRINTER_INFO_2>().ref;
-      return <String, dynamic>{
-        'printer': _text(info.pPrinterName),
-        'driver': _text(info.pDriverName),
-        ...windowsQueueFields(
-          info.Status,
-          info.Attributes,
-          _text(info.pPortName),
-        ),
-      };
-    },
-  );
+  final status = _queueInfo(handle, (info) {
+    return <String, dynamic>{
+      'printer': _text(info.pPrinterName),
+      'driver': _text(info.pDriverName),
+      ...windowsQueueFields(
+        info.Status,
+        info.Attributes,
+        _text(info.pPortName),
+      ),
+    };
+  });
   return {...status, 'jobs': _readJobs(handle)};
 });
 

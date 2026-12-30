@@ -42,6 +42,7 @@ class WorkstationChannel {
   final Future<String> Function(String queue, String pauseId, bool Function() current)? onResume;
   bool _takingResume = false;
   String? _printerScope;
+  bool _supportsProgress = false;
   final _receipts = <String, String?>{};
   Future<void>? _sendingReceipt;
   final void Function(LinkState state) status;
@@ -243,6 +244,7 @@ class WorkstationChannel {
   void _drop(WebSocket ws, {bool requestSync = true}) {
     if (_socket != ws) return;
     _socket = null;
+    _supportsProgress = false;
     _printerScope = null;
     _version = null;
     _ready = false;
@@ -257,14 +259,15 @@ class WorkstationChannel {
   Future<Map<String, dynamic>> _send(
     WebSocket ws,
     String type,
-    Map<String, Object> body,
-  ) async {
+    Map<String, Object> body, {
+    Duration? deadline,
+  }) async {
     final id = ++_sequence;
     final request = Completer<Map<String, dynamic>>();
     _pending[id] = request;
     try {
       ws.add(jsonEncode({'id': id, 'type': type, 'body': body}));
-      return await request.future.timeout(timeout);
+      return await request.future.timeout(deadline ?? timeout);
     } finally {
       _pending.remove(id);
     }
@@ -293,7 +296,10 @@ class WorkstationChannel {
         final data = await _send(ws, 'pulse', {...body, 'version': ?sent});
         final result = _parse(data, sentVersion: sent);
         if (_socket == ws) {
-          if (result.items != null) _version = data['version'] as String?;
+          if (result.items != null) {
+            _version = data['version'] as String?;
+            _supportsProgress = data['printProgress'] == true;
+          }
           _lastPulse
             ..reset()
             ..start();
@@ -327,6 +333,35 @@ class WorkstationChannel {
     }
   }
 
+  String _scope(String token) => sha256
+      .convert(utf8.encode(jsonEncode([account.origin?.origin, site, token])))
+      .toString();
+
+  /// 仅使用同源且已绑定当前打印设备的连接。超时只清除此帧，不打断心跳。
+  Future<bool> printProgress(
+    String origin,
+    String token,
+    String jobId,
+    int attempt,
+    int count,
+  ) async {
+    final ws = _socket;
+    if (ws == null || !_ready || !_supportsProgress || uploadsOnly ||
+        origin != account.origin?.origin || _printerScope != _scope(token)) {
+      return false;
+    }
+    final ack = await _send(ws, 'printProgress', {
+      'token': token,
+      'jobId': jobId,
+      'attempt': attempt,
+      'completedSheets': count,
+    }, deadline: const Duration(seconds: 2));
+    return ack['accepted'] == true &&
+        ack['jobId'] == jobId &&
+        ack['attempt'] == attempt &&
+        ack['completedSheets'] == count;
+  }
+
   Future<void> report(Map<String, Object> body) async {
     final ws = _socket;
     if (ws != null && _ready) {
@@ -334,7 +369,7 @@ class WorkstationChannel {
         final printer = (body['print'] as Map?)?['token'];
         final scope = !uploadsOnly && onResume != null && printer is String &&
                 body['stopped'] != true && (body['host'] as Map?)?['mode'] != 'PAUSED'
-            ? sha256.convert(utf8.encode(jsonEncode([account.origin?.origin, site, printer]))).toString()
+            ? _scope(printer)
             : null;
         _printerScope = scope;
         final receipt = await _send(ws, 'report', body);

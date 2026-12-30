@@ -649,25 +649,18 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                   sizing: StackFit.expand,
                   index: showQueue ? 1 : 0,
                   children: [
-                    Column(
-                      children: [
-                        if (bridge.canSend) _recoveryBanner(),
-                        Expanded(
-                          child: PrintLocationsPage(
-                            visible: widget.visible && !showQueue,
-                            bridge: bridge,
-                            settingsButton: _printSettingsButton(),
-                            onOpen: _openLocation,
-                            onInstalled: (id) {
-                              _resetScope();
-                              _viewingBatches = false;
-                              _openLocation(id);
-                            },
-                            perform: perform,
-                            session: widget.session,
-                          ),
-                        ),
-                      ],
+                    PrintLocationsPage(
+                      visible: widget.visible && !showQueue,
+                      bridge: bridge,
+                      settingsButton: _printSettingsButton(),
+                      onOpen: _openLocation,
+                      onInstalled: (id) {
+                        _resetScope();
+                        _viewingBatches = false;
+                        _openLocation(id);
+                      },
+                      perform: perform,
+                      session: widget.session,
                     ),
                     if (showQueue) _embeddedWorkspace(putControlsInHeader),
                   ],
@@ -680,29 +673,57 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     );
   }
 
-  Widget _recoveryBanner() {
-    final jobs = (bridge.state['recoveryJobs'] as List? ?? const [])
-        .whereType<Map>()
-        .toList();
-    if (jobs.isEmpty) return const SizedBox.shrink();
-    return MaterialBanner(
-      content: Text('${jobs.length} 单打印待核对。请先对照已出纸照片和系统打印队列。'),
-      actions: [
+  Future<void> _openRecovery(String id) => showDialog<void>(
+    context: context,
+    builder: (_) => ListenableBuilder(
+      listenable: bridge,
+      builder: (_, _) {
+        final jobs = bridge.state['activePrintJobs'] as List? ??
+            [?bridge.state['activePrintJob']];
+        final active = jobs.whereType<Map>().where((j) => '${j['id']}' == id).firstOrNull;
+        return PrintRecoveryDialog(
+          key: ValueKey((id, active?['completedSheets'])),
+          bridge: bridge,
+          jobId: id,
+          active: active,
+          perform: perform,
+        );
+      },
+    ),
+  );
+
+  Widget _printProgress(Json job, String id, int completed, int total) {
+    final running = job['status'] == 'PRINTING';
+    final pausing = job['pausing'] == true;
+    final busy = !running && (bridge.working || bridge.state['manualPrintBusy'] == true);
+    final check = job['needsCorrection'] == true || job['resultPending'] == true;
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (job['resultPending'] != true)
+          IconButton(
+            tooltip: pausing ? '当前照片处理完后暂停' : running ? '暂停本单' : check ? '先矫正打印进度' : '继续打印',
+            color: running ? WorkstationStyle.ink : WorkstationStyle.ok,
+            iconSize: 28,
+            onPressed: busy || pausing ? null : () {
+              if (running) {
+                perform('pausePrintJob', [id, job['attempt']]);
+              } else if (check) {
+                _openRecovery(id);
+              } else {
+                perform('resumePrintJob', [id, job['progressRevision']]);
+              }
+            },
+            icon: Icon(running ? Icons.pause_rounded : Icons.play_arrow_rounded),
+          ),
         TextButton(
-          onPressed: bridge.working || bridge.state['manualPrintBusy'] == true
-              ? null
-              : () => _openRecovery('${jobs.first['id']}'),
-          child: Text('核对工单 ${jobs.first['id']}'),
+          style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 4)),
+          onPressed: busy ? null : () => _openRecovery(id),
+          child: Text('已打印 $completed/$total 张', style: const TextStyle(decoration: TextDecoration.underline)),
         ),
       ],
     );
   }
-
-  Future<void> _openRecovery(String id) => showDialog<void>(
-    context: context,
-    builder: (_) =>
-        PrintRecoveryDialog(bridge: bridge, jobId: id, perform: perform),
-  );
 
   Widget _embeddedWorkspace(bool putControlsInHeader) {
     final pad = MediaQuery.sizeOf(context).width >= 960 ? 20.0 : 12.0;
@@ -1364,7 +1385,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       );
 
   List<Json> _pendingRows(Json state) {
-    if (_remote || _searchText.isNotEmpty) return bridge.jobs;
+    if (_remote) return bridge.jobs;
     final issues = state['printIssues']?['list'] as List? ?? const [];
     final local = state['localPrintIssues'] as List? ?? const [];
     final recovery = state['recoveryJobs'] as List? ?? const [];
@@ -1380,6 +1401,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
       ])
         '${row['id']}': Map<String, dynamic>.from(row as Map),
     };
+    if (_searchText.isNotEmpty) {
+      return [for (final job in bridge.jobs) byId['${job['id']}']!];
+    }
     // 工单 ID 是十进制字符串，按位数和字典序排序以保留任意精度。
     return byId.values.toList()..sort((left, right) {
       final a = '${left['id']}';
@@ -1721,9 +1745,20 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         return;
       }
     }
-    if (action == _JobAction.reset &&
-        !await confirm('标记为未打印', '将重置整单进度。后续打印会从头出纸，请核对实物，避免重复。', '标记未打印')) {
-      return;
+    final backToQueue =
+        action == _JobAction.reset &&
+        jobs.length == 1 &&
+        statuses.values.single == 'PRINTED';
+    final point = backToQueue ? jobs.single['printPointId'] ?? '0' : null;
+    if (action == _JobAction.reset) {
+      final agreed = backToQueue
+          ? await confirm(
+              '标记待打印',
+              '任务 #${ids.single} 将回到待打印列表，整单从头打印。开启自动打印时，可能立即出纸。',
+              '标记待打印',
+            )
+          : await confirm('标记为未打印', '将重置整单进度。后续打印会从头出纸，请核对实物，避免重复。', '标记未打印');
+      if (!agreed) return;
     }
     if (mounted) {
       if (interrupted.isNotEmpty) {
@@ -1733,7 +1768,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           return;
         }
       }
-      await perform(action.method, [
+      final success = await perform(action.method, [
         interrupted.isEmpty ? ids : attempts.keys.toList(),
         if (action == _JobAction.confirm || action == _JobAction.reset)
           attempts,
@@ -1742,6 +1777,22 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         if (queuedCounts.isNotEmpty) queuedCounts,
         if (action == _JobAction.resume) {'progress': progress},
       ]);
+      if (success &&
+          mounted &&
+          backToQueue &&
+          filter == 'PRINTED' &&
+          !_viewingBatches) {
+        setState(() {
+          _resetScope();
+          filter = 'UNPRINTED';
+          if (point is String &&
+              point != _localPoint &&
+              _points.any((p) => p['id'] == point)) {
+            _viewPoint = point;
+          }
+        });
+        await query();
+      }
     }
   }
 
@@ -1788,7 +1839,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         Expanded(flex: 14, child: identity),
         Expanded(flex: 17, child: photos),
         Expanded(flex: 22, child: details),
-        Expanded(flex: 10, child: status),
+        SizedBox(width: 164, child: status),
         Expanded(flex: 14, child: time),
         SizedBox(
           width: 104,
@@ -2001,6 +2052,10 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final reason = '${job['errorReason'] ?? ''}'.trim();
     final state = '${job['status']}';
     final printStage = job['printStage'] as String?;
+    final interactive = bridge.canSend && total != null && total > 0 &&
+        (state == 'RECOVERY_REQUIRED' && job['autoRecovering'] != true &&
+            job['markPending'] != true ||
+         state == 'PRINTING' && job['canPause'] == true && printStage != 'CANCELLING');
     final showProgress =
         (state == 'PRINTING' || printStage != null || job['autoPaused'] == true) &&
         total != null &&
@@ -2115,7 +2170,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             ),
           if (locations.isEmpty) Text('取片位置未记录', style: _jobMeta),
         ],
-        if (!showProgress && completed > 0)
+        if (job['pausing'] == true)
+          Text('正在暂停，已送打的照片可能继续出纸', style: _jobMeta),
+        if (!interactive && !showProgress && completed > 0)
           Text(
             total != null && total > 0
                 ? '已完成 $completed / $total 张'
@@ -2146,7 +2203,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             _ => state,
           },
     );
-    final status = showProgress
+    final status = interactive
+        ? _printProgress(job, id, completed, total)
+        : showProgress
         ? SizedBox(
             width: 108,
             child: Column(
@@ -2272,19 +2331,10 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         ),
       );
     }
-    if (job['status'] == 'RECOVERY_REQUIRED') {
-      if (job['autoRecovering'] == true) return const SizedBox.shrink();
-      return OutlinedButton(
-        onPressed: bridge.working || bridge.state['manualPrintBusy'] == true
-            ? null
-            : () => _openRecovery(id),
-        child: const Text('核对打印'),
-      );
-    }
     final canPrint = _JobAction.print.supports(job);
     final canResume = _JobAction.resume.supports(job);
-    final canReprint = job['status'] == 'PRINTED';
-    if (canPrint || canResume || canReprint) {
+    final canRequeue = job['status'] == 'PRINTED';
+    if (canPrint || canResume || canRequeue) {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -2298,6 +2348,8 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             ),
             onPressed: bridge.queueBusy
                 ? null
+                : canRequeue
+                ? () => _applyJobAction(_JobAction.reset, [id], [job])
                 : canResume
                 ? () => _applyJobAction(_JobAction.resume, [id], [job])
                 : () => showDialog<void>(
@@ -2307,15 +2359,15 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
                       bridge: bridge,
                       jobId: id,
                       cardTail: '${job['cardTail'] ?? ''}'.trim(),
-                      reprint: canReprint,
+                      reprint: false,
                       perform: perform,
                     ),
                   ),
             child: Text(
               canResume
                   ? '续打'
-                  : (canReprint
-                        ? '重新打印'
+                  : (canRequeue
+                        ? '标记待打印'
                         : _remote
                         ? '在 ${_pointCode(_localPoint!)} 打印'
                         : '打印本单'),

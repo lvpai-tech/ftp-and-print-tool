@@ -12,11 +12,13 @@ class PrintRecoveryDialog extends StatefulWidget {
     super.key,
     required this.bridge,
     required this.jobId,
+    this.active,
     required this.perform,
   });
 
   final PrintBridge bridge;
   final String jobId;
+  final Map? active;
   final Perform perform;
 
   @override
@@ -26,8 +28,8 @@ class PrintRecoveryDialog extends StatefulWidget {
 class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
   late final _details = widget.bridge.call('recoveryDetails', [widget.jobId]);
   final _choices = <int, bool>{};
-  bool _selected(Map sheet) =>
-      _choices[sheet['index']] ?? (sheet['state'] == 'READY');
+  bool _printed(Map sheet) =>
+      _choices[sheet['index']] ?? (sheet['state'] == 'DONE');
 
   bool _verified = false;
   bool _sending = false;
@@ -37,14 +39,22 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
     List<int> indexes,
     String? printer, [
     Map? conflict,
+    String? revision,
   ]) async {
     setState(() => _sending = true);
-    final done = await widget.perform('recoverPrintJob', [
-      widget.jobId,
-      indexes,
-      if (conflict != null || printer != null) printer,
-      ?conflict,
-    ]);
+    final done = revision != null
+        ? await widget.perform('savePrintProgress', [
+            widget.jobId,
+            indexes,
+            printer,
+            revision,
+          ])
+        : await widget.perform('recoverPrintJob', [
+            widget.jobId,
+            indexes,
+            if (conflict != null || printer != null) printer,
+            ?conflict,
+          ]);
     if (!mounted) return;
     setState(() => _sending = false);
     if (done) Navigator.of(context).pop();
@@ -58,10 +68,13 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
       final sheets = (details?['sheets'] as List? ?? const []).cast<Map>();
       final indexes = [
         for (final sheet in sheets)
-          if (_selected(sheet)) sheet['index'] as int,
+          if (!_printed(sheet)) sheet['index'] as int,
       ];
       final conflict = details?['resultConflict'] as Map?;
       final awaitingResult = details?['resultPending'] == true;
+      final active = widget.active;
+      final revision = details?['progressRevision'] as String?;
+      final uncertain = sheets.any((s) => s['state'] == 'UNCERTAIN');
       final showSelection = sheets.isNotEmpty && !awaitingResult;
       final original = details?['originalPrinter'];
       final occupied =
@@ -69,10 +82,10 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
       final devices = (details?['printers'] as List?)?.cast<Map>();
       final options = <String, String>{
         for (final device in devices ?? const [])
-          if (!occupied.contains(device['printer']))
-            device['printer'] as String:
-                '${device['printer'] == original ? '原机' : '换机'} · ${device['printer']}'
-                '${device['location'] == '' ? '' : ' · ${device['location']}'}',
+          device['printer'] as String:
+              '${device['printer'] == original ? '原机' : '换机'} · ${device['printer']}'
+              '${device['location'] == '' ? '' : ' · ${device['location']}'}'
+              '${occupied.contains(device['printer']) ? '（忙碌）' : ''}',
       };
       final printer = _target != null
           ? (options.containsKey(_target) ? _target : null)
@@ -80,9 +93,10 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
       return PopScope(
         canPop: !_sending,
         child: WorkstationFormDialog(
-          width: 744,
+          width: 840,
           canClose: !_sending,
-          title: '核对打印 · #${widget.jobId}',
+          title:
+              '打印进度 · #${widget.jobId}${details?['cardTail'] == null ? '' : '　取片卡 ${details!['cardTail']}'}',
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -109,35 +123,28 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
               ] else if (awaitingResult)
                 const Text('打印结果已记录，可重试回写。')
               else ...[
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  spacing: 12,
-                  runSpacing: 4,
-                  children: [
-                    Text(
-                      '选择需要补印的照片（共 ${sheets.length} 张）',
-                      style: WorkText.action,
-                    ),
-                    Text(
-                      '已选 ${indexes.length} 张补印',
-                      style: WorkText.action.copyWith(
-                        color: WorkstationStyle.brandText,
-                      ),
-                    ),
-                  ],
+                Text(
+                  active != null
+                      ? '打印中，暂停后可矫正。已送入打印机的照片可能继续出纸。'
+                      : '对照纸面和系统队列，勾选已打印的照片。未勾选的照片将在点击播放后打印。',
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
+                Text(
+                  '已打印 ${sheets.length - indexes.length}/${sheets.length} 张　剩余 ${indexes.length} 张',
+                  style: WorkText.action,
+                ),
+                const SizedBox(height: 8),
                 LayoutBuilder(
                   builder: (context, constraints) {
-                    final columns =
-                        constraints.maxWidth >= 600 &&
-                            MediaQuery.textScalerOf(context).scale(14) <= 18
-                        ? 2
-                        : 1;
+                    final scale =
+                        MediaQuery.textScalerOf(context).scale(14) / 14;
+                    final columns = (constraints.maxWidth / (188 * scale))
+                        .floor()
+                        .clamp(1, 4);
                     return ConstrainedBox(
                       constraints: BoxConstraints(
-                        maxHeight: (MediaQuery.sizeOf(context).height - 334)
-                            .clamp(178.0, 340.0),
+                        maxHeight: (MediaQuery.sizeOf(context).height - 286)
+                            .clamp(170.0, 490.0),
                       ),
                       child: ListView.separated(
                         primary: false,
@@ -161,11 +168,13 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
                   },
                 ),
                 const SizedBox(height: 16),
-                if (devices != null && indexes.isNotEmpty) ...[
+                if (active == null &&
+                    devices != null &&
+                    indexes.isNotEmpty) ...[
                   DropdownField<String>(
                     label: '续打打印机',
                     icon: Icons.print_outlined,
-                    placeholder: options.isEmpty ? '暂无空闲打印机' : '选择原机或其他打印机',
+                    placeholder: options.isEmpty ? '暂无可选打印机' : '选择原机或其他打印机',
                     options: options.keys.toList(),
                     labelFor: (name) => options[name]!,
                     value: printer,
@@ -175,22 +184,20 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
                   ),
                   const SizedBox(height: 8),
                 ],
-                CheckboxListTile(
-                  value: _verified,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  activeColor: WorkstationStyle.accent,
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('已核对纸面和系统打印队列'),
-                  subtitle: Text(
-                    '未选照片将记为已出纸。请确认所选照片已不在队列中。',
-                    style: WorkText.detail.copyWith(
-                      color: WorkstationStyle.muted,
-                    ),
+                if (active == null && uncertain)
+                  CheckboxListTile(
+                    value: _verified,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('已核对纸面和系统打印队列'),
+                    onChanged: _sending
+                        ? null
+                        : (value) => setState(() => _verified = value == true),
                   ),
-                  onChanged: _sending
-                      ? null
-                      : (value) => setState(() => _verified = value == true),
-                ),
+                if (active == null &&
+                    !awaitingResult &&
+                    (revision == null || sheets.isEmpty))
+                  const Text('缺少逐张打印记录，请刷新后重试'),
               ],
             ],
           ),
@@ -206,28 +213,42 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
                     : null,
                 child: const Text('归档本机记录'),
               )
-            else if (showSelection || awaitingResult)
+            else if (awaitingResult)
+              FilledButton(
+                onPressed: _sending ? null : () => _submit([], null),
+                child: const Text('重试回写'),
+              )
+            else if (active != null)
               FilledButton(
                 onPressed:
-                    (_verified || awaitingResult) &&
-                        !_sending &&
-                        (indexes.isEmpty ||
-                            devices == null ||
-                            printer != null ||
-                            awaitingResult)
+                    active['canPause'] != true || active['pausing'] == true
+                    ? null
+                    : () => widget.perform('pausePrintJob', [
+                        widget.jobId,
+                        active['attempt'],
+                      ]),
+                child: Text(active['pausing'] == true ? '正在暂停…' : '暂停并矫正'),
+              )
+            else if (showSelection)
+              FilledButton(
+                onPressed:
+                    !_sending &&
+                        revision != null &&
+                        (!uncertain || _verified) &&
+                        (indexes.isEmpty || devices == null || printer != null)
                     ? () => _submit(
-                        awaitingResult ? [] : indexes,
-                        awaitingResult || indexes.isEmpty ? null : printer,
+                        indexes,
+                        indexes.isEmpty ? null : printer,
+                        null,
+                        revision,
                       )
                     : null,
                 child: Text(
                   _sending
-                      ? '处理中…'
-                      : awaitingResult
-                      ? '重试回写'
+                      ? '保存中…'
                       : indexes.isEmpty
                       ? '确认已出齐'
-                      : '补印 ${indexes.length} 张',
+                      : '保存矫正',
                 ),
               ),
           ],
@@ -238,86 +259,73 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
 
   Widget _sheetTile(Map sheet) {
     final index = sheet['index'] as int;
-    final state = sheet['state'];
-    final status = switch (state) {
-      'DONE' => '已确认完成',
-      'READY' => '尚未送打',
-      _ => '需核对出纸情况',
-    };
-    final printer = sheet['printer'];
-    final spoolId = sheet['spoolId'];
-    final selected = _selected(sheet);
-    final enabled = !_sending && const {'READY', 'UNCERTAIN'}.contains(state);
+    final printed = _printed(sheet);
+    final uncertain = sheet['state'] == 'UNCERTAIN';
+    final enabled = !_sending && widget.active == null;
     void toggle() => setState(() {
-      _choices[index] = !selected;
+      _choices[index] = !printed;
       _verified = false;
     });
     return Material(
-      key: ValueKey(index),
-      color: WorkstationStyle.card,
+      color: printed ? WorkstationStyle.okSoft : WorkstationStyle.card,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(8),
         side: BorderSide(
-          color: selected
-              ? WorkstationStyle.accent.withValues(alpha: .55)
-              : WorkstationStyle.line,
+          color: printed ? WorkstationStyle.ok : WorkstationStyle.line,
         ),
       ),
       clipBehavior: Clip.antiAlias,
-      child: MergeSemantics(
-        child: InkWell(
-          onTap: enabled ? toggle : null,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(9, 9, 3, 9),
-            child: Row(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: ColoredBox(
-                    color: WorkstationStyle.bg,
-                    child: _RecoveryThumbnail(
-                      bridge: widget.bridge,
-                      url: '${sheet['fileUrl']}',
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '第 ${index + 1} 张 · ${sheet['label']}',
-                        style: WorkText.action,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        status,
-                        style: WorkText.detail.copyWith(
-                          color: state == 'UNCERTAIN'
-                              ? WorkstationStyle.warn
-                              : WorkstationStyle.muted,
-                        ),
-                      ),
-                      if (state == 'UNCERTAIN' && printer is String)
+      child: InkWell(
+        onTap: enabled ? toggle : null,
+        child: Column(
+          children: [
+            _RecoveryThumbnail(
+              key: ValueKey(sheet['fileUrl']),
+              bridge: widget.bridge,
+              url: '${sheet['fileUrl']}',
+            ),
+            Padding(
+              padding: const EdgeInsets.only(left: 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                         Text(
-                          '$printer${spoolId == null ? '' : ' · #$spoolId'}',
-                          style: WorkText.caption.copyWith(
-                            color: WorkstationStyle.muted,
+                          '第 ${index + 1} 张 · ${sheet['label']}',
+                          style: WorkText.action,
+                        ),
+                        Text(
+                          printed ? '已打印' : '未打印',
+                          style: WorkText.detail.copyWith(
+                            color: printed
+                                ? WorkstationStyle.ok
+                                : WorkstationStyle.muted,
                           ),
                         ),
-                    ],
+                      ],
+                    ),
+                  ),
+                  Checkbox(
+                    value: printed,
+                    activeColor: WorkstationStyle.ok,
+                    onChanged: enabled ? (_) => toggle() : null,
+                  ),
+                ],
+              ),
+            ),
+            if (uncertain)
+              Padding(
+                padding: const EdgeInsets.all(6),
+                child: Text(
+                  '出纸未确认 ${sheet['printer'] ?? ''}${sheet['spoolId'] == null ? '' : ' · #${sheet['spoolId']}'}',
+                  style: WorkText.caption.copyWith(
+                    color: WorkstationStyle.warn,
                   ),
                 ),
-                Checkbox(
-                  value: selected,
-                  activeColor: WorkstationStyle.accent,
-                  onChanged: enabled ? (_) => toggle() : null,
-                ),
-              ],
-            ),
-          ),
+              ),
+          ],
         ),
       ),
     );
@@ -325,7 +333,11 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
 }
 
 class _RecoveryThumbnail extends StatefulWidget {
-  const _RecoveryThumbnail({required this.bridge, required this.url});
+  const _RecoveryThumbnail({
+    super.key,
+    required this.bridge,
+    required this.url,
+  });
 
   final PrintBridge bridge;
   final String url;
@@ -345,15 +357,15 @@ class _RecoveryThumbnailState extends State<_RecoveryThumbnail> {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-    width: 76,
-    height: 88,
+    width: double.infinity,
+    height: (MediaQuery.sizeOf(context).height / 2 - 200).clamp(106.0, 165.0),
     child: FutureBuilder<String>(
       future: _image,
       builder: (context, snapshot) => snapshot.hasData
           ? Image.network(
               snapshot.data!,
               fit: BoxFit.contain,
-              cacheWidth: 180,
+              cacheWidth: 380,
               errorBuilder: (_, _, _) => const Icon(
                 Icons.photo_outlined,
                 color: WorkstationStyle.muted,

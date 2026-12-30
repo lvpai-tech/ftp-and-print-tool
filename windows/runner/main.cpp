@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cwchar>
 #include <memory>
 
 #include "debug_diagnostics.h"
@@ -15,6 +16,20 @@ namespace {
 constexpr wchar_t kWorkstationMutex[] = L"Local\\ai.lvpai.zhenji.workstation";
 constexpr wchar_t kWorkstationTitle[] = L"帧集快拍 · 上传与打印工作台";
 constexpr ULONGLONG kWindowStartupTimeoutMs = 5000;
+
+// Repeated igd10umt64xe+0xb7373 crashes on Arc B390. Match the PCI ID
+// even when a virtual display is primary. Skia still uses ANGLE on Windows.
+bool NeedsGraphicsCompatibility() {
+  DISPLAY_DEVICEW adapter{};
+  adapter.cb = sizeof(adapter);
+  constexpr wchar_t id[] = L"PCI\\VEN_8086&DEV_B082&";
+  for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &adapter, 0); ++i) {
+    if (_wcsnicmp(adapter.DeviceID, id, _countof(id) - 1) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
 
 struct CloseHandleOnExit {
   void operator()(HANDLE handle) const { ::CloseHandle(handle); }
@@ -119,8 +134,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
 
-  if (std::find(command_line_arguments.begin(), command_line_arguments.end(),
-                "--graphics-compatibility") != command_line_arguments.end()) {
+  const bool requested =
+      std::find(command_line_arguments.begin(), command_line_arguments.end(),
+                "--graphics-compatibility") != command_line_arguments.end();
+  if (requested || NeedsGraphicsCompatibility()) {
+    if (!requested) {
+      command_line_arguments.emplace_back("--graphics-compatibility");
+    }
     // Select the supported Skia renderer before initializing Flutter.
     project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
   }

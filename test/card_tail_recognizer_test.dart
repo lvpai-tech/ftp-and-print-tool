@@ -19,6 +19,9 @@ void main() {
     expect(resolve(readings), 'HJZX-444337');
     expect(resolve(['zx-012345', 'JZX-012345', 'HJZX-012345']), 'HJZX-012345');
     expect(resolve(['HJZX-012345', 'ZX-012345']), 'HJZX-012345');
+    expect(resolve(['HX-000006', 'JZ-000006', 'HJZX-000006']), 'HJZX-000006');
+    expect(resolve(['JZX-000006', 'JZX-000006']), 'JZX-000006');
+    expect(resolve(['HJZX-444337', 'HJZ-444337']), 'HJZX-444337');
     expect(resolve(['TEST-012345', 'TEST-012345']), 'TEST-012345');
   });
 
@@ -28,7 +31,9 @@ void main() {
     const mark = 'HJZX-444337';
     expect(resolve([mark, mark, 'JZX-444338']), conflict);
     expect(resolve(['JZX-444337', mark, 'BJZX-444337']), conflict);
-    expect(resolve([mark, 'HJZ-444337']), conflict);
+    expect(resolve([mark, 'HZJ-444337']), conflict);
+    expect(resolve([mark, 'HH-444337']), conflict);
+    expect(resolve(['HX-000006', 'JZ-000006']), conflict);
     expect(resolve([null, '444337', 'HJ2X-444337', mark]), isNull);
   });
 

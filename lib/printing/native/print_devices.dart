@@ -6,11 +6,13 @@ import 'package:path/path.dart' as p;
 
 import '../pickup_cards/layout.dart';
 import 'cups.dart';
+import 'epson_net_status.dart';
 import 'macos_pdf.dart';
 import 'macos_photo.dart';
 import 'macos_zenpert.dart';
 import 'print_api.dart';
 import 'windows_printing.dart' as win;
+import 'windows_spooler.dart' show epsonNetTarget;
 
 final class PrintSubmissionError extends StateError {
   PrintSubmissionError(super.message, {this.beforeSubmission = false});
@@ -210,6 +212,17 @@ class NativePrintDevices {
       return {...status, 'capabilities': await photoCapabilities(printer)};
     }
     return status;
+  }
+
+  Future<String> epsonResumeStatus(String printer) async {
+    try {
+      final target = await Isolate.run(() => epsonNetTarget(printer))
+          .timeout(const Duration(seconds: 2));
+      return await readEpsonStatus(target.ip, target.mac);
+    } catch (_) {
+      // A missing port or unreachable printer cannot confirm readiness.
+      return 'NOT_READY';
+    }
   }
 
   Future<PrintJson> photoCapabilities(String printer) async {

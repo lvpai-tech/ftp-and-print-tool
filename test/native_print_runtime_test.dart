@@ -4,11 +4,14 @@ import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lvpai_ftp_client/diagnostics/print_trace.dart';
 import 'package:lvpai_ftp_client/printing/native/print_api.dart';
 import 'package:lvpai_ftp_client/printing/native/print_devices.dart';
 import 'package:lvpai_ftp_client/printing/native/print_runtime.dart';
 import 'package:lvpai_ftp_client/printing/native/print_store.dart';
 import 'package:lvpai_ftp_client/printing/native/windows_spooler.dart';
+import 'package:lvpai_ftp_client/workstation_account.dart';
+import 'package:lvpai_ftp_client/workstation_channel.dart';
 import 'package:path/path.dart' as p;
 
 const profile = '00000000-0000-4000-8000-000000000001';
@@ -51,6 +54,13 @@ class TestPrinter extends NativePrintDevices {
   final blocking = <String, Completer<void>>{};
   final states = <String, String>{};
   final windows = <String, PrintJson>{};
+  String? epsonStatus;
+
+  @override
+  Future<String> epsonResumeStatus(String printer) async {
+    expect(printer, 'A');
+    return epsonStatus!;
+  }
   Object? probeError;
   final queues = ['A', 'B'];
   bool clearOnCancel = false;
@@ -141,17 +151,28 @@ class TestPrinter extends NativePrintDevices {
   }
 }
 
+class _ProgressAccount extends WorkstationAccount {
+  _ProgressAccount(super.origin);
+  @override
+  String get token => 'staff-token';
+  @override
+  Future<String?> readPrintReceipt(String scope) async => null;
+}
+
 class TestPrintServer {
   TestPrintServer(this.server) {
     server.listen(handle);
   }
   final HttpServer server;
+  void Function(WebSocket)? onSocket;
   final attempts = <String, int>{'1': 1, '2': 1, '3': 1};
   final status = <String, String>{'1': 'QUEUED', '2': 'QUEUED', '3': 'QUEUED'};
   final completed = <String, int>{};
   final calls = <String>[];
   String? secondToken;
   final reported = <PrintJson>[];
+  final progressCounts = <int>[];
+  bool rejectProgress = false;
   final selections = <PrintJson>[];
   final previewQueries = <Map<String, String>>[];
   Object? confirmedCounts;
@@ -204,6 +225,13 @@ class TestPrintServer {
   };
 
   Future<void> handle(HttpRequest request) async {
+    if (WebSocketTransformer.isUpgradeRequest(request)) {
+      onSocket!(await WebSocketTransformer.upgrade(
+        request,
+        protocolSelector: (protocols) => protocols.single,
+      ));
+      return;
+    }
     final response = request.response;
     if (request.uri.path.startsWith('/cos-original/')) {
       calls.add(request.uri.path);
@@ -406,6 +434,20 @@ class TestPrintServer {
       expect(body['attempt'], attempts[id]);
       status[id] = 'CLAIMED';
       data = job(id);
+    } else if (path.endsWith('/progress')) {
+      final id = path.split('/')[2];
+      final body =
+          jsonDecode(await utf8.decoder.bind(request).join()) as PrintJson;
+      expect(body['attempt'], attempts[id]);
+      final count = body['completedSheets'] as int;
+      progressCounts.add(count);
+      if (rejectProgress) {
+        response.statusCode = 503;
+        await response.close();
+        return;
+      }
+      completed[id] = count;
+      data = count;
     } else if (path.endsWith('/result')) {
       final id = path.split('/')[2];
       final body =
@@ -448,6 +490,7 @@ void main() {
   late NativePrintRuntime runtime;
   late PrintJson snapshot;
   NativePrintRuntime create() => NativePrintRuntime(
+    trace: PrintTrace(directory),
     configFile: config,
     base: backend.base,
     devices: device,
@@ -717,6 +760,17 @@ void main() {
     await waitFor(() => backend.reported.isNotEmpty);
     await runtime.call('autoPrint', [false]);
     expect(backend.reported.single['id'], '1');
+    final file = PrintTrace(directory).file;
+    await waitFor(() => file.readAsStringSync().contains(' reported '));
+    final lines = file.readAsLinesSync();
+    expect(lines.map((line) => line.split(' ')[2]), containsAllInOrder([
+      'auto_on', 'claimed', 'loading', 'checking_queue', 'submitting',
+      'submitted', 'watching', 'verified', 'reporting_success', 'reported',
+    ]));
+    expect(lines.join(), contains('submitting run=1 sheet=1'));
+    for (final secret in [token, 'staff-token', directory.path, 'fileUrl', '取片']) {
+      expect(lines.join(), isNot(contains(secret)));
+    }
   });
 
   test('标记未打印必须提交原状态和打印次数', () async {
@@ -1267,6 +1321,89 @@ void main() {
     }
   });
 
+  for (final mode in ['确认', '断连', '超时', '轮次不符', '旧服务']) {
+    test('逐张进度优先 WebSocket，HTTP 兜底：$mode', () async {
+      final frames = <Map>[];
+      backend.onSocket = (socket) {
+        socket.listen((event) {
+          final frame = jsonDecode(event as String) as Map;
+          final body = frame['body'] as Map;
+          void reply(Map data) =>
+              socket.add(jsonEncode({'id': frame['id'], 'data': data}));
+          if (frame['type'] == 'pulse') {
+            reply({
+              'items': [],
+              'renewed': [],
+              'version': 'v1',
+              if (mode != '旧服务') 'printProgress': true,
+            });
+          } else if (frame['type'] == 'report') {
+            reply({'accepted': 1, 'rejected': 0});
+          } else {
+            expect(frame['type'], 'printProgress');
+            frames.add(body);
+            if (mode == '断连') {
+              unawaited(socket.close());
+              return;
+            }
+            if (mode == '超时') return;
+            reply({
+              'accepted': true,
+              'jobId': body['jobId'],
+              'attempt': mode == '轮次不符' ? 99 : body['attempt'],
+              'completedSheets': body['completedSheets'],
+            });
+          }
+        });
+      };
+      final channel = WorkstationChannel(
+        _ProgressAccount(Uri.parse(backend.base)),
+        '1',
+        () {},
+        (_) {},
+        onResume: (_, _, _) async => 'FAILED',
+      );
+      addTearDown(channel.dispose);
+      await channel.start();
+      await channel.pulse([]);
+      await channel.report({
+        'print': {'token': token},
+      });
+      runtime.sendProgress = channel.printProgress;
+      await start();
+      await runtime.call('printJobs', [
+        ['1'],
+      ]);
+      await waitFor(() => backend.reported.isNotEmpty);
+      expect(frames, hasLength(mode == '旧服务' ? 0 : 1));
+      if (frames.isNotEmpty) {
+        expect(frames.single['jobId'], '1');
+        expect(frames.single['attempt'], backend.attempts['1']);
+        expect(frames.single['completedSheets'], 1);
+      }
+      expect(backend.progressCounts, mode == '确认' ? [] : [1]);
+      expect(backend.reported.single['completedSheets'], 2);
+      expect(device.submittedKinds, hasLength(2));
+      if (mode == '超时') expect(channel.ready, isTrue);
+    });
+  }
+
+  for (final offline in [false, true]) {
+    test('逐张同步累计进度，最后一张随结果回写，进度接口离线=$offline', () async {
+      backend.includeCover = true;
+      backend.rejectProgress = offline;
+      await start();
+      await runtime.call('printJobs', [
+        ['1'],
+      ]);
+      await waitFor(() => backend.reported.isNotEmpty);
+      expect(backend.progressCounts, offline ? [1, 1, 2, 2] : [1, 2]);
+      expect(device.submittedKinds, ['COVER', 'ORIGINAL', 'ORIGINAL']);
+      expect(backend.reported.single['completedSheets'], 3);
+      expect(backend.reported.single['status'], 'PRINTED');
+    });
+  }
+
   for (final (betweenSheets, jam) in [
     (false, false),
     (true, false),
@@ -1307,6 +1444,7 @@ void main() {
             jam ? 'WAITING_JAM' : 'WAITING_PAPER',
           );
           expect(state()['activePrintJob']['completedSheets'], betweenSheets ? 1 : 0);
+          expect(backend.completed['1'] ?? 0, betweenSheets ? 1 : 0);
           expect((state()['printerStates'] as List).first['reason'], reason);
           recovery.start();
           device.states['A'] = 'Normal';
@@ -1797,6 +1935,17 @@ void main() {
     var checks = 0;
     expect(await runtime.resumeQueue('1', id, pause, () => ++checks == 1), 'STALE');
     expect(state()['autoPrint'], isFalse);
+    device.windows['A'] = {'portType': 'EpsonNet', 'driver': 'EPSON L8050 Series'};
+    for (final fault in ['PAPER_OUT', 'NOT_READY', 'PAPER_JAM', 'OFFLINE']) {
+      device.epsonStatus = fault;
+      expect(await runtime.resumeQueue('1', id, pause, () => true), fault);
+      expect(state()['autoPrint'], isFalse);
+      expect(monitor()['printers'].first['pauseId'], pause);
+    }
+    device.epsonStatus = 'READY';
+    checks = 0;
+    expect(await runtime.resumeQueue('1', id, pause, () => ++checks < 3), 'STALE');
+    expect(state()['autoPrint'], isFalse);
     backend.status['5'] = 'QUEUED';
     backend.attempts['5'] = 1;
     expect(await runtime.resumeQueue('1', id, pause, () => true), 'SUCCESS');
@@ -1842,6 +1991,62 @@ void main() {
     expect(state()['autoPrinters'], ['A']);
     expect(device.submitted.toSet(), {'A'});
     await runtime.call('autoPrint', [false]);
+  });
+
+  test('手动暂停跨重启保留，自动打印跳过该单，出齐只回写', () async {
+    await start();
+    final blocker = device.blocking['A'] = Completer<void>();
+    await runtime.call('autoPrint', [true, 'A']);
+    await waitFor(() => device.submitted.isNotEmpty);
+    final active = state()['activePrintJob'];
+    await runtime.call('pausePrintJob', ['1', active['attempt']]);
+    await runtime.call('autoPrint', [false]);
+    blocker.complete();
+    await waitFor(() => state()['printBusy'] == false);
+    await clearRuntime();
+    runtime = create();
+    await start();
+    await waitFor(() => state()['printBusy'] == false);
+    await runtime.call('autoPrint', [true, 'A']);
+    await waitFor(() => backend.reported.length == 2);
+    await runtime.call('autoPrint', [false]);
+    await waitFor(() => state()['printBusy'] == false);
+    expect(backend.calls, isNot(contains('/jobs/1/recover')));
+    final paused = state()['recoveryJobs'].single;
+    expect(paused['completedSheets'], 1);
+    await runtime.call('savePrintProgress', ['1', [], null, paused['progressRevision']]);
+    expect(device.submitted, hasLength(3));
+    expect(backend.reported.last['completedSheets'], 2);
+    expect(state()['recoveryJobs'], isEmpty);
+  });
+
+  test('本单暂停保留在途照片，矫正后仅手动播放才送剩余照片', () async {
+    await start();
+    await runtime.call('refreshJobs', []);
+    final blocker = device.blocking['A'] = Completer<void>();
+    final printing = runtime.call('printJobs', [['1']]);
+    await waitFor(() => device.submitted.isNotEmpty);
+    final active = state()['activePrintJob'];
+    expect(active['canPause'], isTrue);
+    await runtime.call('pausePrintJob', ['1', active['attempt']]);
+    expect(state()['activePrintJob']['pausing'], isTrue);
+    blocker.complete();
+    await printing;
+    await waitFor(() => state()['printBusy'] == false);
+    final paused = state()['recoveryJobs'].single;
+    expect(paused['completedSheets'], 1);
+    expect(device.submitted, ['A']);
+    final revision = paused['progressRevision'];
+    await runtime.call('savePrintProgress', ['1', [0], 'B', revision]);
+    expect(backend.reported, isEmpty);
+    expect(device.submitted, ['A']);
+    final details = await runtime.call('recoveryDetails', ['1']);
+    expect((details['sheets'] as List).map((s) => s['state']), ['READY', 'DONE']);
+    await expectLater(runtime.call('resumePrintJob', ['1', revision]), throwsStateError);
+    await runtime.call('resumePrintJob', ['1', details['progressRevision']]);
+    expect(device.submitted, ['A', 'B']);
+    expect(backend.reported.single['completedSheets'], 2);
+    expect(state()['recoveryJobs'], isEmpty);
   });
 
   test('暂停后只完成在途照片，继续时空闲设备可接单', () async {
@@ -2053,7 +2258,62 @@ void main() {
     expect(state()['recoveryJobs'], isEmpty);
   });
 
-  Future<void> prepareInterruptedOrder({int stopAt = 1}) async {
+  if (Platform.isWindows) {
+    for (final fault in ['Offline, Error', '读取失败']) {
+      test('Windows 自动打印短暂$fault，原作业完成后才送下一张', () async {
+        backend.status['2'] = backend.status['3'] = 'PRINTED';
+        await start();
+        device.firstObservation = () async {
+          if (fault == '读取失败') throw StateError('probe failed');
+          device.states['A'] = fault;
+          device.firstObservation = () async {
+            expect(device.submitted, ['A']);
+            device.states['A'] = 'Normal';
+          };
+        };
+        await runtime.call('autoPrint', [true, 'A']);
+        await waitFor(() => backend.reported.isNotEmpty);
+        expect(backend.reported.single['status'], 'PRINTED');
+        expect(device.submitted, ['A', 'A']);
+        expect(device.cancelled, isEmpty);
+      });
+    }
+
+    for (final fault in ['PaperOut, Offline, Error', 'Offline', '离队', 'Transferred', '读取失败']) {
+      test('Windows 自动打印$fault，保留原作业并暂停该队列', () async {
+        await start();
+        device.firstObservation = () async {
+          device.jobs['A']!['status'] = 'Printing';
+          if (fault == '离队') {
+            device.jobs.clear();
+          } else if (fault == 'Transferred') {
+            device.jobs['A']!['status'] = fault;
+          } else if (fault == '读取失败') {
+            device.probeError = StateError('probe failed');
+            throw device.probeError!;
+          } else {
+            device.states['A'] = fault;
+          }
+        };
+        await runtime.call('autoPrint', [true, 'A']);
+        await waitFor(() => device.submitted.isNotEmpty &&
+            state()['printBusy'] == false && (state()['autoPrinters'] as List).isEmpty);
+        expect(state()['recoveryJobs'].single['completedSheets'], 0);
+        expect(device.cancelled, isEmpty);
+        expect(device.submitted, ['A']);
+        expect(backend.reported, isEmpty);
+        if (fault == '离队') {
+          await runtime.call('autoPrint', [true]);
+          await waitFor(() => backend.reported.isNotEmpty);
+          expect(state()['autoPrinters'], ['B']);
+          expect(device.submitted.skip(1), everyElement('B'));
+          expect(backend.calls, isNot(contains('/jobs/1/recover')));
+        }
+      });
+    }
+  }
+
+  Future<void> prepareInterruptedOrder({int stopAt = 1, bool confirmed = false}) async {
     final raw = jsonDecode(await config.readAsString()) as PrintJson;
     (raw['photoPrinters'] as List).removeLast();
     await savePrintJson(config, raw);
@@ -2067,8 +2327,10 @@ void main() {
     ]), throwsStateError);
     await waitFor(() => state()['printBusy'] == false);
     await clearRuntime();
+    if (confirmed) device.jobs['A']!['status'] = 'Complete';
     runtime = create();
     await start();
+    if (confirmed) await runtime.call('refreshJobs', []);
     await waitFor(() => state()['printBusy'] == false);
   }
 
@@ -2091,7 +2353,7 @@ void main() {
 
   test('重启后原队列正常五秒，20 张已送 6 张只续 14 张，再领新单', () async {
     backend.photoCount = 19;
-    await prepareInterruptedOrder(stopAt: 6);
+    await prepareInterruptedOrder(stopAt: 6, confirmed: true);
     expect(device.submitted, hasLength(6));
     device.jobs.clear();
     final elapsed = Stopwatch()..start();
@@ -2121,7 +2383,11 @@ void main() {
     await waitFor(() => state()['printBusy'] == false);
     device.jobs.clear();
     await runtime.call('autoPrint', [true]);
-    await waitFor(() => state()['recoveryJobs'].single['autoRecovering'] == true);
+    if (Platform.isWindows) {
+      await waitFor(() => (state()['autoPrinters'] as List).isEmpty);
+    } else {
+      await waitFor(() => state()['recoveryJobs'].single['autoRecovering'] == true);
+    }
     await runtime.call('autoPrint', [false]);
     await waitFor(() => state()['printBusy'] == false);
     expect(backend.calls, isNot(contains('/jobs/1/recover')));

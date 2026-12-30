@@ -4,6 +4,7 @@ import 'dart:developer' as developer;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/semantics.dart' show SemanticsBinding;
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
@@ -14,20 +15,41 @@ import '../printing/print_bridge.dart';
 import '../profile_store.dart';
 import '../release/update_service.dart';
 import 'crash_journal.dart';
+import 'print_trace.dart';
 
 Future<CrashJournal?> startCrashReporting({
   required bool compatibility,
   required PrintBridge bridge,
 }) async {
-  if (!Platform.isWindows || !kReleaseMode) return null;
+  if (!Platform.isWindows) return null;
+  final debugDir = kDebugMode ? Platform.environment['LVPAI_DEBUG_DIR'] : null;
+  if (!kReleaseMode && (debugDir == null || debugDir.isEmpty)) return null;
   try {
-    final support = await getApplicationSupportDirectory();
+    final directory = debugDir != null
+        ? Directory(debugDir)
+        : Directory(
+            p.join(
+              (await getApplicationSupportDirectory()).path,
+              'diagnostics',
+              updateChannel,
+            ),
+          );
     final package = await PackageInfo.fromPlatform();
     final journal = CrashJournal(
-      Directory(p.join(support.path, 'diagnostics', updateChannel)),
+      directory,
       version: '${package.version}+${package.buildNumber}',
       compatibility: compatibility,
     );
+
+    final trace = PrintTrace(directory);
+    bridge.trace = trace;
+    trace.record(compatibility ? 'graphics_compatibility' : 'graphics_default');
+    final semantics = SemanticsBinding.instance;
+    void recordSemantics() => trace.record(
+      semantics.semanticsEnabled ? 'semantics_on' : 'semantics_off',
+    );
+    recordSemantics();
+    semantics.addSemanticsEnabledListener(recordSemantics);
 
     final flutterError = FlutterError.onError;
     FlutterError.onError = (details) {
@@ -59,6 +81,8 @@ Future<CrashJournal?> startCrashReporting({
         );
       }
     });
+
+    if (!kReleaseMode) return journal;
 
     Future<void> upload() async {
       try {

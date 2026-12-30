@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show PlatformException;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../diagnostics/print_trace.dart';
 import '../workstation_storage.dart';
 import 'native/print_devices.dart';
 import 'native/print_runtime.dart';
@@ -21,7 +22,14 @@ const _occupiedMessage = '本机打印服务正在使用中';
 /// 工作台中的 Dart 打印内核及只读工单视图。
 class PrintBridge extends ChangeNotifier {
   Future<Set<String>> Function()? grantedPoints;
+  PrintTrace? trace;
   NativePrintRuntime? _native;
+  SheetProgressSender? _progressSender;
+
+  void setProgressSender(SheetProgressSender? sender) {
+    _progressSender = sender;
+    _native?.sendProgress = sender;
+  }
   bool _jobPush = false;
 
   void setJobPush(bool enabled) {
@@ -211,6 +219,7 @@ class PrintBridge extends ChangeNotifier {
         return viewer;
       };
       final native = NativePrintRuntime(
+        trace: trace,
         configFile: File(configPath),
         base: base,
         devices: devices,
@@ -225,6 +234,7 @@ class PrintBridge extends ChangeNotifier {
       );
       await native.start(credentials, personnel);
       _native = native;
+      native.sendProgress = _progressSender;
       native.setJobPush(_jobPush);
       _finishConnection();
     } catch (e) {
@@ -335,7 +345,8 @@ class PrintBridge extends ChangeNotifier {
   }
 
   Future<dynamic> run(String method, [List<dynamic> args = const []]) async {
-    if (method == 'cancelPrintJob' ||
+    if (method == 'pausePrintJob' ||
+        method == 'cancelPrintJob' ||
         method == 'markWaitingJob' ||
         method == 'queryJobs' && printing && canSwitchQueueTab ||
         printing && method == 'autoPrint' && canStartAutoPrint ||
@@ -347,7 +358,7 @@ class PrintBridge extends ChangeNotifier {
     final stopAuto =
         method == 'autoPrint' && args.firstOrNull == false;
     final recover =
-        method == 'recoverPrintJob' && state['manualPrintBusy'] != true;
+        const {'recoverPrintJob', 'savePrintProgress', 'resumePrintJob'}.contains(method) && state['manualPrintBusy'] != true;
     if ((browse ? queryBusy : busy) && !stopAuto && (!recover || working)) {
       throw StateError('请等待当前操作完成');
     }

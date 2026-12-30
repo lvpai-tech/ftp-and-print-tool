@@ -136,6 +136,7 @@ class ControlledBridge extends PrintBridge {
     }
     if (method == 'recoveryDetails') {
       return {
+        'progressRevision': 'v1',
         if (resultConflict != null) ...{
           'resultPending': true,
           'completedSheets': 2,
@@ -471,7 +472,7 @@ void main() {
     expect(find.text('—'), findsOneWidget);
   });
 
-  testWidgets('打印锁占用时自动重连，取片点首页提示待核对工单', (tester) async {
+  testWidgets('打印锁占用时自动重连，取片点首页不再提示核对工单', (tester) async {
     final bridge = _ReconnectingBridge()
       ..connected = false
       ..occupied = true
@@ -490,7 +491,7 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
     expect(bridge.attempts, 1);
-    expect(find.text('核对工单 9007199254740993'), findsOneWidget);
+    expect(find.textContaining('核对工单'), findsNothing);
   });
 
   testWidgets('占用时可打开取片点、查看和刷新已打印工单', (tester) async {
@@ -546,12 +547,12 @@ void main() {
     expect(bridge.stopping, isFalse);
   });
 
-  testWidgets('已打印列表重打开选片，短窗口可清空、全选和提交', (tester) async {
+  testWidgets('已打印整单确认后回到待打印，不直接送打', (tester) async {
     tester.view.physicalSize = const Size(740, 430);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final bridge = ControlledBridge()..askPaperConfirmation = true;
+    final bridge = ControlledBridge();
     addTearDown(bridge.dispose);
     final state = bridge.state;
     final job = {...bridge.jobs.single, 'status': 'PRINTED'};
@@ -566,9 +567,46 @@ void main() {
       MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
     );
     await openCurrentPrintLocation(tester);
-    await tester.tap(find.widgetWithText(OutlinedButton, '重新打印'));
+    bridge.calls.clear();
+    await tester.tap(find.widgetWithText(OutlinedButton, '标记待打印'));
     await tester.pumpAndSettle();
-    expect(bridge.arguments['previewJob'], [job['id'], true]);
+    expect(bridge.calls, isNot(contains('markUnprinted')));
+    await tester.tap(find.widgetWithText(FilledButton, '标记待打印'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['markUnprinted'], [
+      [job['id']],
+      {job['id']: 1},
+      {job['id']: 'PRINTED'},
+    ]);
+    expect(bridge.arguments['queryJobs']?.first['printStatus'], 'UNPRINTED');
+    expect(bridge.calls, isNot(contains('previewJob')));
+    expect(bridge.calls, isNot(contains('startSelectedPrintJob')));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('待打印列表打开选片，短窗口可清空、全选和提交', (tester) async {
+    tester.view.physicalSize = const Size(740, 430);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = ControlledBridge()..askPaperConfirmation = true;
+    addTearDown(bridge.dispose);
+    final state = bridge.state;
+    final job = {...bridge.jobs.single, 'status': 'QUEUED'};
+    state['jobQuery'] = {'printStatus': 'UNPRINTED'};
+    state['jobPage'] = {
+      'list': [job],
+      'pageNum': 1,
+      'total': 1,
+    };
+    bridge.snapshot['state'] = state;
+    await tester.pumpWidget(
+      MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
+    );
+    await openCurrentPrintLocation(tester);
+    await tester.tap(find.widgetWithText(OutlinedButton, '打印本单'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['previewJob'], [job['id']]);
     final selectAll = find.byWidgetPredicate(
       (widget) => widget is Checkbox && widget.semanticLabel == '全选',
     );
@@ -592,7 +630,7 @@ void main() {
     expect((args[1] as Map)['ignorePaperOut'], isTrue);
     expect(selection, firstSelection);
     expect(selection['indexes'], [0, 1, 2]);
-    expect(selection['reprintRequestId'], matches(RegExp(r'^[0-9a-f-]{36}$')));
+    expect(selection['reprintRequestId'], isNull);
   });
 
   testWidgetsWithThumbnailDownloads('试印离线弹窗可只读重检，恢复后由用户重新试印', (
@@ -1463,7 +1501,7 @@ void main() {
     expect(bridge.calls, isNot(contains('printJobs')));
   });
 
-  testWidgets('已打印列表在空领单期间保持筛选、勾选和重打入口稳定，写入仍互斥', (tester) async {
+  testWidgets('已打印列表在空领单期间保持筛选、勾选和标记待打印入口稳定，写入仍互斥', (tester) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -1486,7 +1524,7 @@ void main() {
       ),
     );
     await openCurrentPrintLocation(tester);
-    final button = find.widgetWithText(OutlinedButton, '重新打印');
+    final button = find.widgetWithText(OutlinedButton, '标记待打印');
     final tab = find.widgetWithText(TextButton, '已打印');
     final pos = tester.getCenter(button);
     for (final polling in [true, false, true]) {
@@ -1889,7 +1927,7 @@ void main() {
     ]);
   });
 
-  testWidgets('待核对按单张选择补印并阻止整单直接送打', (tester) async {
+  testWidgets('暂停单逐张矫正后点击播放才续打', (tester) async {
     tester.view.physicalSize = const Size(1280, 820);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -1919,62 +1957,64 @@ void main() {
     bridge.notifyListeners();
     await tester.pump();
     expect(find.text('准备续打'), findsOneWidget);
-    expect(find.text('核对打印'), findsNothing);
+    expect(find.byTooltip('继续打印'), findsNothing);
     interrupted.remove('autoRecovering');
+    interrupted['progressRevision'] = 'v1';
     bridge.notifyListeners();
     await tester.pump();
-    await tester.tap(find.text('核对打印'));
+    expect(find.text('核对打印'), findsNothing);
+    expect(find.text('待核对'), findsNothing);
+    await tester.tap(find.text('已打印 1/3 张'));
     await tester.pumpAndSettle();
-    expect(find.text('已确认完成'), findsOneWidget);
-    expect(find.text('尚未送打'), findsOneWidget);
-    final firstPhoto = find.text('第 1 张 · 原片');
-    final secondPhoto = find.text('第 2 张 · 原片');
-    expect(
-      tester.getTopLeft(firstPhoto).dx,
-      lessThan(tester.getTopLeft(secondPhoto).dx),
-    );
-    final initial = tester.widget<FilledButton>(
-      find.widgetWithText(FilledButton, '补印 1 张'),
-    );
-    expect(initial.onPressed, isNull);
+    final first = find.text('第 1 张 · 原片');
+    final second = find.text('第 2 张 · 原片');
+    expect(tester.getTopLeft(first).dx, lessThan(tester.getTopLeft(second).dx));
+    final save = find.widgetWithText(FilledButton, '保存矫正');
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    await tester.tap(second);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('剩余 1 张'), findsOneWidget);
     await tester.tap(find.text('第 3 张 · 原片'));
     await tester.pumpAndSettle();
-    expect(find.text('确认已出齐'), findsOneWidget);
     tester.view.physicalSize = const Size(375, 540);
     await tester.pumpAndSettle();
     expect(find.text('确认已出齐').hitTestable(), findsOneWidget);
-    expect(tester.getTopLeft(firstPhoto).dx, tester.getTopLeft(secondPhoto).dx);
-    await tester.drag(firstPhoto, const Offset(0, -260));
-    await tester.pumpAndSettle();
-    expect(find.text('第 3 张 · 原片').hitTestable(), findsOneWidget);
-    expect(find.text('已选 0 张补印'), findsOneWidget);
+    expect(tester.getTopLeft(first).dx, tester.getTopLeft(second).dx);
     expect(find.byTooltip('关闭弹窗').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
     tester.view.physicalSize = const Size(1280, 820);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('第 3 张 · 原片'));
+    await tester.tap(first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('第 2 张 · 原片'));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('已核对纸面和系统打印队列'));
     await tester.tap(find.text('已核对纸面和系统打印队列'));
     await tester.pumpAndSettle();
-    expect(find.text('已选 2 张补印'), findsOneWidget);
-    await tester.tap(find.text('第 3 张 · 原片'));
+    await tester.tap(save);
     await tester.pumpAndSettle();
-    final changed = tester.widget<FilledButton>(
-      find.widgetWithText(FilledButton, '补印 1 张'),
-    );
-    expect(changed.onPressed, isNull);
-    await tester.tap(find.text('已核对纸面和系统打印队列'));
+    expect(bridge.arguments['savePrintProgress'], [job['id'], [0], null, 'v1']);
+    expect(bridge.calls, isNot(contains('resumePrintJob')));
+    expect(bridge.calls, isNot(contains('recoverPrintJob')));
+    interrupted['progressRevision'] = 'v2';
+    interrupted['completedSheets'] = 2;
+    bridge.notifyListeners();
+    await tester.pump();
+    expect(find.text('已打印 2/3 张'), findsOneWidget);
+    await tester.tap(find.byTooltip('继续打印'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, '补印 1 张'));
+    expect(bridge.arguments['resumePrintJob'], [job['id'], 'v2']);
+    bridge.snapshot['state'] = {...bridge.state, 'activePrintJob': {
+      ...job, 'status': 'PRINTING', 'canPause': true,
+    }};
+    bridge.notifyListeners();
+    await tester.pump();
+    await tester.tap(find.text('已打印 3/9 张'));
     await tester.pumpAndSettle();
-    expect(bridge.arguments['recoverPrintJob'], [
-      job['id'],
-      [1],
-    ]);
-    expect(bridge.calls, isNot(contains('printJobs')));
+    expect(find.text('保存矫正'), findsNothing);
+    expect(find.text('暂停并矫正'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭弹窗'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('暂停本单'));
+    await tester.pumpAndSettle();
+    expect(bridge.arguments['pausePrintJob'], [job['id'], 1]);
     expect(tester.takeException(), isNull);
   });
 
@@ -2007,9 +2047,9 @@ void main() {
         MaterialApp(home: Workstation(bridge: bridge, embedded: true)),
       );
       await openCurrentPrintLocation(tester);
-      await tester.ensureVisible(find.text('核对打印'));
+      await tester.ensureVisible(find.text('已打印 2/2 张'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('核对打印'));
+      await tester.tap(find.text('已打印 2/2 张'));
       await tester.pumpAndSettle();
       expect(find.textContaining('本机已完成 2 张'), findsOneWidget);
       expect(find.textContaining('打印失败（1 张）'), findsOneWidget);

@@ -9,6 +9,7 @@ import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import '../../diagnostics/print_trace.dart';
 import '../../workstation_result_error.dart';
 import '../pickup_cards/layout.dart';
 import 'print_api.dart';
@@ -18,19 +19,30 @@ import 'print_store.dart';
 part 'print_operations.dart';
 part 'print_execution.dart';
 
+typedef SheetProgressSender = Future<bool> Function(
+  String origin,
+  String token,
+  String jobId,
+  int attempt,
+  int count,
+);
+
 class NativePrintRuntime {
+  SheetProgressSender? sendProgress;
   NativePrintRuntime({
     required this.configFile,
     required String base,
     required this.devices,
     required this.onSnapshot,
     required this.onZipProgress,
+    this.trace,
     this.readOnly = false,
   }) : runtime = Directory(p.join(configFile.parent.path, '.runtime')) {
     api = NativePrintApi(base.replaceFirst(RegExp(r'/+$'), ''), _personnelFor);
     lock = NativePrintLock(runtime);
   }
 
+  final PrintTrace? trace;
   final File configFile;
   final Directory runtime;
   final NativePrintDevices devices;
@@ -139,6 +151,8 @@ class NativePrintRuntime {
     'startSelectedPrintJob',
     'continueJobs',
     'recoverPrintJob',
+    'savePrintProgress',
+    'resumePrintJob',
     'confirmInterrupted',
     'retryWaitingMark',
     'trialPrintItem',
@@ -269,7 +283,7 @@ class NativePrintRuntime {
     final personnel = _personnel;
     if (personnel == null ||
         RegExp(
-          r'^/print-agents/(?:crash-reports$|jobs/[^/]+/(?:result$|recover$|files/))',
+          r'^/print-agents/(?:crash-reports$|jobs/[^/]+/(?:progress$|result$|recover$|files/))',
         ).hasMatch(route)) {
       return null;
     }
@@ -460,6 +474,14 @@ class NativePrintRuntime {
         _ => 'NOT_READY',
       };
     }
+    // EpsonNet can report an empty, ready Windows queue while the printer
+    // is still waiting for the operator to acknowledge a paper-out fault.
+    if (reading['portType'] == 'EpsonNet' &&
+        reading['driver']?.toString().toUpperCase() == 'EPSON L8050 SERIES') {
+      final result = await devices.epsonResumeStatus(name);
+      if (!valid()) return 'STALE';
+      if (result != 'READY') return result;
+    }
     _setAuto(true, name, true);
     return _autoPrinters.contains(name) ? 'SUCCESS' : 'FAILED';
   }
@@ -486,7 +508,7 @@ class NativePrintRuntime {
       throw StateError('工作台正在退出，已停止接受新任务');
     }
     final recovery =
-        method == 'recoverPrintJob' && !_manual && _reconciling == null;
+        const {'recoverPrintJob', 'savePrintProgress', 'resumePrintJob'}.contains(method) && !_manual && _reconciling == null;
     final exclusive = mutation && !browsing;
     if (exclusive && (_mutating || (_busy && !recovery))) {
       throw StateError('任务处理中，请等待完成');
@@ -705,6 +727,17 @@ class NativePrintRuntime {
         );
       case 'startSelectedPrintJob':
         return _startSelectedPrintJob(first as List, args.elementAtOrNull(1));
+      case 'pausePrintJob':
+        _pausePrintJob(printId(first), args[1] as int);
+        return snapshot();
+      case 'savePrintProgress':
+        await _savePrintProgress(
+          printId(first), args[1] as List, args[2] as String?, args[3] as String,
+        );
+        return snapshot();
+      case 'resumePrintJob':
+        await _resumePrintJob(printId(first), args[1] as String);
+        return snapshot();
       case 'cancelPrintJob':
         _cancelSelectedPrintJob(printId(first));
         return snapshot();
