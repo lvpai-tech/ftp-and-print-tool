@@ -62,7 +62,7 @@ void main() {
 
       await tap('异常间隔  30 秒');
 
-      for (final s in ['0', '181', '1.2', '180', '1']) {
+      for (final s in ['0', '1.2', '65536', '1', '180', '181', '65535']) {
         await tester.enterText(find.byType(TextField), s);
         await tester.pumpAndSettle();
         expect(
@@ -72,14 +72,14 @@ void main() {
                   )
                   .onPressed !=
               null,
-          ['1', '180'].contains(s),
+          ['1', '180', '181', '65535'].contains(s),
         );
       }
       await tap('确认修改');
-      await tap('异常间隔  1 秒 · 今日');
+      await tap('异常间隔  65535 秒 · 今日');
       await tap('恢复默认 30 秒');
       await tap('确认修改');
-      expect(writes, [1, 30]);
+      expect(writes, [65535, 30]);
       expect(find.text('异常间隔  30 秒'), findsOneWidget);
     });
   }

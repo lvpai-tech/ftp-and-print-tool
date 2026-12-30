@@ -113,6 +113,13 @@ class WorkstationSession extends ChangeNotifier {
       _sync!,
       setLinkState,
       uploadsOnly: uploadsOnly,
+      onResume: uploadsOnly ? null : (queue, pauseId, current) async {
+        bool allowed() => current() && _active && _synced && !workspaceLocked &&
+            !closingWorkspace && !updating && scenic?.id == site && personnelToken != null;
+        final result = await printBridge.resumeQueue(site, queue, pauseId, allowed);
+        if (allowed()) unawaited(_reporter?.tick());
+        return result;
+      },
       onJobs: uploadsOnly
           ? null
           : () {

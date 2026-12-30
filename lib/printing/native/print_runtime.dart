@@ -85,6 +85,17 @@ class NativePrintRuntime {
   final _reservedPrinters = <String>{};
   final _autoRecovering = <String>{};
   final _autoPrinters = <String>{};
+  // 每次重新暂停、切换档案或改配置都换一批标识，旧页面不能恢复新的暂停。
+  final _pauseIds = <String, String>{};
+  final _randomPause = Random.secure();
+
+  String _pauseId(String name) => _pauseIds.putIfAbsent(name, () =>
+      List.generate(16, (_) => _randomPause.nextInt(256).toRadixString(16).padLeft(2, '0')).join());
+
+  String _queueId(String scenic, String name) => sha256
+      .convert(utf8.encode('$scenic\u0000${_profile!['id']}\u0000$name'))
+      .toString().substring(0, 32);
+
   bool get _auto => _autoPrinters.isNotEmpty;
   final _pausedJobs = <String, String>{};
   final _printing = <String, PrintJson>{};
@@ -190,21 +201,17 @@ class NativePrintRuntime {
               DateTime.now().millisecondsSinceEpoch - checked < 45000;
           return {
             // 配置以系统队列名为键。保留可关联的摘要，隐藏共享主机和路径。
-            'id': sha256
-                .convert(
-                  utf8.encode('$scenic\u0000${_profile!['id']}\u0000$name'),
-                )
-                .toString()
-                .substring(0, 32),
+            'id': _queueId(scenic, name),
             'name':
                 name
                     .split(RegExp(r'[\\/]'))
                     .where((s) => s.trim().isNotEmpty)
                     .lastOrNull ??
                 '照片打印机',
-            'participating': _auto
-                ? _autoPrinters.contains(name)
-                : device['autoPrint'] == true,
+            'participating': _autoPrinters.contains(name),
+            'eligible': device['autoPrint'] == true,
+            if (device['autoPrint'] == true && !_autoPrinters.contains(name) && !_draining && !readOnly)
+              'pauseId': _pauseId(name),
             'status': issue != null
                 ? 'fault'
                 : fresh
@@ -335,6 +342,7 @@ class NativePrintRuntime {
     _pendingWake.clear();
     _clearTrialImage();
     _autoPrinters.clear();
+    _pauseIds.clear();
     _autoPaused = false;
     _pausedJobs.clear();
     _visible = false;
@@ -428,6 +436,32 @@ class NativePrintRuntime {
       'logs': _logs.toList(),
       'history': _history.toList(),
     };
+  }
+
+  /// 只恢复当前暂停的指定队列。异步探测期间本机操作、切换景区和断线优先。
+  Future<String> resumeQueue(String scenic, String id, String pauseId,
+      bool Function() current) async {
+    final name = _pauseIds.keys.where((key) => _pauseIds[key] == pauseId).firstOrNull;
+    bool valid() => name != null && current() && !readOnly && !_closed && !_locked &&
+        !_draining && !_mutating && !_manual && _configured &&
+        _personnel?['scenicId'] == scenic && _pauseIds[name] == pauseId &&
+        _eligibleAutoPrinters.contains(name) && _queueId(scenic, name) == id &&
+        !_autoPrinters.contains(name) && !_printing.containsKey(name) &&
+        !_reservedPrinters.contains(name) && !_autoWorkers.contains(name);
+    if (name == null || !valid()) return 'STALE';
+    final reading = await _probe(name, manual: true);
+    if (!valid()) return 'STALE';
+    if (reading['status'] != 'ready' || reading['reasonCode'] != null ||
+        (reading['queued'] as int? ?? 0) > 0) {
+      return switch (reading['reasonCode']) {
+        'PaperOut' => 'PAPER_OUT',
+        'PaperJam' => 'PAPER_JAM',
+        'Offline' => 'OFFLINE',
+        _ => 'NOT_READY',
+      };
+    }
+    _setAuto(true, name, true);
+    return _autoPrinters.contains(name) ? 'SUCCESS' : 'FAILED';
   }
 
   Future<dynamic> call(String method, List<dynamic> args) async {
@@ -747,6 +781,7 @@ class NativePrintRuntime {
     _queryVersion++;
     _raw = raw;
     _profiles = profiles;
+    _pauseIds.clear();
     _profile = next;
     _config = config;
     // 空闲时仍可保存打印设置，停用或删除的队列不能被旧计时器重新唤醒。

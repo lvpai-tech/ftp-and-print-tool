@@ -74,7 +74,7 @@ Windows 和 macOS 工作台首页提供「上传照片」与「打印照片」�
 
 在「打印照片 → 取片点」连接已分配的点位。同一点可接入多台电脑，每台单独设置自动打印。点击「自动打印」展开设备列表，可单台暂停或继续，也可全部暂停、全部开始，无需确认。台数按已开启 / 参与自动派单显示。暂停后不再送下一张，已送入系统的照片仍可能出纸。切换取片点前暂停自动打印并等在途任务结束。各点共用本机打印机设置，详见主仓库[工作台开通](../docs/project/打印配置与运维.md#工作台开通)。
 
-[打印内核](lib/printing/native/print_runtime.dart)负责设备配置、送打与逐张恢复。[状态上报](lib/runtime_reporter.dart)合并当前景区的拍摄点和活动打印档案，运营端查看与现场核对见[设备监控](../docs/project/打印配置与运维.md#运营后台设备监控)。打包见[发布手册](RELEASING.md)。
+[打印内核](lib/printing/native/print_runtime.dart)负责设备配置、送打与逐张恢复。[状态上报](lib/runtime_reporter.dart)合并当前景区的拍摄点和活动打印档案。拍摄点健康状态由 [StationUpload.runtimeHealth](lib/auto_upload/station_upload.dart) 判断，操作提示不参与告警。商户端和运营端排查见[设备监控](../docs/project/打印配置与运维.md#管理后台设备监控)。打包见[发布手册](RELEASING.md)。
 
 「打印照片 → 生成中」从 0.4.5+41 已确认支持按套号、张号单张重试。服务端返回 `retryVersion` 后显示按钮，点击直接调用 `regenerate`，供应商可能再次计费。仅有「需处理」时不能据此判断可以重试。0.4.5+37 没有此入口。
 
@@ -174,6 +174,10 @@ macOS 和 iPad 为每个自选目录保存独立安全书签。已有拍摄点�
 脚本从 `PATH` 或 `%USERPROFILE%\develop\flutter` 查找 Flutter，也可用 `-Flutter` 指定 `flutter.bat`。保存 Dart 修改后，在运行终端按 `r` 热重载，修改入口或初始化逻辑后按 `R` 热重启。修改 Windows 原生代码、或依赖后，按 `q` 退出并重跑命令。
 
 启动前在终端显示 Epson L8050 专用驱动和打印队列状态。加 `-WhatIf` 可检查状态而无需启动 Flutter。驱动安装入口在工作台 `Setup.exe`。爱普生的「软件更新」弹窗可在其窗口内选择自动检查方式。
+
+每次运行会打印诊断目录，位于上级目录的 `.local/pc-debug/` 下。闪退时先看 `process.log` 的工作台 PID 和十六进制退出码，再按时间对照 `upload.log` 的自动上传阶段。同一轮中相同来源路径使用同一个匿名编号。按 `d` 分离后监控持续到工作台退出。`flutter.log` 仅记录 Flutter 命令退出情况。
+
+调试版遇到可捕获的 Windows 未处理异常时尝试保存 `crash.dmp`。强制结束进程、快速失败或单纯调试断连可能没有转储。转储可能包含敏感内存，仅在本机分析，排查后可删除对应会话目录。
 
 在使用 Zenpert 4T530 打印取片码的电脑上，打开 `Setup.exe`，如出现「安装取片码打印驱动」选项，勾选后按提示下载安装。向导会打开 [Seagull 官方驱动页](https://www.bartendersoftware.com/cn/resources/printer-drivers/zenpert/zenpert-4t530)，装完后点击「确定」检查 Windows 驱动登记。驱动已登记的电脑跳过此选项，静默更新跳过安装引导。连好打印机并在 Windows 添加队列后，在工作台「取片卡」送打时选择对应队列。工作台使用已生成的卡面 PDF 和系统打印队列，无需购买 BarTender。
 

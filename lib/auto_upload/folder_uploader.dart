@@ -385,6 +385,25 @@ class FolderUploader extends ChangeNotifier {
   static String _hash(String value) =>
       sha256.convert(utf8.encode(value)).toString();
 
+  // Keep the last stage visible even if the VM exits before async writes drain.
+  static final _debugDir = kDebugMode && Platform.isWindows
+      ? Platform.environment['LVPAI_DEBUG_DIR']
+      : null;
+
+  static void _trace(String source, String stage, [Object? error]) {
+    if (!kDebugMode || _debugDir == null || _debugDir!.isEmpty) return;
+    try {
+      final key = _hash('$_debugDir:$source').substring(0, 12);
+      final failure = error == null ? '' : ' error=${error.runtimeType}';
+      File(p.join(_debugDir!, 'upload.log')).writeAsStringSync(
+        '${DateTime.now().toUtc().toIso8601String()} photo=$key $stage$failure\n',
+        mode: FileMode.append,
+      );
+    } on FileSystemException {
+      debugPrint('无法写入本次上传诊断日志');
+    }
+  }
+
   bool _isPhoto(String path) {
     if (p
         .split(p.relative(path, from: _root!.path))
@@ -1219,6 +1238,7 @@ class FolderUploader extends ChangeNotifier {
         Future<void> recognize() async {
           if (!running) return;
           if (!await _sameFolder()) return;
+          _trace(source, 'precheck.copy');
           await file.copy(snapshot.path);
           if (!await _sameFolder()) return;
           if (_signature(await file.stat()) != signature ||
@@ -1226,6 +1246,7 @@ class FolderUploader extends ChangeNotifier {
             return;
           }
           copied = true;
+          _trace(source, 'precheck.normalize');
           await normalizePhotoSnapshot(snapshot, sourcePath: source);
           final digest = (await sha256.bind(snapshot.openRead()).first)
               .toString();
@@ -1236,6 +1257,7 @@ class FolderUploader extends ChangeNotifier {
             duplicate = true;
             return;
           }
+          _trace(source, 'precheck.barcode');
           secret = await decodeEndingBarcodeBytes(
             await snapshot.readAsBytes(),
             throwOnError: true,
@@ -1256,7 +1278,8 @@ class FolderUploader extends ChangeNotifier {
         }
         if (!running) return;
         if (!copied || _signature(await file.stat()) != signature) continue;
-      } catch (_) {
+      } catch (error) {
+        _trace(source, 'precheck.error', error);
         if (_signature(await file.stat()) != signature) continue;
         // 未取得稳定副本时不能写 noticeChecked，解锁后由下一轮扫描重试。
         // 已正式上传的上报重试不新增待准备错误，以免入库后仍阻塞换目录。
@@ -1305,6 +1328,7 @@ class FolderUploader extends ChangeNotifier {
         'contentIdentity': contentIdentity,
         'reportedRequestId': ?endingRequestId,
       });
+      _trace(source, 'precheck.checked');
       _noticeChecked[source] = signature;
       _noticePending.remove(source);
     }
@@ -1337,6 +1361,7 @@ class FolderUploader extends ChangeNotifier {
     }
     File? snapshot;
     try {
+      _trace(file.path, 'queue.copy');
       final tempDir = Directory(p.join(_journal!.file.parent.path, 'pending'));
       await tempDir.create(recursive: true);
       snapshot = File(
@@ -1356,13 +1381,15 @@ class FolderUploader extends ChangeNotifier {
       final raw = isRawCameraPhoto(file.path);
       var normalized = false;
       try {
+        _trace(file.path, 'queue.normalize');
         normalized = await normalizePhotoSnapshot(
           snapshot,
           sourcePath: file.path,
         );
       } on FileSystemException {
         rethrow;
-      } catch (_) {
+      } catch (error) {
+        _trace(file.path, 'queue.normalize.error', error);
         if (_cos == null) rethrow;
         // 转换完成后才会写入副本。COS 解析失败时交服务端校验原始字节。
       }
@@ -1375,6 +1402,7 @@ class FolderUploader extends ChangeNotifier {
           throw StateError('照片无法解码');
         }
       }
+      _trace(file.path, 'queue.digest');
       final digest = (await sha256.bind(snapshot.openRead()).first).toString();
       final barcodeNotFound =
           _observations[file.path]?.noBarcodeDigest == digest;
@@ -1445,6 +1473,7 @@ class FolderUploader extends ChangeNotifier {
         issues.remove(file.path);
         return true;
       }
+      _trace(file.path, 'queue.persist');
       final stableSnapshot = await snapshot.rename(
         p.join(tempDir.path, '$id${photoUploadExtension(file.path)}'),
       );
@@ -1462,6 +1491,7 @@ class FolderUploader extends ChangeNotifier {
       );
       // 复制文件的失败与日志写入失败分开处理，持久化失败必须中止。
       await _append(job.toJson());
+      _trace(file.path, 'queue.pending');
       _recordJob(job);
       if (_cos != null) _cosJobsByDigest.putIfAbsent(digest, () => job);
       _resolveSource(file.path);
@@ -1471,6 +1501,7 @@ class FolderUploader extends ChangeNotifier {
       snapshot = null;
       return true;
     } on CosUploadAuthorizationError catch (error) {
+      _trace(file.path, 'queue.authorization', error);
       _authorizationPaused = true;
       issues[file.path] = error.message;
     } on SocketException {
@@ -1493,6 +1524,7 @@ class FolderUploader extends ChangeNotifier {
 
   Future<void> _scanPrintedCard(AutoJob job, File photo) async {
     if (!running) return;
+    _trace(job.source, 'card.scan');
     final result = await _automaticCardOcr.scan(
       photo,
       barcodeAlreadyReported: _reportedEndingRequests.contains(job.id),
@@ -1533,6 +1565,7 @@ class FolderUploader extends ChangeNotifier {
       }
       job.state = 'uploading';
       job.attempts++;
+      _trace(job.source, 'verify attempt=${job.attempts}');
       job.progress = 0;
       await _append(job.toJson());
       _notify();
@@ -1555,6 +1588,7 @@ class FolderUploader extends ChangeNotifier {
         }
 
         if (transfer != null) {
+          _trace(job.source, 'ftp.start');
           await transfer.open(_profile!.directory);
           await transfer.uploadQueued(
             file,
@@ -1591,6 +1625,7 @@ class FolderUploader extends ChangeNotifier {
           );
           String? status;
           if (running) {
+            _trace(job.source, 'cos.submit');
             final slots = transferSlots;
             status = slots == null
                 ? await upload()
@@ -1618,12 +1653,14 @@ class FolderUploader extends ChangeNotifier {
           job.error = '';
         }
       } on CosUploadAuthorizationError catch (error) {
+        _trace(job.source, 'transfer.authorization', error);
         _authorizationPaused = true;
         message = error.message;
         job.error = error.message;
         job.state = 'pending';
         job.attempts--;
       } catch (error) {
+        _trace(job.source, 'transfer.error', error);
         job.error = error is StateError
             ? error.message
             : '连接或传输失败，请检查网络、账号和服务器权限';
@@ -1643,6 +1680,7 @@ class FolderUploader extends ChangeNotifier {
         }
       }
       await _append(job.toJson());
+      _trace(job.source, 'transfer.${job.state}');
       if (const {'done', 'ingested', 'grouped'}.contains(job.state)) {
         _finishIngestedNotice(job);
         await _removeSnapshot(job);
@@ -1686,13 +1724,16 @@ class FolderUploader extends ChangeNotifier {
       );
       late final ({String status, String error}) result;
       try {
+        _trace(job.source, 'cos.status');
         result = await _cos!.status(job.id);
       } on CosUploadAuthorizationError catch (error) {
+        _trace(job.source, 'cos.status.authorization', error);
         _authorizationPaused = true;
         message = error.message;
         _notify();
         break;
-      } catch (_) {
+      } catch (error) {
+        _trace(job.source, 'cos.status.error', error);
         message = '暂时无法查询 COS 归集状态，稍后重试';
         _notify();
         break;
@@ -1712,6 +1753,7 @@ class FolderUploader extends ChangeNotifier {
       final ingested = job.state == 'grouped' || job.state == 'ingested';
       if (ingested) job.ingestedAt ??= DateTime.now();
       await _append(job.toJson());
+      _trace(job.source, 'cos.${job.state}');
       if (ingested) {
         _finishIngestedNotice(job);
         await _removeSnapshot(job);

@@ -351,6 +351,14 @@ class WorkstationAccount {
   String _leaseKey(AssignedResource r) =>
       'upload.lease.${ProfileStore.uploadScope(origin!)}.${r.site}.${r.id}.${r.grant}';
 
+  Future<String?> readPrintReceipt(String scope) =>
+      _storage.read(key: 'print.resume.$scope');
+
+  Future<void> storePrintReceipt(String scope, String? value) =>
+      value == null
+          ? _storage.delete(key: 'print.resume.$scope')
+          : _storage.write(key: 'print.resume.$scope', value: value);
+
   Future<void> saveUploadProof(AssignedResource r, String proof) =>
       _storage.write(key: _leaseKey(r), value: proof);
 

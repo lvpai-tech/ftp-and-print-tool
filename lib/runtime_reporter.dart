@@ -42,17 +42,7 @@ RuntimeBody? runtimeBody(
         'pending': counts.pending,
         'failed': counts.failed,
         'lastIngestedAt': counts.latest?.toUtc().toIso8601String(),
-        'health': station.uploader.authorizationPaused
-            ? 'AUTH'
-            : watch?.problem != null ||
-                  station.folderUnavailable ||
-                  station.needsFolderConfirmation
-            ? 'DIRECTORY'
-            : station.uploader.fatalError != null ||
-                  station.message != null ||
-                  station.uploader.issues.isNotEmpty
-            ? 'ERROR'
-            : 'OK',
+        'health': station.runtimeHealth,
       },
     });
   }

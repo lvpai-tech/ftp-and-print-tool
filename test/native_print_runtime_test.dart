@@ -157,6 +157,7 @@ class TestPrintServer {
   Object? confirmedCounts;
   bool distinctPhotos = false;
   bool includeCover = false;
+  String? pauseJob;
   int photoCount = 2;
   bool useCosDownloads = false;
   int cosStatus = HttpStatus.ok;
@@ -174,6 +175,7 @@ class TestPrintServer {
   PrintJson job(String id, {bool preview = false}) => {
     'id': id,
     'attempt': attempts[id],
+    if (pauseJob == id) 'pauseAfterPrint': true,
     'status': status[id],
     'completedSheets': completed[id] ?? 0,
     'totalSheets': id == '1' ? photoCount + (includeCover ? 1 : 0) : 1,
@@ -324,7 +326,8 @@ class TestPrintServer {
       data = [job('1')];
     } else if (path == '/jobs/claim') {
       onClaim?.call();
-      await request.drain<void>();
+      final options = jsonDecode(await utf8.decoder.bind(request).join());
+      if (pauseJob != null) expect(options['supportsPauseAfterPrint'], isTrue);
       final id = status.keys.where((id) => status[id] == 'QUEUED').firstOrNull;
       if (id != null) {
         status[id] = 'CLAIMED';
@@ -1762,6 +1765,49 @@ void main() {
     ]);
     expect(device.submitted, hasLength(1));
     expect(backend.reported.single['id'], '2');
+  });
+
+  test('优先单张仅暂停执行队列，其他设备继续，商户确认后才重新接单', () async {
+    backend.pauseJob = '1';
+    backend.photoCount = 1;
+    await start();
+    final a = device.blocking['A'] = Completer<void>();
+    await runtime.call('autoPrint', [true, 'A']);
+    await waitFor(() => device.submitted.isNotEmpty);
+    await runtime.call('autoPrint', [true, 'B']);
+    a.complete();
+    await waitFor(() => backend.reported.length == 3 && state()['printBusy'] == false);
+    expect(device.submitted, ['A','B','B']);
+    expect(state()['autoPrinters'], ['B']);
+    await expectLater(runtime.call('autoPrint', [true, 'A']), throwsStateError);
+    await runtime.call('autoPrint', [false]);
+    final origin = Uri.parse(backend.base).origin;
+    PrintJson monitor() => runtime.monitorReport('1', origin)!['state'];
+    expect(monitor()['autoPrint'], isFalse);
+    final rows = monitor()['printers'] as List;
+    expect(rows.every((p) => p['participating'] == false), isTrue);
+    final id = rows.first['id'] as String;
+    final pause = rows.first['pauseId'] as String;
+    expect(await runtime.resumeQueue('2', id, pause, () => true), 'STALE');
+    expect(await runtime.resumeQueue('1', rows.last['id'], pause, () => true), 'STALE');
+    device.states['A'] = 'PaperOut';
+    expect(await runtime.resumeQueue('1', id, pause, () => true), 'PAPER_OUT');
+    expect(state()['autoPrint'], isFalse);
+    device.states['A'] = 'Idle';
+    var checks = 0;
+    expect(await runtime.resumeQueue('1', id, pause, () => ++checks == 1), 'STALE');
+    expect(state()['autoPrint'], isFalse);
+    backend.status['5'] = 'QUEUED';
+    backend.attempts['5'] = 1;
+    expect(await runtime.resumeQueue('1', id, pause, () => true), 'SUCCESS');
+    expect(await runtime.resumeQueue('1', id, pause, () => true), 'STALE');
+    await waitFor(() => backend.reported.length == 4 && state()['printBusy'] == false);
+    expect(state()['autoPrinters'], ['A']);
+    expect(backend.reported.last['status'], 'PRINTED', reason: backend.reported.last.toString());
+    expect(device.submitted, ['A','B','B','A']);
+    expect(monitor()['printers'].first['participating'], isTrue);
+    await runtime.call('autoPrint', [false]);
+    expect(monitor()['printers'].first['pauseId'], isNot(pause));
   });
 
   test('单机暂停保留下一张，另一台继续领单，恢复后只补剩余张数', () async {

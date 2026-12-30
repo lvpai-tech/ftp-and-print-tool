@@ -307,6 +307,13 @@ class PrintBridge extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<String> resumeQueue(String scenic, String id, String pauseId, bool Function() current) async {
+    final native = _native;
+    if (native == null || !canSend || stopping) return 'STALE';
+    return native.resumeQueue(scenic, id, pauseId,
+        () => current() && canSend && !stopping && native == _native);
+  }
+
   Future<dynamic> call(String method, [List<dynamic> args = const []]) async {
     final viewer = _viewer;
     if (viewer != null &&

@@ -8,6 +8,8 @@ import 'app_dialogs.dart';
 import 'design.dart';
 import 'workstation_form_dialog.dart';
 
+const _maxSeconds = 65535; // 与机位和照片的 SMALLINT UNSIGNED 字段一致。
+
 typedef _Limit = ({String day, int seconds, bool canWrite});
 
 _Limit _read(Map<String, dynamic> data) {
@@ -18,7 +20,7 @@ _Limit _read(Map<String, dynamic> data) {
       DateTime.tryParse(day) == null ||
       seconds is! int ||
       seconds < 1 ||
-      seconds > 180 ||
+      seconds > _maxSeconds ||
       canWrite is! bool) {
     throw StateError('机位间隔响应无效，请刷新');
   }
@@ -179,7 +181,7 @@ class _IntervalDialogState extends State<_IntervalDialog> {
     final seconds = RegExp(r'^[0-9]+$').hasMatch(_custom.text)
         ? int.tryParse(_custom.text)
         : null;
-    final valid = seconds != null && seconds >= 1 && seconds <= 180;
+    final valid = seconds != null && seconds >= 1 && seconds <= _maxSeconds;
     return PopScope(
       canPop: !_saving,
       child: WorkstationFormDialog(
@@ -222,13 +224,13 @@ class _IntervalDialogState extends State<_IntervalDialog> {
                 _error = null;
               }),
               decoration: InputDecoration(
-                hintText: '1–180',
+                hintText: '正整数',
                 suffixText: '秒',
                 border: const OutlineInputBorder(),
-                errorText: valid ? null : '请输入 1 至 180 的整数',
+                errorText: valid ? null : '请输入 1 至 $_maxSeconds 的整数',
               ),
             ),
-            if (valid) Text('可填 1–180 秒。超过 $seconds 秒，整批标记为可疑归集。'),
+            if (valid) Text('超过 $seconds 秒，整批标记为可疑归集。'),
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(

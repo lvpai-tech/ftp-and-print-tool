@@ -54,15 +54,35 @@ catch {
 
 if (-not $PSCmdlet.ShouldProcess($PSScriptRoot, "运行 $Flutter run -d windows --debug")) { return }
 
+$session = Join-Path $PSScriptRoot "../.local/pc-debug/$(Get-Date -Format yyyyMMdd-HHmmss-fff)-$PID"
+$session = (New-Item -ItemType Directory -Path $session -Force).FullName
+Write-Host "本次诊断目录：$session"
+$previousDir = $env:LVPAI_DEBUG_DIR
+$flutterExit = $null
+$watcher = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -WindowStyle Hidden -PassThru -ArgumentList @(
+    '-NoProfile', '-NonInteractive', '-File', "`"$PSScriptRoot/tool/watch-windows.ps1`"", "`"$session`"", $PID
+)
 Push-Location -LiteralPath $PSScriptRoot
 try {
+    $env:LVPAI_DEBUG_DIR = $session
     Write-Host 'Flutter 调试键：r 热重载，R 热重启，q 退出。'
     Write-Host '修改 Windows 标题栏图标或原生代码后，请按 q 退出，再运行 .\run-windows.ps1 重新编译。'
     & $Flutter run -d windows --debug
-    if ($LASTEXITCODE -ne 0) {
-        throw "Flutter 启动命令失败，退出码 $LASTEXITCODE。请查看上面的日志。"
+    $flutterExit = $LASTEXITCODE
+    if ($flutterExit -ne 0) {
+        throw "Flutter 启动命令失败，退出码 $flutterExit。请查看上面的日志。"
     }
 }
 finally {
+    $env:LVPAI_DEBUG_DIR = $previousDir
     Pop-Location
+    "$(Get-Date -Format o) flutter=$($flutterExit ?? 'interrupted')" | Set-Content (Join-Path $session 'flutter.log')
+    $result = Join-Path $session 'process.log'
+    if ($watcher.WaitForExit(2500)) {
+        if (Test-Path -LiteralPath $result) { Get-Content -LiteralPath $result }
+        if ($watcher.ExitCode -ne 0) { Write-Warning '未捕获工作台退出码，请检查诊断目录。' }
+    } else {
+        Write-Host "工作台退出后将记录到 $result"
+    }
+    $watcher.Dispose()
 }

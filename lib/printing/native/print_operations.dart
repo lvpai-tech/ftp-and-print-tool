@@ -795,7 +795,9 @@ extension _PrintOperations on NativePrintRuntime {
             'lastReadAt': raw != null ? now : before?['lastReadAt'],
             'elapsedMs': watch.elapsedMilliseconds,
             'reportedFlags': raw?['printerStatus'] ?? '',
-            if (raw != null) 'queued': NativePrintDevices.jobs(raw).length,
+            // 驱动可能在空闲队列中保留已完成的作业历史。
+            if (raw != null)
+              'queued': description['status'] == 'ready' ? 0 : NativePrintDevices.jobs(raw).length,
             if (raw?['windowsStatus'] is int) ...{
               'windowsStatus': raw?['windowsStatus'],
               'workOffline': raw?['workOffline'],

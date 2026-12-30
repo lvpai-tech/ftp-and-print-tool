@@ -111,7 +111,22 @@ class StationUpload extends ChangeNotifier {
   bool enabled;
   bool _closed = false;
   Future<void>? _work;
+  // 最近一次操作的反馈仅供界面展示，不能据此推断监听是否正常。
   String? message;
+  bool _lifecycleFailed = false;
+
+  bool get _runtimeFailed => _lifecycleFailed || uploader.fatalError != null;
+
+  String get runtimeHealth {
+    if (uploader.authorizationPaused) return 'AUTH';
+    if (androidWatch?.problem != null ||
+        folderUnavailable ||
+        needsFolderConfirmation) {
+      return 'DIRECTORY';
+    }
+    if (_runtimeFailed || uploader.issues.isNotEmpty) return 'ERROR';
+    return 'OK';
+  }
 
   bool get legacy => _legacyFolder != null;
   bool get hasFolder => folder.isNotEmpty;
@@ -179,7 +194,7 @@ class StationUpload extends ChangeNotifier {
     if (uploader.authorizationPaused) return '授权失效';
     if (needsFolderConfirmation) return folderConfirmationPrompt;
     if (folderUnavailable) return '收图目录不可用';
-    if (uploader.fatalError != null || message != null) return '需要处理';
+    if (_runtimeFailed) return '需要处理';
     if (uploader.sourcesNeedingOrder.isNotEmpty) return '待确认顺序';
     if (failures > 0 || uploader.issues.isNotEmpty) return '有异常';
     if (uploading) return '上传中';
@@ -462,7 +477,21 @@ class StationUpload extends ChangeNotifier {
     }),
   );
 
-  Future<void> _start() async {
+  // 切换目录也可能触发启停。只跟踪实际启停结果，选错目录、导入校验等操作
+  // 不应触发告警，也不应清除尚未恢复的故障。
+  Future<void> _runLifecycle(Future<void> Function() operation) async {
+    try {
+      await operation();
+      _lifecycleFailed = false;
+    } catch (_) {
+      _lifecycleFailed = true;
+      rethrow;
+    }
+  }
+
+  Future<void> _start() => _runLifecycle(_startListening);
+
+  Future<void> _startListening() async {
     if (uploader.running) return;
     if (uploader.fatalError != null) await _stop();
     if (!hasFolder) return;
@@ -580,7 +609,9 @@ class StationUpload extends ChangeNotifier {
     _folderAcquired = false;
   }
 
-  Future<void> _stop() async {
+  Future<void> _stop() => _runLifecycle(_stopListening);
+
+  Future<void> _stopListening() async {
     try {
       await androidWatch?.suspend();
       if (uploader.requiresStop) await uploader.stop();

@@ -1215,6 +1215,15 @@ extension _PrintExecution on NativePrintRuntime {
       _emit();
     }
 
+    // 送打前保留暂停标志，防止工作台重启后“全部开始”误收下一单。
+    if (job['pauseAfterPrint'] == true) {
+      try {
+        _merchantHold(printer).writeAsStringSync(id, flush: true);
+      } catch (_) {
+        _stopAutoPrinter(printer);
+        throw StateError('无法保存单张打印暂停状态，已停止接单，请检查打印存储');
+      }
+    }
     _pausedJobs.remove(id);
     _runs[id] = run;
     progress();
@@ -1435,6 +1444,12 @@ extension _PrintExecution on NativePrintRuntime {
       rethrow;
     } finally {
       if (directory != null) await _cleanTemp(directory);
+      // 在释放队列前暂停，避免已合并的唤醒或下一轮领取抢先接单。回写不明时同样保留现场核对。
+      if (job['pauseAfterPrint'] == true && _autoPrinters.contains(printer)) {
+        _stopAutoPrinter(printer);
+        _autoPaused = !_auto;
+        _log('单张工单 #$id 结束，打印机 $printer 已暂停接单，请在商户端恢复打印');
+      }
       _runs.remove(id);
       _printing.remove(printer);
       _emit();
@@ -1711,12 +1726,16 @@ extension _PrintExecution on NativePrintRuntime {
   };
 
   void _stopAutoPrinter(String printer) {
+    _pauseIds.remove(printer);
     _autoPrinters.remove(printer);
     _autoTimers.remove(printer)?.cancel();
     _pendingWake.remove(printer);
   }
 
-  void _setAuto(bool enabled, [String? printer]) {
+  File _merchantHold(String printer) => File(p.join(runtime.path,
+      'merchant-pause-${sha256.convert(utf8.encode(printer))}'));
+
+  void _setAuto(bool enabled, [String? printer, bool remote = false]) {
     final eligible = _eligibleAutoPrinters;
     if (printer != null && !eligible.contains(printer)) {
       throw StateError('该打印机未参与自动派单，请检查打印设置');
@@ -1734,6 +1753,14 @@ extension _PrintExecution on NativePrintRuntime {
     if (enabled) _assertStorage([]);
     final targets = printer == null ? eligible : {printer};
     if (enabled) {
+      if (remote && printer != null) {
+        final marker = _merchantHold(printer);
+        if (marker.existsSync()) marker.deleteSync();
+      } else {
+        targets.removeWhere((name) => _merchantHold(name).existsSync());
+        if (targets.isEmpty) throw StateError('单张打印完成，请到商户端设备管理恢复打印');
+      }
+      targets.forEach(_pauseIds.remove);
       _autoPrinters.addAll(targets);
     } else {
       targets.forEach(_stopAutoPrinter);
@@ -1817,7 +1844,7 @@ extension _PrintExecution on NativePrintRuntime {
             '/jobs/claim',
             post: true,
             token: token,
-            body: {'scenicIds': _profile!['scenicIds']},
+            body: {'scenicIds': _profile!['scenicIds'], 'supportsPauseAfterPrint': true},
           );
           if (response == null) {
             _printerErrors.remove(printer);

@@ -13,6 +13,13 @@ class _Account extends WorkstationAccount {
   _Account(super.origin);
   @override
   String get token => 'test';
+  String? receipt;
+  @override
+  Future<String?> readPrintReceipt(String scope) async => receipt;
+  @override
+  Future<void> storePrintReceipt(String scope, String? value) async {
+    receipt = value;
+  }
 }
 
 void main() {
@@ -245,12 +252,20 @@ void main() {
     final statuses = <LinkState>[];
     final sockets = <WebSocket>[];
     var notifications = 0, posts = 0, jobs = 0;
+    final ack = Completer<Map>();
+    final retried = Completer<Map>();
+    var executions = 0;
     final channel = WorkstationChannel(
       account,
       '5',
       () => notifications++,
       statuses.add,
       onJobs: () => jobs++,
+      onResume: (queue, pauseId, current) async {
+        executions++;
+        expect([queue,pauseId,current()], ['A','paused',true]);
+        return 'SUCCESS';
+      },
       jitter: (_) => 0,
       timeout: const Duration(milliseconds: 600),
     );
@@ -291,6 +306,21 @@ void main() {
       ws.listen((message) {
         if (ignore) return;
         final frame = jsonDecode(message as String) as Map;
+        if (frame['type'] == 'resumeTake') {
+          ws.add(jsonEncode({'id': frame['id'], 'data': {
+            'id':'test','receipt':'proof','queue':'A','pauseId':'paused','remainingMs':5000,
+          }}));
+          return;
+        }
+        if (frame['type'] == 'resumeAck') {
+          if (!ack.isCompleted) {
+            ack.complete(frame['body'] as Map);
+            return; // 故意丢弃确认包，下一次连接补传。
+          }
+          retried.complete(frame['body'] as Map);
+          ws.add(jsonEncode({'id': frame['id'], 'data': {'accepted': true}}));
+          return;
+        }
         if (frame['type'] == 'pulse') {
           expect(frame['body']['leases'], leases);
           versions.add(frame['body']['version'] as String?);
@@ -316,10 +346,13 @@ void main() {
     final unchanged = await channel.pulse(leases);
     expect(unchanged.items, isNull);
     expect(unchanged.renewed, {'317'});
-    await channel.report({'scenicId': '5'});
+    final report = {'scenicId': '5', 'print': {'token': 'printer'}};
+    await channel.report(report);
     expect(sockets, hasLength(1));
     sockets.single.add('{"type":"changed"}');
     sockets.single.add('{"type":"jobs"}');
+    sockets.single.add('{"type":"resumePending"}');
+    expect(await ack.future.timeout(const Duration(seconds: 2)), {'id':'test','receipt':'proof','result':'SUCCESS'});
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(notifications, 2);
     expect(jobs, 1);
@@ -334,6 +367,12 @@ void main() {
     }
     expect(sockets, hasLength(2));
     await channel.pulse(leases);
+    expect(account.receipt, isNotNull);
+    await channel.report(report);
+    expect(await retried.future.timeout(const Duration(seconds: 2)), await ack.future);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(account.receipt, isNull);
+    expect(executions, 1);
     expect(versions, [null, 'one', null, null]);
     expect(statuses, [
       LinkState.online,

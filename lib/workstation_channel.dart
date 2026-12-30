@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
+
 import 'workstation_account.dart';
 
 enum LinkState { online, polling, offline }
@@ -27,6 +29,7 @@ class WorkstationChannel {
     this.sync,
     this.status, {
     this.onJobs,
+    this.onResume,
     this.uploadsOnly = false,
     this.timeout = const Duration(seconds: 5),
     int Function(int)? jitter,
@@ -36,6 +39,11 @@ class WorkstationChannel {
   final String site;
   final void Function() sync;
   final void Function()? onJobs;
+  final Future<String> Function(String queue, String pauseId, bool Function() current)? onResume;
+  bool _takingResume = false;
+  String? _printerScope;
+  final _receipts = <String, String?>{};
+  Future<void>? _sendingReceipt;
   final void Function(LinkState state) status;
   final Duration timeout;
   final bool uploadsOnly;
@@ -106,6 +114,12 @@ class WorkstationChannel {
           if (_socket != ws) return;
           try {
             final frame = jsonDecode(event as String) as Map<String, dynamic>;
+            if (frame['type'] == 'resumePending') {
+              if (_ready && !uploadsOnly && onResume != null && !_takingResume) {
+                unawaited(_takeResume(ws));
+              }
+              return;
+            }
             if (frame['type'] == 'jobs') {
               if (_ready && !uploadsOnly) onJobs?.call();
               return;
@@ -139,6 +153,76 @@ class WorkstationChannel {
     }
   }
 
+  // 仅在原打印工作台通过上报鉴权后补传结果。回执丢失不重做恢复动作。
+  Future<void> _flushReceipt(WebSocket ws, String scope) async {
+    while (_sendingReceipt != null) {
+      await _sendingReceipt;
+    }
+    if (_socket != ws || _printerScope != scope || _closed) return;
+    final sending = _sendReceipt(ws, scope);
+    _sendingReceipt = sending;
+    try {
+      await sending;
+    } finally {
+      _sendingReceipt = null;
+    }
+  }
+
+  Future<void> _sendReceipt(WebSocket ws, String scope) async {
+    if (!_receipts.containsKey(scope)) {
+      _receipts[scope] = await account.readPrintReceipt(scope);
+    }
+    final pending = _receipts[scope];
+    if (pending == null || _socket != ws || _printerScope != scope) return;
+    final response = await _send(ws, 'resumeAck',
+        Map<String, Object>.from(jsonDecode(pending) as Map));
+    // 已经处理过的回执也会得到明确答复，连接中断或超时则保留。
+    if (response['accepted'] is bool && _receipts[scope] == pending) {
+      await account.storePrintReceipt(scope, null);
+      _receipts[scope] = null;
+    }
+  }
+
+  Future<void> _takeResume(WebSocket ws) async {
+    final scope = _printerScope;
+    if (scope == null) return;
+    _takingResume = true;
+    final timer = Stopwatch()..start();
+    final token = account.token;
+    try {
+      await _flushReceipt(ws, scope);
+      if (_receipts[scope] != null || _socket != ws || _printerScope != scope) return;
+      final command = await _send(ws, 'resumeTake', {});
+      final id = command['id'];
+      final proof = command['receipt'];
+      if (id is! String || proof is! String) return;
+      final ttl = command['remainingMs'] as int;
+      bool current() => !_closed && _ready && _socket == ws && token == account.token &&
+          _printerScope == scope && timer.elapsedMilliseconds < ttl;
+      var result = 'STALE';
+      if (current()) {
+        try {
+          result = await onResume!(command['queue'] as String,
+              command['pauseId'] as String, current);
+        } catch (_) {
+          result = 'FAILED';
+        }
+      }
+      final payload = jsonEncode({'id': id, 'receipt': proof, 'result': result});
+      _receipts[scope] = payload;
+      try {
+        await account.storePrintReceipt(scope, payload);
+      } catch (_) {
+        // 凭据存储故障时仍保留内存副本并尝试即时回传。
+      }
+      await _flushReceipt(ws, scope);
+    } catch (_) {
+      // 发送结果不明时不重放，服务端等待原回执或超时。
+    } finally {
+      _takingResume = false;
+    }
+  }
+
   void _lost({bool requestSync = true}) {
     if (_closed || _retry != null) return;
     final delay = workstationRetryDelay(_attempt++, _jitter);
@@ -159,6 +243,7 @@ class WorkstationChannel {
   void _drop(WebSocket ws, {bool requestSync = true}) {
     if (_socket != ws) return;
     _socket = null;
+    _printerScope = null;
     _version = null;
     _ready = false;
     for (final request in _pending.values) {
@@ -246,9 +331,21 @@ class WorkstationChannel {
     final ws = _socket;
     if (ws != null && _ready) {
       try {
+        final printer = (body['print'] as Map?)?['token'];
+        final scope = !uploadsOnly && onResume != null && printer is String &&
+                body['stopped'] != true && (body['host'] as Map?)?['mode'] != 'PAUSED'
+            ? sha256.convert(utf8.encode(jsonEncode([account.origin?.origin, site, printer]))).toString()
+            : null;
+        _printerScope = scope;
         final receipt = await _send(ws, 'report', body);
         if (receipt['accepted'] is! int || receipt['rejected'] != 0) {
+          _printerScope = null;
           throw const WorkstationAccountError('部分设备未通过监控授权');
+        }
+        if (scope != null && !_takingResume) {
+          unawaited(_flushReceipt(ws, scope).catchError((_) {
+            // 下次成功上报后再传，不能让回执故障阻断设备监控。
+          }));
         }
         return;
       } on WorkstationAccountError {

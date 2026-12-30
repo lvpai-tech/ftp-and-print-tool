@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <memory>
 
+#include "debug_diagnostics.h"
 #include "flutter_window.h"
 #include "utils.h"
 
@@ -74,6 +75,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                            : ActivateExistingWindow(window);
     return found ? EXIT_SUCCESS : EXIT_FAILURE;
   }
+#ifdef _DEBUG
+  debug_diagnostics::Start();
+#endif
   // Take the mutex before starting Flutter, the tray or the print service.
   const std::unique_ptr<void, CloseHandleOnExit> mutex(
       ::CreateMutexW(nullptr, FALSE, kWorkstationMutex));

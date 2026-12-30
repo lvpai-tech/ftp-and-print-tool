@@ -10,12 +10,23 @@ import 'package:lvpai_ftp_client/auto_upload/journal.dart';
 import 'package:lvpai_ftp_client/auto_upload/station_upload.dart';
 import 'package:lvpai_ftp_client/auto_upload/upload_folders.dart';
 import 'package:lvpai_ftp_client/auto_upload/upload_slots.dart';
+import 'package:lvpai_ftp_client/printing/print_bridge.dart';
 import 'package:lvpai_ftp_client/profile_store.dart';
+import 'package:lvpai_ftp_client/runtime_reporter.dart';
 import 'package:lvpai_ftp_client/ui/auto_upload_panel.dart';
+import 'package:lvpai_ftp_client/workstation_account.dart';
+import 'package:lvpai_ftp_client/workstation_session.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import 'support/mock_workstation_credentials.dart';
+
+class _Account extends WorkstationAccount {
+  _Account(super.origin);
+
+  @override
+  String get token => 'test';
+}
 
 class _VolumeAccess extends FolderAccess {
   _VolumeAccess() : super(apple: false);
@@ -168,6 +179,54 @@ void main() {
     expect(blocked.message, contains('拍摄点 ${selected.profile.stationId}'));
   });
 
+  test('重复导入、格式错误、同名文件和选错目录只提示操作人', () async {
+    final photos = await Directory(p.join(root.path, 'camera')).create();
+    final existing = await File(p.join(photos.path, 'old.jpg')).create();
+    final other = await Directory(p.join(root.path, 'other')).create();
+    final source = await File(p.join(root.path, 'new.jpg')).create();
+    final duplicate = await File(p.join(other.path, 'new.jpg')).create();
+    final profile = CosUploadProfile(gateway, '11', 'a' * 64, scenicId: '5');
+    final session = WorkstationSession(
+      PrintBridge(),
+      account: _Account(Uri.parse(gateway)),
+    )..scenic = (id: '5', name: '入口', code: 'A');
+    addTearDown(session.dispose);
+    await store.saveCos(profile);
+    final selected = await station(profile);
+    await selected.changeFolder((path: photos.path, bookmark: null));
+    await selected.setEnabled(true, scanExisting: false);
+
+    Map<String, Object?> report() {
+      final body = runtimeBody(session, [selected])!;
+      return (body['stations'] as List<RuntimeBody>).single['state']
+          as Map<String, Object?>;
+    }
+
+    void checkNotice(String text) {
+      expect(selected.message, contains(text));
+      expect(selected.status, '监听中');
+      expect(report()['health'], 'OK');
+      expect(report()['listening'], isTrue);
+      expect(report()['failed'], 0);
+    }
+
+    await selected.importPhotos([existing]);
+    checkNotice('已经在当前拍摄点');
+    await selected.importPhotos([File(p.join(root.path, 'file.txt'))]);
+    checkNotice('不支持');
+    await selected.importPhotos([source, duplicate]);
+    checkNotice('同名文件');
+    await selected.changeFolder((path: 'relative', bookmark: null));
+    checkNotice('有效的收图文件夹');
+    expect(selected.folder, photos.path);
+
+    selected.uploader.issues[existing.path] = '读取失败';
+    expect(report()['health'], 'ERROR');
+    expect(selected.status, '有异常');
+    selected.uploader.issues.clear();
+    expect(report()['health'], 'OK');
+  });
+
   test('收图目录离线时报告不可用，目录恢复后继续同一队列', () async {
     final photos = await Directory(p.join(root.path, 'camera')).create();
     await store.saveCos(first);
@@ -178,10 +237,12 @@ void main() {
     final moved = await photos.rename(p.join(root.path, 'offline'));
     await selected.uploader.scanNow();
     expect(selected.status, '收图目录不可用');
+    expect(selected.runtimeHealth, 'DIRECTORY');
     expect(selected.canImport, isFalse);
     await moved.rename(photos.path);
     await selected.uploader.scanNow();
     expect(selected.status, '监听中');
+    expect(selected.runtimeHealth, 'OK');
     expect(selected.canImport, isTrue);
   });
 
@@ -502,9 +563,17 @@ void main() {
       await value.changeFolder((path: b.path, bookmark: null));
       expect(value.folder, a.path);
       expect(value.message, contains('占用'));
+      await value.setEnabled(true);
+      final fault = value.runtimeHealth;
+      expect(fault, anyOf('ERROR', 'DIRECTORY'));
+      await value.importPhotos([]);
+      expect(value.runtimeHealth, fault);
     } finally {
       await journal.close();
     }
+    await value.setEnabled(true);
+    expect(value.runtimeHealth, 'OK');
+    await value.setEnabled(false);
     for (final text in ['{"type":', 'broken\n']) {
       await file.writeAsString(text, mode: FileMode.append);
       final before = await file.readAsBytes();
