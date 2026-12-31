@@ -1081,7 +1081,10 @@ class FolderUploader extends ChangeNotifier {
         _seen.remove(file.path);
         _ignored.remove(file.path);
         _noticeBaseline.remove(file.path);
-        _noticeChecked.remove(file.path);
+        // 旧日志没有已上报的请求号，迟到的文件事件不能抹掉同一签名的检查结果。
+        if (_legacyNoticeSignatures[file.path] != _signature(stat)) {
+          _noticeChecked.remove(file.path);
+        }
         _observations.remove(file.path);
         _duplicateSources.remove(file.path);
       }

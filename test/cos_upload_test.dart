@@ -586,6 +586,9 @@ void main() {
       fixture.notices[oldRequest] = 'ABCD12345678';
 
       await uploader.start(fixture.inbox, null, cosProfile: fixture.profile);
+      // 模拟监听启动后才收到原文件的到达事件，文件内容和修改时间均不变。
+      final same = await ending.rename(p.join(fixture.scratch.path, 'same.png'));
+      await same.rename(ending.path);
       await _until(
         () => fixture.uploaded.contains(oldRequest),
         '续用旧结束照请求',
