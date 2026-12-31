@@ -2081,6 +2081,8 @@ void main() {
     await expectLater(printers.probe({}, '实体打印机'), throwsStateError);
     final offline = File(p.join(directory.path, a, 'offline.txt'));
     await offline.create(recursive: true);
+    expect(await printers.photoQueueReady({}, a), isFalse);
+    expect(await printers.photoQueueReady({}, b), isTrue);
     final settings = jsonDecode(await config.readAsString()) as PrintJson;
     settings['printer'] = a;
     settings['printerWatchMaxMs'] = 3000;
@@ -2213,9 +2215,10 @@ void main() {
     backend.attempts['5'] = 1;
     backend.status['5'] = 'QUEUED';
     runtime.jobsChanged();
-    await waitFor(() => state()['singleOnlyPrinter'] == null);
-    await runtime.call('autoPrint', [true, 'B']);
+    // A 缺纸会自动唤醒 B，两个状态之间不一定能观察到空窗。
     await waitFor(() => backend.reported.length == 4 && state()['printBusy'] == false);
+    expect(state()['singleOnlyPrinter'], 'B');
+    expect(state()['autoPrinters'], isEmpty);
     expect(backend.reported.last['id'], '5');
     expect(device.submitted.last, 'B');
     expect(backend.status['1'], 'QUEUED');

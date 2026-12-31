@@ -1302,7 +1302,14 @@ void main() {
       await second.delete();
       await uploader.start(fixture.inbox, null, cosProfile: fixture.profile);
 
-      await _until(() => fixture.uploaded.length == 1, '跳过缺失原片并上传剩余照片');
+      // 收到 PUT 时客户端还没收到响应，文件事件也可能触发同一原片的补扫。
+      await _until(
+        () =>
+            uploader.jobs.singleOrNull?.state == 'accepted' &&
+            uploader.waitingSources.isEmpty,
+        '跳过缺失原片并上传剩余照片',
+      );
+      expect(fixture.uploaded, hasLength(1));
       expect(uploader.waitingSources, isEmpty);
       expect(uploader.jobs.single.source, next.path);
       expect(await next.exists(), isTrue);

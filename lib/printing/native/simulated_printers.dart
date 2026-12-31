@@ -80,6 +80,12 @@ class SimulatedPrinters extends NativePrintDevices {
     };
   }
 
+  // 模拟队列只读取本地状态，不查询 macOS 的实体打印机纸型。
+  @override
+  Future<bool> photoQueueReady(PrintJson config, String printer) async =>
+      NativePrintDevices.describe(await probe(config, printer))['status'] ==
+      'ready';
+
   @override
   Future<int> submit(
     PrintJson config,
