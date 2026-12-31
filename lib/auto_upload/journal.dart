@@ -81,7 +81,11 @@ class QueueJournal {
       }
       if (!readOnly) {
         _writer = await file.open(mode: FileMode.append);
-        if (validLength != length) await _writer!.truncate(validLength);
+        if (validLength != length) {
+          await _writer!.truncate(validLength);
+          // macOS 截断文件后仍保留旧的写入位置，续写前需移回完整行末尾。
+          await _writer!.setPosition(validLength);
+        }
       }
       return hasRecords;
     } catch (_) {

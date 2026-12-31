@@ -522,14 +522,6 @@ class TestPrintServer {
   }
 }
 
-Future<void> waitFor(bool Function() condition) async {
-  final deadline = Stopwatch()..start();
-  while (!condition()) {
-    if (deadline.elapsed > const Duration(seconds: 8)) fail('打印运行状态未在时限内更新');
-    await Future<void>.delayed(const Duration(milliseconds: 10));
-  }
-}
-
 void main() {
   test('模拟打印仅为本机调试网关开放 HTTP', () {
     if (simulatePrinters) {
@@ -560,6 +552,21 @@ void main() {
     {'token': 'staff-token', 'scenicId': '1'},
   );
   PrintJson state() => snapshot['state'] as PrintJson;
+  Future<void> waitFor(bool Function() condition) async {
+    final deadline = Stopwatch()..start();
+    while (!condition()) {
+      if (deadline.elapsed > const Duration(seconds: 8)) {
+        final current = state();
+        fail(
+          '打印运行状态未在时限内更新，工单 ${backend.status}，'
+          '占用 ${current['occupiedPrinters']}，自动打印 ${current['autoPrinters']}，'
+          '单张 ${current['singleOnlyPrinter']}，异常 ${current['printerErrors']}',
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+
   Future<void> clearRuntime() async {
     for (final blocker in device.blocking.values.where(
       (blocker) => !blocker.isCompleted,
