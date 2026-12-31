@@ -35,7 +35,8 @@ Uint8List epsonStatusRequest(List<int> id) => _message(id, 0xa0, [
 // Only accept the exact short-form BER layout returned by this model.
 // Rebuild the expected response with the observed status and 1–2 flag
 // bytes so every tag, length, OID, request ID and device address is checked.
-String epsonStatusResult(Uint8List packet, List<int> id, List<int> mac) {
+String epsonStatusResult(Uint8List packet, List<int> id, List<int> mac,
+    {void Function(String)? diagnostic}) {
   for (final count in [1, 2]) {
     if (packet.length < count) continue;
     final flags = packet.sublist(packet.length - count);
@@ -52,17 +53,24 @@ String epsonStatusResult(Uint8List packet, List<int> id, List<int> mac) {
         expected.asMap().entries.any((e) => packet[e.key] != e.value)) {
       continue;
     }
+    diagnostic?.call('status_${status}_flags_${flags.join('_')}');
     if (flags.first & 0x40 != 0 || (count == 2 && flags.last & 4 != 0)) {
       return 'PAPER_OUT';
     }
     if (flags.first & 4 != 0) return 'PAPER_JAM';
     if (flags.first & 2 != 0) return 'OFFLINE';
-    if (status == 3 && flags.every((byte) => byte == 0)) return 'READY';
+    if (flags.every((byte) => byte == 0)) {
+      if (status == 3) return 'READY';
+      if (status == 4) return 'PRINTING';
+    }
+    return 'NOT_READY';
   }
+  diagnostic?.call('invalid_reply');
   return 'NOT_READY';
 }
 
-Future<String> readEpsonStatus(String ip, String mac) async {
+Future<String> readEpsonStatus(String ip, String mac,
+    {void Function(String)? diagnostic}) async {
   final address = InternetAddress.tryParse(ip);
   if (address == null ||
       address.type != InternetAddressType.IPv4 ||
@@ -71,6 +79,7 @@ Future<String> readEpsonStatus(String ip, String mac) async {
       address.rawAddress.first == 0 ||
       address.rawAddress.first >= 240 ||
       !RegExp(r'^[0-9A-Fa-f]{12}$').hasMatch(mac)) {
+    diagnostic?.call('invalid_target');
     return 'NOT_READY';
   }
   final identity = [
@@ -88,6 +97,7 @@ Future<String> readEpsonStatus(String ip, String mac) async {
     socket.writeEventsEnabled = false;
     final request = epsonStatusRequest(id);
     if (socket.send(request, address, 161) != request.length) {
+      diagnostic?.call('send_failed');
       return 'NOT_READY';
     }
     await for (final event in socket) {
@@ -96,8 +106,9 @@ Future<String> readEpsonStatus(String ip, String mac) async {
       if (packet == null || packet.port != 161 || packet.address != address) {
         continue;
       }
-      return epsonStatusResult(packet.data, id, identity);
+      return epsonStatusResult(packet.data, id, identity, diagnostic: diagnostic);
     }
+    diagnostic?.call('no_reply');
     return 'NOT_READY';
   } finally {
     timer.cancel();

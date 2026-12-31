@@ -13,28 +13,19 @@ import 'package:path/path.dart' as p;
 import 'support/card_photo.dart' as samples;
 
 void main() {
-  test('A08 相邻选区漏掉前缀开头时保留实际读到的完整印刷号', () {
-    const readings = ['HJZX-444', 'HJZX-444337', 'JZX-444337', 'HJZX-444337'];
+  test('自动收图仅核对六位数字，保留前导零，不依赖前缀和横杠', () {
     final resolve = CardTailRecognizer.resolvePrintedMark;
-    expect(resolve(readings), 'HJZX-444337');
-    expect(resolve(['zx-012345', 'JZX-012345', 'HJZX-012345']), 'HJZX-012345');
-    expect(resolve(['HJZX-012345', 'ZX-012345']), 'HJZX-012345');
-    expect(resolve(['HX-000006', 'JZ-000006', 'HJZX-000006']), 'HJZX-000006');
-    expect(resolve(['JZX-000006', 'JZX-000006']), 'JZX-000006');
-    expect(resolve(['HJZX-444337', 'HJZ-444337']), 'HJZX-444337');
-    expect(resolve(['TEST-012345', 'TEST-012345']), 'TEST-012345');
-  });
-
-  test('不同尾号或不兼容的前缀仍冲突，不以多数票覆盖，单次读数不能归批', () {
-    final resolve = CardTailRecognizer.resolvePrintedMark;
-    const conflict = CardTailRecognizer.ambiguousPrintedMark;
-    const mark = 'HJZX-444337';
-    expect(resolve([mark, mark, 'JZX-444338']), conflict);
-    expect(resolve(['JZX-444337', mark, 'BJZX-444337']), conflict);
-    expect(resolve([mark, 'HZJ-444337']), conflict);
-    expect(resolve([mark, 'HH-444337']), conflict);
-    expect(resolve(['HX-000006', 'JZ-000006']), conflict);
-    expect(resolve([null, '444337', 'HJ2X-444337', mark]), isNull);
+    expect(resolve(['000006', '000006']), '000006');
+    expect(resolve(['JZX-000006', 'OTHER000006', '000006']), '000006');
+    expect(resolve(['-000006', 'Z-000006']), '000006');
+    expect(
+      resolve(['000006', '000006', '000060']),
+      CardTailRecognizer.ambiguousPrintedMark,
+    );
+    expect(
+      resolve([null, '000006', '1234567', '123-456', 'HJ2X-000006']),
+      isNull,
+    );
   });
 
   test('任一图案达标就标为卡照，分数须乘以物体置信度', () {
@@ -150,10 +141,10 @@ void main() {
       },
     );
     expect(await scan([], [a, a], card: false), isNull);
-    expect(await scan([a, a], [b, b]), a);
+    expect(await scan([a, a], [b, b]), '444337');
     expect(await scan([a, b], [a, a]), CardTailRecognizer.ambiguousPrintedMark);
     expect(retries, 0);
-    expect(await scan([], [a, 'JZX-444337']), a);
+    expect(await scan([], [a, 'JZX-444337']), '444337');
     expect(retries, 1);
     expect(await scan([a], [a]), isNull);
     expect(await scan([b], [a, a]), CardTailRecognizer.ambiguousPrintedMark);

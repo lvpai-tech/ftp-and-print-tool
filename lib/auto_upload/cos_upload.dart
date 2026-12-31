@@ -3,10 +3,14 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-const workstationUploadApiBase = String.fromEnvironment(
-  'LVPAI_WORKSTATION_API_BASE',
-  defaultValue: 'https://hilvpai.com',
-);
+const simulatePrinters = bool.fromEnvironment('LVPAI_SIMULATE_PRINTERS');
+const localPrintGateway = 'http://127.0.0.1:30400';
+const workstationUploadApiBase = simulatePrinters
+    ? localPrintGateway
+    : String.fromEnvironment(
+        'LVPAI_WORKSTATION_API_BASE',
+        defaultValue: 'https://hilvpai.com',
+      );
 
 /// The HTTPS endpoint and credential for one workstation camera station.
 class CosUploadProfile {
@@ -36,7 +40,11 @@ class CosUploadProfile {
   static Uri? tryParseApiBase(String value) {
     final api = Uri.tryParse(value.trim());
     if (api == null ||
-        api.scheme != 'https' ||
+        (api.scheme != 'https' &&
+            !(simulatePrinters &&
+                !const bool.fromEnvironment('dart.vm.product') &&
+                !const bool.fromEnvironment('dart.vm.profile') &&
+                value == localPrintGateway)) ||
         api.host.isEmpty ||
         api.userInfo.isNotEmpty ||
         !{'', '/'}.contains(api.path) ||
@@ -103,7 +111,7 @@ class CosUpload {
     final mark =
         detectedCardPhoto &&
             printedCardMark != null &&
-            RegExp(r'^[A-Z]{1,10}-[0-9]{6}$').hasMatch(printedCardMark)
+            RegExp(r'^(?:[A-Z]{1,10}-)?[0-9]{6}$').hasMatch(printedCardMark)
         ? printedCardMark
         : null;
     final prepared = await _prepare(

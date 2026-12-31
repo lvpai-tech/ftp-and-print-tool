@@ -10,6 +10,7 @@
 
 namespace debug_diagnostics {
 inline std::wstring dump_path;
+inline std::wstring directory;
 inline LPTOP_LEVEL_EXCEPTION_FILTER previous_filter = nullptr;
 
 inline LONG WINAPI WriteDump(EXCEPTION_POINTERS* exception) {
@@ -26,10 +27,11 @@ inline LONG WINAPI WriteDump(EXCEPTION_POINTERS* exception) {
 }
 
 inline void Start() {
-  wchar_t directory[MAX_PATH];
-  const DWORD size = GetEnvironmentVariableW(L"LVPAI_DEBUG_DIR", directory, MAX_PATH);
+  wchar_t path[MAX_PATH];
+  const DWORD size = GetEnvironmentVariableW(L"LVPAI_DEBUG_DIR", path, MAX_PATH);
   if (!size || size >= MAX_PATH) return;
-  const std::wstring base = std::wstring(directory) + L"\\";
+  directory = std::wstring(path) + L"\\";
+  const auto& base = directory;
   dump_path = base + L"crash.dmp";
   previous_filter = SetUnhandledExceptionFilter(WriteDump);
   // Let the launcher acquire a process handle before Flutter initialization.

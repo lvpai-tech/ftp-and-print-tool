@@ -174,7 +174,11 @@ String? decodeCardTail(
   return pattern.firstMatch(candidate)?.group(1);
 }
 
-String? _decodeLine(List<num> scores, List<String> labels) {
+String? _decodeLine(
+  List<num> scores,
+  List<String> labels, {
+  bool digitsOnly = false,
+}) {
   final classes = labels.length;
   if (classes < 2 || scores.isEmpty || scores.length % classes != 0) {
     throw StateError('尾号模型输出尺寸不匹配');
@@ -188,7 +192,15 @@ String? _decodeLine(List<num> scores, List<String> labels) {
     }
     if (best != 0 && best != previous) {
       final confidence = scores[offset + best];
-      if (!confidence.isFinite || confidence < 0.8) return null;
+      if (!confidence.isFinite) return null;
+      // 自动收图忽略第一位数字前的非数字，不拼接断开的数字段。
+      if (digitsOnly &&
+          text.isEmpty &&
+          !labels[best].contains(RegExp('[0-9]'))) {
+        previous = best;
+        continue;
+      }
+      if (confidence < 0.8) return null;
       text.write(labels[best]);
     }
     previous = best;
@@ -203,7 +215,7 @@ class CardTailRecognizer {
   OrtSession? _session;
   List<String>? _labels;
   Completer<void>? _scanInProgress;
-  static final _printedMark = RegExp(r'^[A-Z]{1,10}-[0-9]{6}$');
+  static final _printedMark = RegExp(r'^[^0-9]*([0-9]{6})$');
   static const ambiguousPrintedMark = 'AMBIGUOUS';
 
   Future<String?> recognize(
@@ -234,29 +246,19 @@ class CardTailRecognizer {
     }
   }
 
-  /// 相邻选区可能漏掉前缀中的字母。只保留实际读到的最长印刷号，
-  /// 由服务端核验制卡前缀和景区内尾号唯一性。
+  /// 至少两个选区读到相同的六位数字，任何有效读数冲突都阻止自动归集。
   static String? resolvePrintedMark(Iterable<String?> readings) {
-    final marks = <String>[];
+    String? tail;
+    var count = 0;
     for (final reading in readings) {
-      final mark = reading?.toUpperCase();
-      if (mark == null || !_printedMark.hasMatch(mark)) continue;
-      marks.add(mark);
+      if (reading == null) continue;
+      final digits = _printedMark.firstMatch(reading)?.group(1);
+      if (digits == null) continue;
+      if (tail != null && tail != digits) return ambiguousPrintedMark;
+      tail = digits;
+      count++;
     }
-    if (marks.length < 2) return null;
-    final longest = marks.reduce((a, b) => a.length >= b.length ? a : b);
-    final prefix = longest.split('-').first;
-    final suffix = longest.substring(prefix.length);
-    for (final mark in marks) {
-      if (!mark.endsWith(suffix)) return ambiguousPrintedMark;
-      var next = 0;
-      for (final letter in mark.split('-').first.split('')) {
-        final index = prefix.indexOf(letter, next);
-        if (index < 0) return ambiguousPrintedMark;
-        next = index + 1;
-      }
-    }
-    return longest;
+    return count >= 2 ? tail : null;
   }
 
   static Future<String?> resolveWithRetry(
@@ -288,11 +290,11 @@ class CardTailRecognizer {
     final finished = _scanInProgress = Completer<void>();
     try {
       return await resolveWithRetry(
-        [for (final input in inputs) await _readLine(input)],
+        [for (final input in inputs) await _readLine(input, digitsOnly: true)],
         cardPhoto: cardPhoto,
         retry: () async => [
           for (final input in await compute(_retryInputs, bytes))
-            await _readLine(input),
+            await _readLine(input, digitsOnly: true),
         ],
       );
     } finally {
@@ -301,7 +303,10 @@ class CardTailRecognizer {
     }
   }
 
-  Future<String?> _readLine((Float32List, int) line) async {
+  Future<String?> _readLine(
+    (Float32List, int) line, {
+    bool digitsOnly = false,
+  }) async {
     final labels = _labels ??= List<String>.from(
       jsonDecode(await rootBundle.loadString(_dictionary)) as List,
     );
@@ -323,6 +328,7 @@ class CardTailRecognizer {
         return _decodeLine(
           (await output.asFlattenedList()).cast<num>(),
           labels,
+          digitsOnly: digitsOnly,
         );
       } finally {
         for (final output in outputs.values) {

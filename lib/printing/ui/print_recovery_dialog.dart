@@ -74,7 +74,7 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
       final awaitingResult = details?['resultPending'] == true;
       final active = widget.active;
       final revision = details?['progressRevision'] as String?;
-      final uncertain = sheets.any((s) => s['state'] == 'UNCERTAIN');
+      final uncertain = details?['markPending'] == true || sheets.any((s) => s['state'] == 'UNCERTAIN');
       final showSelection = sheets.isNotEmpty && !awaitingResult;
       final original = details?['originalPrinter'];
       final occupied =
@@ -125,8 +125,8 @@ class _PrintRecoveryDialogState extends State<PrintRecoveryDialog> {
               else ...[
                 Text(
                   active != null
-                      ? '打印中，暂停后可矫正。已送入打印机的照片可能继续出纸。'
-                      : '对照纸面和系统队列，勾选已打印的照片。未勾选的照片将在点击播放后打印。',
+                      ? '暂停本单会同时暂停这台打印机自动接单。已送印的照片可能继续出纸。'
+                      : '对照纸面和系统队列，勾选已打印的照片。保存后点「继续打印」，只打印未勾选的照片。',
                 ),
                 const SizedBox(height: 8),
                 Text(

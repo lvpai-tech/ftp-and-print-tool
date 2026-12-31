@@ -66,10 +66,29 @@ class NativePrintRuntime {
       _manual = false;
   bool _visible = false, _listing = false, _hasListResult = false;
   int _queryVersion = 0, _dispatchVersion = 0;
-  Timer? _listTimer, _monitorTimer;
+  Timer? _listTimer, _monitorTimer, _singleTimer;
   bool _jobPush = false;
+  bool _singleFailed = false;
+
+  // 普通派单已在运行时，由原调度器优先领单张。没有执行机时才补查。
+  bool get _needsSingleCheck =>
+      !_auto && _singlePrinter == null && !_singleFailed &&
+      !readOnly && _configured && !_locked && !_closed && !_draining &&
+      _config['legacyExternalCommands'] != true &&
+      _config['printerStatusAvailable'] == true;
+
+  void _checkSingles() {
+    if (!_needsSingleCheck) return;
+    for (final printer in _eligibleAutoPrinters) {
+      _wakePrinter(printer);
+    }
+  }
   final _autoTimers = <String, Timer>{};
   final _autoWorkers = <String>{};
+  // 本工作台连续单张的执行机。退出自动接普通单后仍可只领单张。
+  String? _singlePrinter;
+  bool _canDispatch(String name) =>
+      _autoPrinters.contains(name) || _singlePrinter == name;
   final _pendingWake = <String>{};
   // 所有唤醒来源共用同一条领单队列，打印和结果回写不占用它。
   Future<void> _claimGate = Future<void>.value();
@@ -78,16 +97,17 @@ class NativePrintRuntime {
   void setJobPush(bool enabled) {
     if (_jobPush == enabled) return;
     _jobPush = enabled;
-    if (_auto) jobsChanged();
+    if (_auto || _singlePrinter != null) jobsChanged();
   }
 
   void jobsChanged() {
     if (_closed || _locked || _draining || !_configured || readOnly) return;
-    if (!_auto) {
+    if (!_auto && _singlePrinter == null) {
       if (_visible && !_listing) _refreshLater();
+      _checkSingles();
       return;
     }
-    for (final printer in _autoPrinters.toList()) {
+    for (final printer in {?_singlePrinter, ..._autoPrinters}) {
       _wakePrinter(printer);
     }
   }
@@ -95,6 +115,7 @@ class NativePrintRuntime {
   Future<void>? _reconciling;
   final _reads = <Future<dynamic>>{};
   final _reservedPrinters = <String>{};
+  bool _pickupBusy = false;
   final _autoRecovering = <String>{};
   final _autoPrinters = <String>{};
   // 每次重新暂停、切换档案或改配置都换一批标识，旧页面不能恢复新的暂停。
@@ -161,8 +182,7 @@ class NativePrintRuntime {
     'queryJobs',
     'refreshJobs',
     'downloadJobZip',
-    'printPickupCardPdf',
-    'registerPickupCardPaper',
+    ...pickupCommands,
     'correctPhotoBatch',
     'savePhotoBatchSplit',
     'movePhotoBatchPhoto',
@@ -180,6 +200,7 @@ class NativePrintRuntime {
     'previewJobImage',
   };
   static const queryCommands = {'queryJobs', 'refreshJobs'};
+  static const pickupCommands = {'printPickupCardPdf', 'registerPickupCardPaper'};
 
   bool get _configured => _profile != null;
 
@@ -336,7 +357,7 @@ class NativePrintRuntime {
   }
 
   Future<void> close() async {
-    if (!readOnly && (_busy || _mutating)) {
+    if (!readOnly && (_busy || _mutating || _pickupBusy)) {
       throw StateError('打印处理中，请等待完成后退出');
     }
     _closed = true;
@@ -356,12 +377,14 @@ class NativePrintRuntime {
     _pendingWake.clear();
     _clearTrialImage();
     _autoPrinters.clear();
+    _singlePrinter = null;
     _pauseIds.clear();
     _autoPaused = false;
     _pausedJobs.clear();
     _visible = false;
     _dispatchVersion++;
     _queryVersion++;
+    _singleTimer?.cancel();
     _listTimer?.cancel();
     _monitorTimer?.cancel();
     _cancelQuickChecks();
@@ -401,6 +424,8 @@ class NativePrintRuntime {
         'autoPrint': _auto,
         'autoPrintPaused': _autoPaused,
         'autoPrinters': _autoPrinters.toList(),
+        if (_singlePrinter != null && !_autoPrinters.contains(_singlePrinter))
+          'singleOnlyPrinter': _singlePrinter,
         'printerJobs': {..._printing},
         'listBusy': _listing,
         'quietListing': _listing && _hasListResult,
@@ -476,10 +501,10 @@ class NativePrintRuntime {
     }
     // EpsonNet can report an empty, ready Windows queue while the printer
     // is still waiting for the operator to acknowledge a paper-out fault.
-    if (reading['portType'] == 'EpsonNet' &&
-        reading['driver']?.toString().toUpperCase() == 'EPSON L8050 SERIES') {
+    if (_isL8050(reading)) {
       final result = await devices.epsonResumeStatus(name);
       if (!valid()) return 'STALE';
+      if (result == 'PRINTING') return 'NOT_READY';
       if (result != 'READY') return result;
     }
     _setAuto(true, name, true);
@@ -509,8 +534,9 @@ class NativePrintRuntime {
     }
     final recovery =
         const {'recoverPrintJob', 'savePrintProgress', 'resumePrintJob'}.contains(method) && !_manual && _reconciling == null;
-    final exclusive = mutation && !browsing;
-    if (exclusive && (_mutating || (_busy && !recovery))) {
+    final pickup = pickupCommands.contains(method);
+    final exclusive = mutation && !browsing && !pickup;
+    if (exclusive && (_mutating || _pickupBusy || (_busy && !recovery))) {
       throw StateError('任务处理中，请等待完成');
     }
     if (_locked &&
@@ -524,6 +550,17 @@ class NativePrintRuntime {
         }.contains(method)) {
       throw StateError('工作台人员会话已锁定');
     }
+    // 取片卡只占用目标队列，不用 _mutating 暂停其他设备自动领单。
+    final printer = pickup ? args.first as String : null;
+    if (printer != null) {
+      if (_mutating || _manual || _pickupBusy) throw StateError('任务处理中，请等待完成');
+      if (_printing.containsKey(printer) ||
+          _autoWorkers.contains(printer) ||
+          !_reservedPrinters.add(printer)) {
+        throw StateError('打印机「$printer」正在使用，请稍后重试或选择其他打印机');
+      }
+      _pickupBusy = true;
+    }
     if (exclusive) _mutating = true;
     final future = _call(method, args);
     _reads.add(future);
@@ -531,6 +568,11 @@ class NativePrintRuntime {
       return await future;
     } finally {
       _reads.remove(future);
+      if (printer != null) {
+        _reservedPrinters.remove(printer);
+        _pickupBusy = false;
+        _emit();
+      }
       if (exclusive) _mutating = false;
     }
   }
@@ -819,9 +861,13 @@ class NativePrintRuntime {
     _config = config;
     // 空闲时仍可保存打印设置，停用或删除的队列不能被旧计时器重新唤醒。
     _autoPrinters.difference(_eligibleAutoPrinters).forEach(_stopAutoPrinter);
+    if (_singlePrinter case final name? when switched || !_eligibleAutoPrinters.contains(name)) {
+      _stopAutoPrinter(name);
+    }
     _store = next == null ? null : store;
     _listing = false;
     if (switched) {
+      _singleFailed = false;
       _pausedJobs.clear();
       _autoPaused = false;
       _pointsCache = null;

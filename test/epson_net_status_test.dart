@@ -34,6 +34,11 @@ void main() {
       ),
     );
     expect(result(idle), 'READY');
+    final details = <String>[];
+    expect(epsonStatusResult(bytes(idle.replaceFirst('02010330', '02010530')),
+        id, mac, diagnostic: details.add), 'NOT_READY');
+    expect(epsonStatusResult(bytes('00'), id, mac, diagnostic: details.add), 'NOT_READY');
+    expect(details, ['status_5_flags_0', 'invalid_reply']);
   });
 
   test('paper-out, empty tray and other faults block resume', () {
@@ -53,7 +58,7 @@ void main() {
     expect(flags('04'), 'PAPER_JAM');
     expect(flags('02'), 'OFFLINE');
     expect(flags('01'), 'NOT_READY');
-    expect(result(idle.replaceFirst('02010330', '02010430')), 'NOT_READY');
+    expect(result(idle.replaceFirst('02010330', '02010430')), 'PRINTING');
   });
 
   test(

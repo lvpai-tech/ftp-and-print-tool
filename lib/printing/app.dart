@@ -696,26 +696,19 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final running = job['status'] == 'PRINTING';
     final pausing = job['pausing'] == true;
     final busy = !running && (bridge.working || bridge.state['manualPrintBusy'] == true);
-    final check = job['needsCorrection'] == true || job['resultPending'] == true;
     return Wrap(
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        if (job['resultPending'] != true)
+        if (running)
           IconButton(
-            tooltip: pausing ? '当前照片处理完后暂停' : running ? '暂停本单' : check ? '先矫正打印进度' : '继续打印',
-            color: running ? WorkstationStyle.ink : WorkstationStyle.ok,
+            tooltip: pausing ? '当前照片处理完后暂停' : '暂停本单',
+            color: WorkstationStyle.ink,
             iconSize: 28,
-            onPressed: busy || pausing ? null : () {
-              if (running) {
-                perform('pausePrintJob', [id, job['attempt']]);
-              } else if (check) {
-                _openRecovery(id);
-              } else {
-                perform('resumePrintJob', [id, job['progressRevision']]);
-              }
-            },
-            icon: Icon(running ? Icons.pause_rounded : Icons.play_arrow_rounded),
-          ),
+            onPressed: pausing ? null : () => perform('pausePrintJob', [id, job['attempt']]),
+            icon: const Icon(Icons.pause_rounded),
+          )
+        else
+          StatusBadge(status: _needsPrintCheck(job) ? 'RECOVERY_REQUIRED' : 'AUTO_PAUSED'),
         TextButton(
           style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 4)),
           onPressed: busy ? null : () => _openRecovery(id),
@@ -871,7 +864,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
         ? <String>{}
         : {
             for (final job in jobs)
-              if (job['markPending'] != true &&
+              if (job['markPending'] != true && job['autoRecovering'] != true &&
                   _JobAction.values.any((action) => action.supports(job)))
                 '${job['id']}',
           };
@@ -1484,13 +1477,16 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final id = '${job['id']}';
     final attempt = job['attempt'];
     final retry = job['markPending'] == true;
+    final method = retry ? 'retryWaitingMark' : 'markWaitingJob';
+    if (printed) {
+      await perform(method, [id, attempt, true]);
+      return;
+    }
     final stop = retry
         ? '请先确认原作业已退出系统队列。'
         : '将停止后续送打并尝试取消本单的系统作业，已送入打印机的照片仍可能出纸。';
-    final action = printed ? '标记已打印' : '标记未打印';
-    final consequence = printed
-        ? '请确认整单实物已出齐。确认后按全部出齐登记，不再续打。'
-        : '将清空整单进度并重新排队，下次会从头打印。请核对实物，避免重复。';
+    const action = '标记未打印';
+    const consequence = '将清空整单进度并重新排队，下次会从头打印。请核对实物，避免重复。';
     if (await confirm(
           action,
           '工单 #$id 已完成 ${job['completedSheets']} / ${job['totalSheets']} 张。'
@@ -1498,7 +1494,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           '确认$action',
         ) &&
         mounted) {
-      await perform(retry ? 'retryWaitingMark' : 'markWaitingJob', [id, attempt, printed]);
+      await perform(method, [id, attempt, false]);
     }
   }
 
@@ -1521,6 +1517,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
             child: const Text('标记未打印'),
           ),
           if (auto) const Text('标记未打印前请先暂停自动打印'),
+          const Text('请核实整单已出齐，标记已打印后不再续打'),
           TextButton(
             onPressed: () => setState(selected.clear),
             child: const Text('取消选择'),
@@ -1796,6 +1793,9 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     }
   }
 
+  // 待打印列表可提前勾选，实际提交仍受队列忙碌状态限制。
+  bool get _selectionLocked => filter != 'UNPRINTED' && bridge.queueBusy;
+
   Widget _selectAll(Set<String> ids) => Tooltip(
     message: '选择本页任务',
     child: Checkbox(
@@ -1805,7 +1805,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
           : selected.length == ids.length
           ? true
           : null,
-      onChanged: bridge.queueBusy || ids.isEmpty
+      onChanged: _selectionLocked || ids.isEmpty
           ? null
           : (_) => setState(() {
               if (selected.containsAll(ids)) {
@@ -2053,8 +2053,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     final state = '${job['status']}';
     final printStage = job['printStage'] as String?;
     final interactive = bridge.canSend && total != null && total > 0 &&
-        (state == 'RECOVERY_REQUIRED' && job['autoRecovering'] != true &&
-            job['markPending'] != true ||
+        (state == 'RECOVERY_REQUIRED' && job['autoRecovering'] != true ||
          state == 'PRINTING' && job['canPause'] == true && printStage != 'CANCELLING');
     final showProgress =
         (state == 'PRINTING' || printStage != null || job['autoPaused'] == true) &&
@@ -2086,7 +2085,7 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
               value: isSelected,
               onChanged:
                   !_canMarkStoppedJob(job) &&
-                      (bridge.queueBusy || !batchIds.contains(id))
+                      (_selectionLocked || !batchIds.contains(id))
                   ? null
                   : (checked) => setState(() {
                       if (checked == true) {
@@ -2311,7 +2310,23 @@ class _WorkstationState extends State<Workstation> with WidgetsBindingObserver {
     ),
   );
 
+  bool _needsPrintCheck(Json job) =>
+      job['markPending'] == true || job['needsCorrection'] == true ||
+      job['resultPending'] == true || job['progressRevision'] == null;
+
   Widget _rowAction(Json job, String id) {
+    if (job['status'] == 'RECOVERY_REQUIRED' && job['autoRecovering'] != true) {
+      final check = _needsPrintCheck(job);
+      return OutlinedButton(
+        style: _rowButtonStyle(WorkstationStyle.brandText),
+        onPressed: bridge.working || bridge.state['manualPrintBusy'] == true
+            ? null
+            : check
+            ? () => _openRecovery(id)
+            : () => perform('resumePrintJob', [id, job['progressRevision']]),
+        child: FittedBox(child: Text(check ? '核对打印' : '继续打印')),
+      );
+    }
     if (job['canCancel'] == true) {
       return OutlinedButton(
         style: _rowButtonStyle(WorkstationStyle.bad),

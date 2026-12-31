@@ -15,6 +15,7 @@ class AutoPrintControl extends StatelessWidget {
     final devices = bridge.printerStates.toList();
     final eligible = devices.where((r) => r['autoPrint'] == true).length;
     final count = devices.where((r) => bridge.autoEnabled(r['printer'])).length;
+    final singles = bridge.state['singleOnlyPrinter'] != null;
     final compact = MediaQuery.sizeOf(context).width < 480;
     final available = bridge.configured && bridge.canSend;
     return AnchoredDropdown(
@@ -25,7 +26,7 @@ class AutoPrintControl extends StatelessWidget {
         focusNode: focus,
         onPressed: available ? toggle : null,
         style: OutlinedButton.styleFrom(
-          foregroundColor: open || count > 0
+          foregroundColor: open || count > 0 || singles
               ? WorkstationStyle.brandText
               : WorkstationStyle.ink,
           backgroundColor: open ? WorkstationStyle.accentSoft : null,
@@ -35,8 +36,12 @@ class AutoPrintControl extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           spacing: 6,
           children: [
-            const Text('自动打印'),
-            Text('$count/$eligible'),
+            if (singles && count == 0)
+              const Text('仅接单张')
+            else ...[
+              const Text('自动打印'),
+              Text('$count/$eligible'),
+            ],
             if (!compact)
               Icon(open ? Icons.expand_less : Icons.expand_more, size: 18),
           ],
@@ -49,7 +54,10 @@ class AutoPrintControl extends StatelessWidget {
               const Text('自动打印', style: WorkText.card),
               const SizedBox(width: 10),
               Expanded(
-                child: Text('已开启 $count / $eligible 台', style: WorkText.detail),
+                child: Text(
+                  singles ? '普通单 $count / $eligible 台' : '已开启 $count / $eligible 台',
+                  style: WorkText.detail,
+                ),
               ),
               IconButton(
                 tooltip: '收起自动打印',
@@ -63,14 +71,17 @@ class AutoPrintControl extends StatelessWidget {
             children: [
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: count > 0 ? () => onChange(false, null) : null,
+                  onPressed: count > 0
+                      ? () => onChange(false, null)
+                      : null,
                   icon: const Icon(Icons.pause, size: 17),
                   label: const Text('全部暂停'),
                 ),
               ),
               Expanded(
                 child: FilledButton.tonalIcon(
-                  onPressed: count < eligible && bridge.canStartAutoPrint
+                  onPressed: count + (singles ? 1 : 0) < eligible &&
+                          bridge.canStartAutoPrint
                       ? () => onChange(true, null)
                       : null,
                   icon: const Icon(Icons.play_arrow, size: 17),
@@ -90,7 +101,9 @@ class AutoPrintControl extends StatelessWidget {
                 child: Text(
                   eligible == 0
                       ? '请在打印设置中启用参与自动派单的打印机。'
-                      : '暂停后不再送印下一张，已送印的照片仍可能出纸。',
+                      : singles
+                      ? '商户单张仍会打印。恢复普通单请到商户端「设备」。'
+                      : '暂停只影响普通订单，商户单张仍会打印。已送印的照片仍可能出纸。',
                   style: WorkText.detail.copyWith(
                     color: WorkstationStyle.muted,
                   ),
@@ -121,7 +134,8 @@ class AutoPrintControl extends StatelessWidget {
   Widget _device(Json reading, double width) {
     final name = reading['printer'] as String;
     final eligible = reading['autoPrint'] == true;
-    final enabled = bridge.autoEnabled(name);
+    final singleOnly = bridge.state['singleOnlyPrinter'] == name;
+    final enabled = bridge.autoEnabled(name) || singleOnly;
     final state = bridge.state;
     final active = (state['printerJobs'] as Map?)?[name] as Json?;
     final recovery = (state['recoveryJobs'] as List? ?? const [])
@@ -142,6 +156,8 @@ class AutoPrintControl extends StatelessWidget {
         ? _queueReason(reading)
         : active != null
         ? '打印中'
+        : singleOnly
+        ? '仅接单张'
         : recovery?['autoRecovering'] == true
         ? '准备续打'
         : reading['status'] == 'ready'
@@ -218,7 +234,7 @@ class AutoPrintControl extends StatelessWidget {
               ),
             ),
           ),
-          if (eligible)
+          if (eligible && !singleOnly)
             OutlinedButton.icon(
               onPressed: enabled || bridge.canStartAutoPrint
                   ? () => onChange(!enabled, name)

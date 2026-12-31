@@ -6,11 +6,13 @@ import 'package:flutter/services.dart' show PlatformException;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../auto_upload/cos_upload.dart' show simulatePrinters, localPrintGateway;
 import '../diagnostics/print_trace.dart';
 import '../workstation_storage.dart';
 import 'native/print_devices.dart';
 import 'native/print_runtime.dart';
 import 'native/print_store.dart';
+import 'native/simulated_printers.dart';
 import 'native/windows_printing.dart';
 import 'print_assignment.dart';
 
@@ -156,6 +158,12 @@ class PrintBridge extends ChangeNotifier {
       occupied = false;
       otherWorkstationAvailable = false;
       final printOrigin = PrintAssignment.origin;
+      if (simulatePrinters &&
+          (!kDebugMode ||
+              !Platform.isWindows ||
+              printOrigin.origin != localPrintGateway)) {
+        throw StateError('模拟打印只允许在 Windows 调试版连接本机网关');
+      }
       if (personnelOrigin != null &&
           personnelOrigin.origin != printOrigin.origin) {
         throw StateError('打印服务须与工作台登录使用同一网关地址');
@@ -166,11 +174,11 @@ class PrintBridge extends ChangeNotifier {
       }
       final String configPath;
       try {
-        configPath =
-            Platform.environment['PRINT_AGENT_CONFIG'] ??
+        final override = simulatePrinters ? null : Platform.environment['PRINT_AGENT_CONFIG'];
+        configPath = override ??
             p.join(
               (await getApplicationSupportDirectory()).path,
-              'printing',
+              simulatePrinters ? 'simulated-printing' : 'printing',
               'config.json',
             );
         if (Platform.isMacOS) {
@@ -199,7 +207,9 @@ class PrintBridge extends ChangeNotifier {
       final personnel = personnelToken == null
           ? null
           : <String, dynamic>{'token': personnelToken, 'scenicId': scenicId};
-      final devices = NativePrintDevices();
+      final devices = simulatePrinters
+          ? SimulatedPrinters(File(configPath).parent)
+          : NativePrintDevices();
       _createViewer = () async {
         late final NativePrintRuntime viewer;
         viewer = NativePrintRuntime(
@@ -359,7 +369,9 @@ class PrintBridge extends ChangeNotifier {
         method == 'autoPrint' && args.firstOrNull == false;
     final recover =
         const {'recoverPrintJob', 'savePrintProgress', 'resumePrintJob'}.contains(method) && state['manualPrintBusy'] != true;
-    if ((browse ? queryBusy : busy) && !stopAuto && (!recover || working)) {
+    final allowDuringPrint =
+        !working && (recover || NativePrintRuntime.pickupCommands.contains(method));
+    if ((browse ? queryBusy : busy) && !stopAuto && !allowDuringPrint) {
       throw StateError('请等待当前操作完成');
     }
     if (busy && stopAuto) return call(method, args);

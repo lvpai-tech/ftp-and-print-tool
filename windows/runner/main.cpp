@@ -10,6 +10,7 @@
 #include "debug_diagnostics.h"
 #include "flutter_window.h"
 #include "utils.h"
+#include "warp.h"
 
 namespace {
 
@@ -125,19 +126,26 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
+  const bool affected = NeedsGraphicsCompatibility();
+  const bool warp = affected &&
+      std::find(arguments.begin(), arguments.end(), "--graphics-hardware") ==
+          arguments.end();
+  if (warp && !workstation_graphics::PrimeWarp()) {
+    return StartupError(L"软件渲染初始化失败。可用 --graphics-hardware 启动硬件兼容模式。");
+  }
+
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   const HRESULT com_result = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
 
-  std::vector<std::string> command_line_arguments =
-      GetCommandLineArguments();
+  auto command_line_arguments = arguments;
 
   const bool requested =
       std::find(command_line_arguments.begin(), command_line_arguments.end(),
                 "--graphics-compatibility") != command_line_arguments.end();
-  if (requested || NeedsGraphicsCompatibility()) {
+  if (requested || affected) {
     if (!requested) {
       command_line_arguments.emplace_back("--graphics-compatibility");
     }
@@ -146,7 +154,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
-  FlutterWindow window(project);
+  FlutterWindow window(project, warp);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
   int exit_code = EXIT_FAILURE;

@@ -9,6 +9,7 @@ import 'auto_upload/folder_access.dart';
 import 'desktop_lifecycle.dart';
 import 'diagnostics/crash_journal.dart';
 import 'diagnostics/crash_reporting.dart';
+import 'diagnostics/windows_semantics.dart';
 import 'printing/print_bridge.dart';
 import 'release/desktop_update.dart';
 import 'workstation_account.dart';
@@ -17,6 +18,7 @@ import 'workstation_storage.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  final resetSemantics = resetWindowsSemantics();
   if (Platform.isAndroid) {
     runApp(
       PhotoFtpApp(
@@ -38,6 +40,7 @@ Future<void> main(List<String> args) async {
     compatibility: args.contains('--graphics-compatibility'),
     bridge: bridge,
   );
+  if (resetSemantics) bridge.trace?.record('semantics_root_sent');
   final session = WorkstationSession(
     bridge,
     crashJournal: journal,

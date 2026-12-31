@@ -67,7 +67,7 @@ void main() {
     expect(fixture.notices, isEmpty);
   });
 
-  test('自动候选须卡照和完整印刷行，核对回显且不混用人工候选', () async {
+  test('自动候选须卡照和六位数字，核对回显且不混用人工候选', () async {
     final fixture = await _QueueFixture.open();
     final bytes = await _png();
     final file = await File(p.join(fixture.inbox.path, 'auto.png'))
@@ -90,7 +90,7 @@ void main() {
 
       for (final (id, mark, detected) in [
         ('a' * 64, 'AMBIGUOUS', true),
-        ('b' * 64, '012345', true),
+        ('b' * 64, '01234', true),
         ('c' * 64, 'TEST-012345', false),
         ('e' * 64, 'ABCDEFGHIJK-012345', true),
         ('f' * 64, 'A1-012345', true),
@@ -98,6 +98,9 @@ void main() {
         expect(await send(id, mark, detected), 'INGESTED');
         expect(fixture.lastPrepare!.containsKey('printedCardMark'), isFalse);
       }
+      expect(await send('1' * 64, '000006', true), 'INGESTED');
+      expect(fixture.lastPrepare!['printedCardMark'], '000006');
+      expect(fixture.lastPrepare!.containsKey('cardTailHint'), isFalse);
       fixture.echoPrintedMark = false;
       await expectLater(send('d' * 64, 'TEST-012345', true), throwsStateError);
       fixture.echoPrintedMark = true;

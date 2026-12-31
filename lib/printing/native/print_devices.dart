@@ -214,12 +214,16 @@ class NativePrintDevices {
     return status;
   }
 
-  Future<String> epsonResumeStatus(String printer) async {
+  Future<String> epsonResumeStatus(String printer,
+      {void Function(String)? diagnostic}) async {
+    var resolved = false;
     try {
       final target = await Isolate.run(() => epsonNetTarget(printer))
           .timeout(const Duration(seconds: 2));
-      return await readEpsonStatus(target.ip, target.mac);
+      resolved = true;
+      return await readEpsonStatus(target.ip, target.mac, diagnostic: diagnostic);
     } catch (_) {
+      diagnostic?.call(resolved ? 'socket_error' : 'port_error');
       // A missing port or unreachable printer cannot confirm readiness.
       return 'NOT_READY';
     }

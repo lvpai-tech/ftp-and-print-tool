@@ -68,6 +68,7 @@ extension _PrintOperations on NativePrintRuntime {
   }
 
   void _schedule() {
+    _singleTimer?.cancel();
     _listTimer?.cancel();
     if (!_configured || _locked || _closed) return;
     _listTimer = Timer.periodic(Duration(milliseconds: _ms('listRefreshMs')), (
@@ -76,6 +77,12 @@ extension _PrintOperations on NativePrintRuntime {
       if (!_listing) _refreshLater();
     });
     if (readOnly) return;
+    _singleTimer = Timer.periodic(
+      Duration(milliseconds: _ms('autoPrintMs')),
+      (_) {
+        if (!_busy && !_mutating) _checkSingles();
+      },
+    );
     _scheduleMonitor();
   }
 
