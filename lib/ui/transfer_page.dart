@@ -68,7 +68,9 @@ class _TransferPageState extends State<TransferPage>
   final _stations = <String, StationUpload>{};
   final _operating = <StationUpload>{};
   final _transferSlots = UploadSlots(3);
-  final _preparationSlots = UploadSlots(2);
+  final _preparationSlots = UploadSlots(
+    Platform.isAndroid || Platform.isIOS ? 2 : 4,
+  );
   late final _batchClient = widget.batchClient ?? http.Client();
   Directory? _support, _inbox;
   UploadFolders? _folders;
@@ -934,14 +936,10 @@ class _TransferPageState extends State<TransferPage>
           label: opening
               ? '进入中'
               : occupied
-              ? '占用中'
+              ? '可连接'
               : '待连接',
-          color: occupied && !opening
-              ? WorkstationStyle.warn
-              : WorkstationStyle.muted,
-          soft: occupied && !opening
-              ? WorkstationStyle.warnSoft
-              : WorkstationStyle.bg,
+          color: WorkstationStyle.muted,
+          soft: WorkstationStyle.bg,
         );
       }
       return StatusTag(
@@ -1033,7 +1031,7 @@ class _TransferPageState extends State<TransferPage>
                     : _openingStation == r.id
                     ? const Text('正在进入…')
                     : r.occupied
-                    ? const Text('占用中，点击重试')
+                    ? const Text('其他设备在线，可同时连接')
                     : null,
                 trailing: const WorkGlyph(WorkIcon.chevR),
                 enabled:
@@ -1112,7 +1110,7 @@ class _TransferPageState extends State<TransferPage>
                                     byId[id]?.unassigned == true
                                         ? '请先分配摄影师'
                                         : occupied && _openingStation != id
-                                        ? '点击重试'
+                                        ? '可同时连接'
                                         : '待传 — · 异常 — · 最近入库 —',
                                   )
                                 else
@@ -1269,7 +1267,7 @@ class _TransferPageState extends State<TransferPage>
                                   mainAxisAlignment: MainAxisAlignment.end,
                                   children: [
                                     if (occupied && _openingStation != id)
-                                      const Text('点击重试'),
+                                      const Text('可同时连接'),
                                     const WorkGlyph(WorkIcon.chevR),
                                   ],
                                 ),

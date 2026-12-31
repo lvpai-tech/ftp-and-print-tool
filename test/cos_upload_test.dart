@@ -177,6 +177,24 @@ void main() {
     });
   });
 
+  test('监听队首预扫完成后立即推进，无需等下一轮定时补扫', () async {
+    final fixture = await _QueueFixture.open();
+    final uploader = fixture.uploader(
+      stableFor: Duration.zero,
+      scanInterval: const Duration(hours: 1),
+      preparationSlots: UploadSlots(2),
+    );
+    await fixture.run(() async {
+      await uploader.start(fixture.inbox, null, cosProfile: fixture.profile);
+      await File(p.join(fixture.inbox.path, 'photo.png'))
+          .writeAsBytes(await _png());
+      await _until(() => uploader.settling == 1, '文件事件发现照片');
+      await uploader.scanNow();
+      await _until(() => fixture.uploaded.length == 1, '预扫完成后自动上传');
+      expect(fixture.prepared, [uploader.jobs.single.id]);
+    });
+  });
+
   test('等待桌面识别名额时停止监听，恢复后再识别并上传一次', () async {
     final fixture = await _QueueFixture.open();
     final slots = _PausedRecognition();
@@ -1609,13 +1627,14 @@ class _QueueFixture {
 
   FolderUploader uploader({
     Duration stableFor = const Duration(milliseconds: 80),
+    Duration scanInterval = const Duration(milliseconds: 30),
     UploadSlots? preparationSlots,
   }) {
     final uploader = FolderUploader(
       storage: Directory(p.join(scratch.path, 'state')),
       preparationSlots: preparationSlots,
       stableFor: stableFor,
-      scanInterval: const Duration(milliseconds: 30),
+      scanInterval: scanInterval,
       retryDelay: const Duration(milliseconds: 300),
     );
     addTearDown(() async {

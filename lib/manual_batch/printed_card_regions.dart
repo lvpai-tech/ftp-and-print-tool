@@ -50,16 +50,19 @@ List<Rect> printedCardRegions(img.Image photo) {
       integral[(y + 1) * stride + x + 1] = integral[y * stride + x + 1] + row;
     }
   }
-  final edges = Uint8List(w * h);
+  // 梯度已写入积分图，灰度缓冲区现在可用作二值掩码。边缘未参与检测，须清零。
+  final mask = gray..fillRange(0, gray.length, 0);
   for (var y = 3; y < h - 3; y++) {
     for (var x = 6; x < w - 6; x++) {
       if (_sum(integral, stride, x - 5, y - 2, x + 6, y + 3) > 45 * 55) {
-        edges[y * w + x] = 1;
+        mask[y * w + x] = 1;
       }
     }
   }
-  final joined = _morph(_morph(edges, w, h, 14, 4, expand: true), w, h, 14, 4);
-  final mask = _morph(_morph(joined, w, h, 6, 6), w, h, 6, 6, expand: true);
+  _morphInPlace(mask, integral, w, h, 14, 4, expand: true);
+  _morphInPlace(mask, integral, w, h, 14, 4);
+  _morphInPlace(mask, integral, w, h, 6, 6);
+  _morphInPlace(mask, integral, w, h, 6, 6, expand: true);
   final boxes = _components(
     mask,
     w,
@@ -70,6 +73,7 @@ List<Rect> printedCardRegions(img.Image photo) {
         width > height * 1.35 &&
         width < height * 9 &&
         area >= width * height * .44,
+    scratch: integral,
   )..sort((a, b) => (b.width * b.height).compareTo(a.width * a.height));
 
   final result = <Rect>[];
@@ -234,8 +238,10 @@ int _sum(Int32List prefix, int stride, int x0, int y0, int x1, int y1) =>
     prefix[y1 * stride + x0] +
     prefix[y0 * stride + x0];
 
-Uint8List _morph(
+// 每轮先重建整张积分图（首行、首列始终为零），再仅读积分图并覆盖掩码。
+void _morphInPlace(
   Uint8List pixels,
+  Int32List prefix,
   int w,
   int h,
   int dx,
@@ -243,7 +249,6 @@ Uint8List _morph(
   bool expand = false,
 }) {
   final stride = w + 1;
-  final prefix = Int32List(stride * (h + 1));
   for (var y = 0; y < h; y++) {
     var row = 0;
     for (var x = 0; x < w; x++) {
@@ -251,7 +256,6 @@ Uint8List _morph(
       prefix[(y + 1) * stride + x + 1] = prefix[y * stride + x + 1] + row;
     }
   }
-  final result = Uint8List(pixels.length);
   for (var y = 0; y < h; y++) {
     final y0 = math.max(0, y - dy);
     final y1 = math.min(h, y + dy + 1);
@@ -259,19 +263,21 @@ Uint8List _morph(
       final x0 = math.max(0, x - dx);
       final x1 = math.min(w, x + dx + 1);
       final n = _sum(prefix, stride, x0, y0, x1, y1);
-      if (expand ? n > 0 : n == (x1 - x0) * (y1 - y0)) result[y * w + x] = 1;
+      final active = expand ? n > 0 : n == (x1 - x0) * (y1 - y0);
+      pixels[y * w + x] = active ? 1 : 0;
     }
   }
-  return result;
 }
 
 List<Rect> _components(
   Uint8List mask,
   int w,
   int h,
-  bool Function(int width, int height, int area) keep,
-) {
-  final queue = Int32List(mask.length);
+  bool Function(int width, int height, int area) keep, {
+  Int32List? scratch,
+}) {
+  final queue = scratch ?? Int32List(mask.length);
+  assert(queue.length >= mask.length);
   final boxes = <Rect>[];
   for (var index = 0; index < mask.length; index++) {
     if (mask[index] == 0) continue;

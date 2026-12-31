@@ -75,6 +75,24 @@ void main() {
     expect(decodeCardTail(scores, labels), isNull);
   });
 
+  test('卡号定位清除白底和边缘，只在条纹下沿附近生成选区', () {
+    final photo = img.Image(width: 481, height: 271)
+      ..clear(img.ColorRgb8(255, 255, 255));
+    expect(printedCardRegions(photo), isEmpty);
+    for (var y = 80; y < 140; y++) {
+      for (var x = 90; x < 390; x++) {
+        if (x % 6 < 3) photo.setPixelRgb(x, y, 0, 0, 0);
+      }
+    }
+    final regions = printedCardRegions(photo);
+    // 两组上下界的高度不足 12 像素，按原规则排除这四个候选框。
+    expect(regions, hasLength(36));
+    for (final region in regions) {
+      expect(region.center.dx * photo.width, inInclusiveRange(210, 270));
+      expect(region.center.dy * photo.height, inInclusiveRange(125, 170));
+    }
+  });
+
   test('遮住全部条纹时，四种方向均有至少两个正向号码选区', () {
     final photo = img.Image(width: 480, height: 270)
       ..clear(img.ColorRgb8(240, 240, 240));

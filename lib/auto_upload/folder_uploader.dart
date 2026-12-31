@@ -1258,10 +1258,7 @@ class FolderUploader extends ChangeNotifier {
             return;
           }
           _trace(source, 'precheck.barcode');
-          secret = await decodeEndingBarcodeBytes(
-            await snapshot.readAsBytes(),
-            throwOnError: true,
-          );
+          secret = await decodeEndingBarcode(snapshot, throwOnError: true);
           if (secret == null) {
             _observations[source]?.noBarcodeDigest = digest;
           } else {
@@ -1274,7 +1271,7 @@ class FolderUploader extends ChangeNotifier {
         if (slots == null) {
           await recognize();
         } else {
-          await slots.run(recognize);
+          await slots.runPrecheck(recognize);
         }
         if (!running) return;
         if (!copied || _signature(await file.stat()) != signature) continue;
@@ -1331,6 +1328,10 @@ class FolderUploader extends ChangeNotifier {
       _trace(source, 'precheck.checked');
       _noticeChecked[source] = signature;
       _noticePending.remove(source);
+      // 自动监听只在顺序明确的队首就绪时唤醒，仍由正常扫描复核文件状态。
+      if (_events != null && _waiting.firstOrNull?.singleOrNull == source) {
+        _tick();
+      }
     }
   }
 

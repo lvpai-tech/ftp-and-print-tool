@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -222,6 +223,53 @@ void main() {
     expect(finder, present ? findsOneWidget : findsNothing);
   }
 
+  // 等待本地队列文件解锁，不释放服务端连接。
+  Future<void> stopQueue(
+    WidgetTester tester,
+    WorkstationSession session,
+  ) async {
+    var stopped = false;
+    final stop = session.updateUploads!(true).then((_) => stopped = true);
+    await pumpUntil(tester, () => stopped);
+    expect(stopped, isTrue);
+    await stop;
+  }
+
+  testWidgets('桌面工作台默认并行处理四张图片、上传三张图片', (tester) async {
+    final bridge = PrintBridge();
+    final session = WorkstationSession(
+      bridge,
+      account: _StationDetailsAccount(gateway),
+    )..scenic = _StationDetailsAccount.scenic;
+    addTearDown(session.dispose);
+    addTearDown(bridge.dispose);
+    await showUpload(tester, session: session);
+    await tester.tap(find.text('A08 · 原拍摄点'));
+    await waitForStationUi(tester, find.text('返回拍摄点列表'));
+    final panel = tester.widget<AutoUploadPanel>(find.byType(AutoUploadPanel));
+    final uploader = panel.station.uploader;
+    final release = Completer<void>();
+    var preparing = 0, uploading = 0;
+    final tasks = [
+      for (var i = 0; i < 5; i++)
+        uploader.preparationSlots!.runPrecheck(() {
+          preparing++;
+          return release.future;
+        }),
+      for (var i = 0; i < 4; i++)
+        uploader.transferSlots!.run(() {
+          uploading++;
+          return release.future;
+        }),
+    ];
+    final active = (preparing, uploading);
+    release.complete();
+    await Future.wait(tasks);
+    await stopQueue(tester, session);
+    expect(active, (4, 3));
+    expect((preparing, uploading), (5, 4));
+  });
+
   testWidgets('桌面监听状态与暂停操作并排，暂停后显示开始监听', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1;
@@ -433,11 +481,7 @@ void main() {
     await tester.tap(find.text('A08 · 原拍摄点'));
     await waitForStationUi(tester, find.text('返回拍摄点列表'));
     expect(account.actions.keys, ['OPEN']);
-    var stopped = false;
-    final stop = session.updateUploads!(true).then((_) => stopped = true);
-    await pumpUntil(tester, () => stopped);
-    expect(stopped, isTrue);
-    await stop;
+    await stopQueue(tester, session);
     await session.releaseStations!();
     expect(account.actions['OPEN'], hasLength(64));
     expect(account.actions['RELEASE'], account.actions['OPEN']);
@@ -458,15 +502,6 @@ void main() {
       return account;
     }
 
-    // 组件重建共用测试进程，先等本地队列文件解锁，不释放服务端占用。
-    Future<void> stopQueue() async {
-      var stopped = false;
-      final stop = session.updateUploads!(true).then((_) => stopped = true);
-      await pumpUntil(tester, () => stopped);
-      expect(stopped, isTrue);
-      await stop;
-    }
-
     await tester.binding.setSurfaceSize(const Size(1280, 720));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final first = await start();
@@ -478,24 +513,24 @@ void main() {
     await tester.tap(find.text('A08 · 原拍摄点'));
     await waitForStationUi(tester, find.text('返回拍摄点列表'));
     final proof = first.actions['OPEN']!;
-    await stopQueue();
+    await stopQueue(tester, session);
     await tester.pumpWidget(const SizedBox());
     final restarted = await start(holder: proof);
     await waitForStationUi(tester, find.byTooltip('拍摄点操作'));
     expect(restarted.actions, {'RENEW': proof});
     expect(tester.getTopLeft(find.text('最近入库')), header);
     expect(find.text('待连接'), findsNothing);
-    expect(find.text('占用中'), findsNothing);
-    await stopQueue();
+    expect(find.text('可连接'), findsNothing);
+    await stopQueue(tester, session);
     await session.releaseStations!();
     expect(restarted.actions['RELEASE'], proof);
     await tester.pumpWidget(const SizedBox());
     final next = await start(holder: 'b' * 64);
     expect(next.actions, isEmpty);
     expect(tester.getTopLeft(find.text('最近入库')), header);
-    expect(find.text('点击重试'), findsOneWidget);
+    expect(find.text('可同时连接'), findsOneWidget);
     expect(find.text('—'), findsNWidgets(3));
-    expect(find.text('占用中'), findsOneWidget);
+    expect(find.text('可连接'), findsOneWidget);
   });
 
   test('旧凭据不能接管其他设备，失效或空闲后不再自动申请', () async {
@@ -551,7 +586,7 @@ void main() {
     expect(account.actions, {'RENEW': proof});
   });
 
-  testWidgets('占用中的拍摄点可重试，服务端拒绝时不进入详情', (tester) async {
+  testWidgets('其他设备已连接时本机可同时进入', (tester) async {
     final bridge = PrintBridge();
     final account = _StationDetailsAccount(gateway)..occupied = true;
     final session = WorkstationSession(bridge, account: account)
@@ -559,11 +594,12 @@ void main() {
     addTearDown(session.dispose);
     addTearDown(bridge.dispose);
     await showUpload(tester, session: session);
-    expect(find.text('占用中'), findsOneWidget);
+    expect(find.text('可连接'), findsOneWidget);
     await tester.tap(find.text('A08 · 原拍摄点'));
     await tester.pumpAndSettle();
-    expect(find.text('拍摄点已被其他电脑占用'), findsOneWidget);
-    expect(find.text('返回拍摄点列表'), findsNothing);
+    await waitForStationUi(tester, find.text('返回拍摄点列表'));
+    expect(account.actions.containsKey('OPEN'), isTrue);
+    await stopQueue(tester, session);
   });
 
   testWidgets('刷新显示各拍摄点状态，移除单个拍摄点保留目录和旧配置隔离', (tester) async {
@@ -707,7 +743,7 @@ class _StationDetailsAccount extends WorkstationAccount {
     if (offline) {
       throw const WorkstationAccountError('断网', temporarilyUnavailable: true);
     }
-    if (occupied && proof != holder) {
+    if (action != 'OPEN' && occupied && proof != holder) {
       throw const WorkstationAccountError('拍摄点已被其他电脑占用', stateConflict: true);
     }
   }

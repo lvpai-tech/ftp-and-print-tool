@@ -229,6 +229,65 @@ void main() {
     }
   });
 
+  test('同一安装实例并发连接多个拍摄点共用设备号，重启沿用，凭据分开', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final origin = Uri.http('${server.address.address}:${server.port}');
+    FlutterSecureStorage.setMockInitialValues({
+      'workstation-personnel-v1:${origin.origin}': 'desk-only',
+    });
+    final opens = <Map>[];
+    server.listen((request) async {
+      Object data;
+      if (request.method == 'GET') {
+        data = {
+          'opUserId': '1',
+          'name': '测试员工',
+          'role': 'operator',
+          'scenics': [],
+        };
+      } else {
+        opens.add(jsonDecode(await utf8.decoder.bind(request).join()) as Map);
+        data = {'ok': true};
+      }
+      request.response.write(jsonEncode({'code': 200, 'data': data}));
+      await request.response.close();
+    });
+    Future<WorkstationAccount> start() async {
+      final account = WorkstationAccount(
+        origin,
+        storage: const FlutterSecureStorage(),
+      );
+      await account.restore();
+      return account;
+    }
+
+    Future<void> open(WorkstationAccount account, String id) =>
+        account.connection(
+          AssignedResource('5', {
+            'id': id,
+            'grantId': id,
+            'name': '拍摄点',
+            'kind': 'UPLOAD',
+            'code': id,
+            'occupied': true,
+          }),
+          'OPEN',
+          deviceProof(),
+        );
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final first = await start();
+      await Future.wait([open(first, '317'), open(first, '318')]);
+      await open(await start(), '317');
+    }, _LoopbackHttpOverrides());
+    expect(
+      opens.map((row) => row['device']).toSet().single,
+      matches(RegExp(r'^[a-f0-9-]{36}$')),
+    );
+    expect(opens.map((row) => row['proof']).toSet(), hasLength(3));
+    expect(opens.map((row) => row['id']).toSet(), {'317', '318'});
+  });
+
   test('密码仅提交工作台接口，核验身份后只保存工作台令牌', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));

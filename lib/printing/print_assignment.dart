@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import '../auto_upload/cos_upload.dart' show workstationUploadApiBase;
 import '../profile_store.dart';
@@ -12,7 +11,6 @@ class PrintAssignment {
   static const storage = workstationCredentials;
   static final origin = _origin();
   static final prefix = 'printing.device.${ProfileStore.uploadScope(origin)}.';
-  static final random = Random.secure();
 
   static Uri _origin() {
     final override = Platform.environment['PRINT_AGENT_BASE'];
@@ -31,17 +29,6 @@ class PrintAssignment {
     return Uri.parse(base.origin);
   }
 
-  static String _randomHex(int count) => List.generate(
-    count,
-    (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
-  ).join();
-
-  static String _uuid() {
-    final hex = _randomHex(16);
-    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-4${hex.substring(13, 16)}'
-        '-8${hex.substring(17, 20)}-${hex.substring(20)}';
-  }
-
   static Future<Map<String, dynamic>> connect(
     WorkstationAccount account,
     AssignedResource r,
@@ -52,7 +39,10 @@ class PrintAssignment {
     final key = '$prefix${r.grant}';
     final saved = await storage.read(key: key);
     final row = saved == null
-        ? <String, dynamic>{'id': _uuid(), 'deviceToken': deviceProof()}
+        ? <String, dynamic>{
+            'id': newInstallationId(),
+            'deviceToken': deviceProof(),
+          }
         : Map<String, dynamic>.from(jsonDecode(saved) as Map);
     if (saved == null) await storage.write(key: key, value: jsonEncode(row));
     await account.connection(

@@ -69,6 +69,12 @@ String deviceProof() {
   ).join();
 }
 
+String newInstallationId() {
+  final hex = deviceProof().substring(0, 32);
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-4${hex.substring(13, 16)}'
+      '-8${hex.substring(17, 20)}-${hex.substring(20)}';
+}
+
 class WorkstationAccount {
   WorkstationAccount(this.origin, {FlutterSecureStorage? storage})
     : _storage = storage ?? workstationCredentials;
@@ -354,10 +360,9 @@ class WorkstationAccount {
   Future<String?> readPrintReceipt(String scope) =>
       _storage.read(key: 'print.resume.$scope');
 
-  Future<void> storePrintReceipt(String scope, String? value) =>
-      value == null
-          ? _storage.delete(key: 'print.resume.$scope')
-          : _storage.write(key: 'print.resume.$scope', value: value);
+  Future<void> storePrintReceipt(String scope, String? value) => value == null
+      ? _storage.delete(key: 'print.resume.$scope')
+      : _storage.write(key: 'print.resume.$scope', value: value);
 
   Future<void> saveUploadProof(AssignedResource r, String proof) =>
       _storage.write(key: _leaseKey(r), value: proof);
@@ -369,7 +374,7 @@ class WorkstationAccount {
     }
   }
 
-  // 只续期仍归本机的占用。OPEN 会抢到已释放的空闲拍摄点，不能用于自动恢复。
+  // 只续期仍有效的本机连接。已释放的拍摄点须由用户主动重新连接。
   Future<String?> restoreUploadProof(AssignedResource r) async {
     final proof = await _storage.read(key: _leaseKey(r));
     if (proof == null) return null;
@@ -385,6 +390,18 @@ class WorkstationAccount {
     return null;
   }
 
+  Future<String>? _uploadInstallation;
+
+  // 同一安装实例在各拍摄点复用一个编号。租约凭据另按拍摄点保存和释放。
+  Future<String> _installation() async {
+    final key = 'upload.installation.v1:${origin!.origin}';
+    final saved = await _storage.read(key: key);
+    if (saved != null) return saved;
+    final id = newInstallationId();
+    await _storage.write(key: key, value: id);
+    return id;
+  }
+
   Future<void> connection(
     AssignedResource r,
     String action,
@@ -392,6 +409,14 @@ class WorkstationAccount {
     String? device,
   }) async {
     if (token == null) throw const WorkstationAccountError('请先登录工作台');
+    if (r.kind == 'UPLOAD' && action == 'OPEN') {
+      try {
+        device = await (_uploadInstallation ??= _installation());
+      } catch (_) {
+        _uploadInstallation = null;
+        throw const WorkstationAccountError('无法读写本机上传标识，请检查系统安全存储。');
+      }
+    }
     final result = await _request(
       'POST',
       '/api/operation/workstation-session/scenics/${r.site}/allocations',
